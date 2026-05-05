@@ -24,3 +24,12 @@ profiling/
 .state
 gmon.out
 syzygy/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Self-play smoke artifacts (parser test data, not checked in)
+tools/selfplay/*.pgn
+tools/selfplay/*.jsonl
+tools/selfplay/*.stats.json
