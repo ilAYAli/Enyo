@@ -36,6 +36,7 @@ private:
         decltype(enyo::Worker::countermove) countermove;
         decltype(enyo::Worker::cmh) cmh;
         decltype(enyo::Worker::capture_history) capture_history;
+        decltype(enyo::Worker::fmh) fmh;
     };
 
     void save_stats();

@@ -884,6 +884,26 @@ moves_loop:
             continue;
         }
 
+        // History pruning: at shallow depth, skip quiets the continuation
+        // histories actively hate. Complements LMP, which counts moves
+        // but ignores their quality.
+        if (!pv_node
+            && !ss->in_check
+            && is_quiet
+            && !protect_quiet_check
+            && depth <= 4
+            && ss->move_count > 1
+            && best_value > -Constexpr::mate_value + MAX_PLY
+            && (cmh_slice || fmh_slice)) {
+            int ch = 0;
+            if (cmh_slice)
+                ch += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+            if (fmh_slice)
+                ch += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+            if (ch < -4000 * depth)
+                continue;
+        }
+
         // Singular extension: if the TT move's stored lower bound is well
         // above what every other move can reach (verified by a reduced
         // search of this same position with the TT move excluded), the
