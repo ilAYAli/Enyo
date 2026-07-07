@@ -164,6 +164,8 @@ struct Worker {
     // best move that ate most of the iteration's nodes means the search
     // has converged, so the next iteration's soft deadline can shrink.
     std::array<std::array<uint64_t, square_nb>, square_nb> root_move_nodes{};
+    // capture history: [color][moving piece][to square][captured piece]
+    std::array<std::array<std::array<std::array<int16_t, piece_type_nb>, square_nb>, piece_type_nb>, color_nb> capture_history{};
     int id { };
 };
 
