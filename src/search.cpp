@@ -653,8 +653,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     if (NT == NodeType::NonPV && !ss->tthit)
         depth--;
 
-    if (depth <= 0)
-        return qsearch<Us, NodeType::PV>(b, worker, ss, depth, alpha, beta);
+    if (depth <= 0) {
+        return qsearch<Us, NT != NodeType::NonPV ? NodeType::PV : NodeType::NonPV>(
+            b, worker, ss, depth, alpha, beta
+        );
+    }
 
     // IIR: Internal Iterative Reductions
     if constexpr (Constexpr::use_iir) {
