@@ -981,13 +981,18 @@ moves_loop:
         // their subtrees entirely instead of merely searching them last.
         // (Quiets can't be SEE-pruned here: see_ge on a non-capture is
         // `threshold <= 0` — it never evaluates the moved piece hanging.)
+        // Checking captures are exempt: a sacrifice that gives check can
+        // be the start of a forcing line SEE cannot see. The gives-check
+        // probe does a full make/unmake, so it runs last, only on moves
+        // every other clause already agreed to prune.
         if (!pv_node
             && !ss->in_check
             && is_capture
             && depth <= cfgmgr.see_prune_depth
             && ss->move_count > 1
             && best_value > -Constexpr::mate_value + MAX_PLY
-            && !see_ge<Us>(b, move, -cfgmgr.see_prune_margin * depth)) {
+            && !see_ge<Us>(b, move, -cfgmgr.see_prune_margin * depth)
+            && !move_gives_check<Us>(b, &worker.si.nnue, move)) {
             continue;
         }
 
