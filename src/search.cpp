@@ -594,7 +594,10 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     bool improving = true;
     if (ss->in_check) {
         improving = false;
-        ss->eval = Value::draw;
+        // No static eval exists for an in-check node. Storing draw here
+        // made descendants two plies down treat 0 as a real eval when
+        // computing `improving`; none makes them fall through to ss-4.
+        ss->eval = Value::none;
         depth++;
         goto moves_loop;
     }
@@ -638,8 +641,12 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
         }
     }
 
+    // (ss-2) is none when that ancestor was in check; fall back to the
+    // last frame with a real eval, (ss-4). Root padding (stack+4) makes
+    // the deeper read safe at every ply.
     improving = (ss - 2)->eval != Value::none
-             && (ss - 2)->eval < ss->eval;
+        ? ss->eval > (ss - 2)->eval
+        : (ss - 4)->eval != Value::none && ss->eval > (ss - 4)->eval;
 
     // NonPV + TT-miss unconditional depth reduction. Looks like a
     // "shortcut to qsearch at depth 1/2" hack but is load-bearing:
