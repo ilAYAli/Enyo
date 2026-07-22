@@ -25,4 +25,8 @@ FeatureIndex MakeIndex(
 
 std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board);
 
+/// Activates only the first occupied square revealed behind a bishop, rook, or
+/// queen blocker. Direct attacks are deliberately excluded.
+std::array<ActiveFeatures, 2> GetSliderXrayActiveFeatures(const enyo::Board & board);
+
 } // namespace NNUE::Stockfish::FullThreats

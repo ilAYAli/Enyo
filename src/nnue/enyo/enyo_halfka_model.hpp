@@ -84,6 +84,7 @@ inline constexpr uint32_t NETWORK_FLAG_FULL_THREATS = 1u << 0;
 inline constexpr uint32_t NETWORK_FLAG_FULL_HEADS = 1u << 1;
 inline constexpr uint32_t NETWORK_FLAG_MIXED_ACTIVATION = 1u << 2;
 inline constexpr uint32_t NETWORK_FLAG_PSQT_RESIDUAL = 1u << 3;
+inline constexpr uint32_t NETWORK_FLAG_SLIDER_XRAY_THREATS = 1u << 4;
 inline constexpr size_t NETWORK_HEADER_SIZE = 64;
 
 // ---------------------------------------------------------------------
@@ -444,6 +445,7 @@ extern int            OUTPUT_BUCKETS;
 extern int            OUTPUT_WIDTH;
 extern int            OUTPUT_HEAD_FEATURES;
 extern bool           FULL_THREATS_ENABLED;
+extern bool           SLIDER_XRAY_THREATS_ENABLED;
 extern bool           FULL_HEADS_ENABLED;
 extern bool           MIXED_ACTIVATION_ENABLED;
 extern bool           PSQT_RESIDUAL_ENABLED;
@@ -503,8 +505,7 @@ inline constexpr size_t QuantizedNetworkSize()
 }
 
 inline constexpr size_t NETWORK_SIZE = NetworkSize(DEFAULT_INPUT_BUCKETS);
-inline constexpr size_t MAX_NETWORK_SIZE =
-    NetworkSize(
+inline constexpr size_t MAX_FULL_HEAD_NETWORK_SIZE = NetworkSize(
         MAX_INPUT_BUCKETS,
         MAX_OUTPUT_BUCKETS,
         MAX_OUTPUT_HEAD_FEATURES,
@@ -512,6 +513,15 @@ inline constexpr size_t MAX_NETWORK_SIZE =
         false,
         true,
         false);
+inline constexpr size_t MAX_THREAT_NETWORK_SIZE = NetworkSize(
+        MAX_INPUT_BUCKETS,
+        MAX_OUTPUT_BUCKETS,
+        0,
+        DEFAULT_FEATURE_CHANNELS,
+        true);
+inline constexpr size_t MAX_NETWORK_SIZE =
+    MAX_FULL_HEAD_NETWORK_SIZE > MAX_THREAT_NETWORK_SIZE
+        ? MAX_FULL_HEAD_NETWORK_SIZE : MAX_THREAT_NETWORK_SIZE;
 
 struct NetworkLayout {
     int input_buckets = 0;
@@ -521,6 +531,7 @@ struct NetworkLayout {
     int trained_hidden = N_HIDDEN;
     size_t header_size = 0;
     bool full_threats = false;
+    bool slider_xray_threats = false;
     bool full_heads = false;
     bool mixed_activation = false;
     bool psqt_residual = false;
@@ -559,6 +570,21 @@ inline constexpr NetworkLayout DetectNetworkLayout(size_t size) {
                         false,
                         false};
             }
+            if (size == NetworkSize(
+                    input_buckets,
+                    output_buckets,
+                    0,
+                    feature_channels,
+                    true))
+                return {
+                    input_buckets,
+                    feature_channels,
+                    output_buckets,
+                    0,
+                    N_HIDDEN,
+                    0,
+                    true,
+                    false};
         }
     }
     return {};

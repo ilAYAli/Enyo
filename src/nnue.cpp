@@ -148,8 +148,10 @@ void refresh_network_from_table(NNUE::Net & net,
         state.pcs[pc] = curr;
     }
 
-    if (Network::FULL_THREATS_ENABLED) {
-        const auto threats = NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
+    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
+        const auto threats = Network::SLIDER_XRAY_THREATS_ENABLED
+            ? NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board)
+            : NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
         append_feature_difference(delta, state.threats, threats[side]);
         state.threats = threats[side];
     }
@@ -802,7 +804,7 @@ void Net::ensure_network(enyo::Board &board)
     if (!use_network())
         return;
 
-    if (Network::FULL_THREATS_ENABLED) {
+    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
         refresh_network(board);
         return;
     }

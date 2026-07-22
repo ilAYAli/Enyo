@@ -314,4 +314,65 @@ std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
     return features;
 }
 
+std::array<ActiveFeatures, 2> GetSliderXrayActiveFeatures(const enyo::Board & board) {
+    const uint64_t occupied =
+        board.color_bb[enyo::white] | board.color_bb[enyo::black];
+    const int king_square[2] = {
+        ToStockfishSquare(static_cast<enyo::square_t>(
+            enyo::lsb(board.pt_bb[enyo::white][enyo::king]))),
+        ToStockfishSquare(static_cast<enyo::square_t>(
+            enyo::lsb(board.pt_bb[enyo::black][enyo::king]))),
+    };
+    std::array<ActiveFeatures, 2> features;
+
+    for (int color = enyo::white; color <= enyo::black; ++color) {
+        for (int piece_type = static_cast<int>(enyo::bishop);
+             piece_type <= static_cast<int>(enyo::queen);
+             ++piece_type) {
+            const uint8_t attacker = ToStockfishPiece(
+                static_cast<enyo::Color>(color), static_cast<enyo::PieceType>(piece_type));
+            uint64_t attackers = board.pt_bb[color][piece_type];
+            while (attackers) {
+                const int from = enyo::pop_lsb(attackers);
+                const auto attacks_for = [&](uint64_t occupancy) {
+                    if (piece_type == enyo::bishop)
+                        return enyo::get_bishop_attacks(from, occupancy);
+                    if (piece_type == enyo::rook)
+                        return enyo::get_rook_attacks(from, occupancy);
+                    return enyo::get_bishop_attacks(from, occupancy)
+                         | enyo::get_rook_attacks(from, occupancy);
+                };
+                const uint64_t direct_attacks = attacks_for(occupied);
+                uint64_t blockers = direct_attacks & occupied;
+                while (blockers) {
+                    const int blocker = enyo::pop_lsb(blockers);
+                    const uint64_t occupied_without = occupied & ~(uint64_t{1} << blocker);
+                    uint64_t revealed =
+                        attacks_for(occupied_without) & ~direct_attacks & occupied_without;
+                    while (revealed) {
+                        const int to = enyo::pop_lsb(revealed);
+                        const auto attacked_color =
+                            (board.color_bb[enyo::black] >> to) & 1
+                                ? enyo::black : enyo::white;
+                        const uint8_t attacked =
+                            ToStockfishPiece(attacked_color, board.pt_mb[to]);
+                        for (int perspective = enyo::white;
+                             perspective <= enyo::black;
+                             ++perspective) {
+                            const FeatureIndex index = MakeIndex(
+                                static_cast<enyo::Color>(perspective), attacker,
+                                from ^ 7, to ^ 7, attacked, king_square[perspective]);
+                            if (index < dimensions)
+                                features[perspective].push(index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    features[enyo::white].sort();
+    features[enyo::black].sort();
+    return features;
+}
+
 } // namespace NNUE::Stockfish::FullThreats

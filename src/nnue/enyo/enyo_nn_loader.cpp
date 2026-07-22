@@ -83,7 +83,8 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         || l2_size != N_L2
         || l3_size != N_L3
         || (flags & ~(NETWORK_FLAG_FULL_THREATS | NETWORK_FLAG_FULL_HEADS
-                      | NETWORK_FLAG_MIXED_ACTIVATION | NETWORK_FLAG_PSQT_RESIDUAL)) != 0
+                      | NETWORK_FLAG_MIXED_ACTIVATION | NETWORK_FLAG_PSQT_RESIDUAL
+                      | NETWORK_FLAG_SLIDER_XRAY_THREATS)) != 0
         || !IsSupportedTrainedHidden(static_cast<int>(trained_hidden))
         || !IsSupportedFeatureLayout(
             static_cast<int>(input_buckets), static_cast<int>(feature_channels))
@@ -92,18 +93,23 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         return {NNUE::LoadStatus::invalid, "unsupported Enyo network header"};
 
     const bool full_threats = (flags & NETWORK_FLAG_FULL_THREATS) != 0;
+    const bool slider_xray_threats =
+        (flags & NETWORK_FLAG_SLIDER_XRAY_THREATS) != 0;
+    const bool threat_features = full_threats || slider_xray_threats;
     const bool full_heads = (flags & NETWORK_FLAG_FULL_HEADS) != 0;
     const bool mixed_activation = (flags & NETWORK_FLAG_MIXED_ACTIVATION) != 0;
     const bool psqt_residual = (flags & NETWORK_FLAG_PSQT_RESIDUAL) != 0;
+    if (full_threats && slider_xray_threats)
+        return {NNUE::LoadStatus::invalid, "multiple threat feature modes"};
     if (full_heads != is_v3_magic
-        || (full_heads && (output_buckets <= 1 || full_threats || output_head_features != 0)))
+        || (full_heads && (output_buckets <= 1 || threat_features || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo full-head network header"};
     if (mixed_activation != is_v4_magic
-        || (mixed_activation && (full_heads || full_threats || output_buckets != 8
+        || (mixed_activation && (full_heads || threat_features || output_buckets != 8
                                  || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo mixed-activation header"};
     if (psqt_residual != is_v5_magic
-        || (psqt_residual && (full_heads || full_threats || mixed_activation
+        || (psqt_residual && (full_heads || threat_features || mixed_activation
                              || output_buckets != 8 || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo PSQT-residual header"};
     const size_t expected_payload = NetworkSize(
@@ -111,7 +117,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         static_cast<int>(output_buckets),
         static_cast<int>(output_head_features),
         static_cast<int>(feature_channels),
-        full_threats,
+        threat_features,
         full_heads,
         mixed_activation,
         psqt_residual);
@@ -127,6 +133,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         static_cast<int>(trained_hidden),
         NETWORK_HEADER_SIZE,
         full_threats,
+        slider_xray_threats,
         full_heads,
         mixed_activation,
         psqt_residual,
@@ -150,7 +157,8 @@ static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
     EnyoStorage::Clear();
     const size_t input_weight_bytes = sizeof(acc_t)
         * static_cast<size_t>(InputFeatureCount(
-            layout.input_buckets, layout.feature_channels, layout.full_threats))
+            layout.input_buckets, layout.feature_channels,
+            layout.full_threats || layout.slider_xray_threats))
         * N_HIDDEN;
     const int output_width = N_L3 + layout.output_head_features;
     const size_t head_count = layout.full_heads
@@ -171,7 +179,8 @@ static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
         * static_cast<size_t>(layout.output_buckets) * N_OUTPUT;
     const size_t psqt_weight_bytes = layout.psqt_residual
         ? sizeof(float) * static_cast<size_t>(InputFeatureCount(
-            layout.input_buckets, layout.feature_channels, layout.full_threats))
+            layout.input_buckets, layout.feature_channels,
+            layout.full_threats || layout.slider_xray_threats))
             * static_cast<size_t>(layout.output_buckets)
         : 0;
     const size_t psqt_bias_bytes = layout.psqt_residual

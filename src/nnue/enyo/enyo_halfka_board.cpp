@@ -111,8 +111,10 @@ int EvaluateFromScratch(const enyo::Board& b) {
     std::memset(&acc, 0, sizeof(acc));
     ResetAccumulator(&acc, enyo::white, wk_sq, pieces, n);
     ResetAccumulator(&acc, enyo::black, bk_sq, pieces, n);
-    if (FULL_THREATS_ENABLED) {
-        const auto threats = NNUE::Stockfish::FullThreats::GetActiveFeatures(b);
+    if (FULL_THREATS_ENABLED || SLIDER_XRAY_THREATS_ENABLED) {
+        const auto threats = SLIDER_XRAY_THREATS_ENABLED
+            ? NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(b)
+            : NNUE::Stockfish::FullThreats::GetActiveFeatures(b);
         for (auto side : {enyo::white, enyo::black}) {
             Delta delta{};
             for (size_t i = 0; i < threats[side].size; ++i)

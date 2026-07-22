@@ -12,6 +12,7 @@
 #include "see.hpp"
 #include "nnue.hpp"
 #include "nnue/stockfish/stockfish_nnue_model.hpp"
+#include "nnue/stockfish/full_threats.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
 #include "probe.hpp"
 #include "search.hpp"
@@ -35,6 +36,20 @@
 
 using namespace enyo;
 using namespace nlohmann;
+
+TEST(nnue, slider_xray_feature_indices_match_trainer) {
+    Board board{"r3k2r/8/n7/p7/P7/8/8/R3K2R w KQkq - 0 1"};
+    const auto features = NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board);
+    const std::array<std::array<NNUE::Stockfish::FeatureIndex, 4>, 2> expected{{
+        {{11'418, 12'324, 43'462, 46'153}},
+        {{8'739, 11'418, 39'877, 46'153}},
+    }};
+    for (int perspective = white; perspective <= black; ++perspective) {
+        ASSERT_EQ(features[perspective].size, expected[perspective].size());
+        for (size_t i = 0; i < expected[perspective].size(); ++i)
+            EXPECT_EQ(features[perspective].values[i], expected[perspective][i]);
+    }
+}
 
 std::string get_default_config_file_path() {
     const char * home_directory = getenv("HOME");
@@ -1874,10 +1889,11 @@ fs::path write_zero_v2_network_blob(
     int feature_channels,
     int trained_hidden,
     int output_buckets,
-    std::string_view name)
+    std::string_view name,
+    bool slider_xray_threats = false)
 {
     const size_t payload_size = Network::NetworkSize(
-        input_buckets, output_buckets, 0, feature_channels);
+        input_buckets, output_buckets, 0, feature_channels, slider_xray_threats);
     std::vector<char> bytes(Network::NETWORK_HEADER_SIZE + payload_size, 0);
     std::copy(
         Network::NETWORK_HEADER_MAGIC.begin(),
@@ -1893,7 +1909,9 @@ fs::path write_zero_v2_network_blob(
     write_u32_le(bytes, 36, Network::N_L3);
     write_u32_le(bytes, 40, output_buckets);
     write_u32_le(bytes, 44, 0);
-    write_u32_le(bytes, 48, 0);
+    write_u32_le(
+        bytes, 48,
+        slider_xray_threats ? Network::NETWORK_FLAG_SLIDER_XRAY_THREATS : 0);
     write_u32_le(bytes, 52, static_cast<uint32_t>(payload_size));
 
     const auto path = fs::temp_directory_path() / std::string(name);
@@ -2286,6 +2304,18 @@ TEST(network_model, loads_versioned_narrow_hidden_network_blob) {
     EXPECT_EQ(Network::TRAINED_HIDDEN, 512);
     EXPECT_EQ(Network::OUTPUT_BUCKETS, 8);
     EXPECT_NE(Network::INPUT_WEIGHTS, nullptr);
+    fs::remove(path);
+    ensure_network_mock_weights();
+}
+
+TEST(network_model, loads_slider_xray_threat_network_blob) {
+    const auto path = write_zero_v2_network_blob(
+        16, 12, 1024, 8, "enyo_zero_v2_slider_xray.nn", true);
+    const auto path_string = path.string();
+    ASSERT_TRUE(Network::IsSupportedNetworkSize(fs::file_size(path)));
+    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
+    EXPECT_FALSE(Network::FULL_THREATS_ENABLED);
+    EXPECT_TRUE(Network::SLIDER_XRAY_THREATS_ENABLED);
     fs::remove(path);
     ensure_network_mock_weights();
 }
