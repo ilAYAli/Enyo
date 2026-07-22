@@ -20,6 +20,7 @@ struct Stack {
     Move excluded_move {};
     Move killers[2] {};
     Value eval {};
+    Value static_eval {};
     int move_count {};
     bool in_check {};
     bool ttPv {};
@@ -169,6 +170,9 @@ struct Worker {
     // Follow-up move history: like cmh but keyed by our own move two
     // plies back ((ss-2)->move) instead of the opponent's reply.
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> fmh{};
+    // static-eval correction, indexed by side to move and pawn-structure key
+    static constexpr size_t corr_size = 16384;
+    std::array<std::array<int16_t, corr_size>, color_nb> corr_history{};
     int id { };
 };
 

@@ -37,6 +37,7 @@ private:
         decltype(enyo::Worker::cmh) cmh;
         decltype(enyo::Worker::capture_history) capture_history;
         decltype(enyo::Worker::fmh) fmh;
+        decltype(enyo::Worker::corr_history) corr_history;
     };
 
     void save_stats();
