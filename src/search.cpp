@@ -984,10 +984,10 @@ moves_loop:
         if (!pv_node
             && !ss->in_check
             && is_capture
-            && depth <= 5
+            && depth <= cfgmgr.see_prune_depth
             && ss->move_count > 1
             && best_value > -Constexpr::mate_value + MAX_PLY
-            && !see_ge<Us>(b, move, -100 * depth)) {
+            && !see_ge<Us>(b, move, -cfgmgr.see_prune_margin * depth)) {
             continue;
         }
 

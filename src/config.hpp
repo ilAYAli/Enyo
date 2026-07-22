@@ -126,6 +126,8 @@ public:
     int probcut_margin = 140;
     int futility_depth = 6;
     int futility_margin = 136;
+    int see_prune_depth = 5;
+    int see_prune_margin = 100;
     int lmp_depth = 5;
     int lmp_base = 5;
     int lmp_improving_base = 8;
@@ -244,6 +246,8 @@ public:
             concat("probcut_margin", "spin", probcut_margin, int(50), int(500)) +
             concat("futility_depth", "spin", futility_depth, int(1), int(15)) +
             concat("futility_margin", "spin", futility_margin, int(20), int(500)) +
+            concat("see_prune_depth", "spin", see_prune_depth, int(1), int(12)) +
+            concat("see_prune_margin", "spin", see_prune_margin, int(20), int(400)) +
             concat("lmp_depth", "spin", lmp_depth, int(1), int(15)) +
             concat("lmp_base", "spin", lmp_base, int(0), int(20)) +
             concat("lmp_improving_base", "spin", lmp_improving_base, int(0), int(20)) +
@@ -319,6 +323,10 @@ public:
             futility_depth = std::max(1, std::stoi(value));
         else if (lc == "futility_margin")
             futility_margin = std::max(20, std::stoi(value));
+        else if (lc == "see_prune_depth")
+            see_prune_depth = std::max(1, std::stoi(value));
+        else if (lc == "see_prune_margin")
+            see_prune_margin = std::max(20, std::stoi(value));
         else if (lc == "lmp_depth")
             lmp_depth = std::max(1, std::stoi(value));
         else if (lc == "lmp_base")

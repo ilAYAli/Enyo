@@ -12,6 +12,8 @@ nmp_eval_div,          195,   50, 1000,   40,   0.03
 probcut_margin,        140,   50,  500,   25,   0.03
 futility_depth,          6,    1,   15,    1,   0.03
 futility_margin,       136,   20,  500,   25,   0.03
+see_prune_depth,         5,    1,   12,    1,   0.03
+see_prune_margin,      100,   20,  400,   15,   0.03
 lmp_depth,               5,    1,   15,    1,   0.03
 lmp_base,                5,    0,   20,    1,   0.03
 lmp_improving_base,      8,    0,   20,    1,   0.03
