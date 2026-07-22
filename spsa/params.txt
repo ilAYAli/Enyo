@@ -29,3 +29,6 @@ asp_depth,               5,    1,   12,    1,   0.03
 lmr_base,              142,    1,  500,   15,   0.03
 lmr_divisor,           106,   50, 1000,   25,   0.03
 tm_volatility_threshold,106,   1, 10000,  25,   0.03
+tm_stability_base,     120,   80,  200,   8,   0.03
+tm_stability_step,       6,    0,   30,   2,   0.03
+tm_stability_min,       70,   40,  120,   5,   0.03

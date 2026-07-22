@@ -149,6 +149,13 @@ public:
     int node_tm_depth_gate = 8;
     int node_tm_scale_base = 150;
     int node_tm_scale_mult = 120;
+    // Best-move-stability time management: soft budget is additionally
+    // scaled by (tm_stability_base - tm_stability_step * stability) / 100,
+    // floored at tm_stability_min / 100, where stability counts consecutive
+    // completed iterations that kept the same bestmove (capped at 8).
+    int tm_stability_base = 120;
+    int tm_stability_step = 6;
+    int tm_stability_min = 70;
     bool use_chess_960      = false;
     bool use_syzygy         = true;
     std::string nnue_file     = "";  // empty = embedded default
@@ -254,6 +261,9 @@ public:
             concat("node_tm_depth_gate", "spin", node_tm_depth_gate, int(1), int(30)) +
             concat("node_tm_scale_base", "spin", node_tm_scale_base, int(100), int(300)) +
             concat("node_tm_scale_mult", "spin", node_tm_scale_mult, int(0), int(300)) +
+            concat("tm_stability_base", "spin", tm_stability_base, int(80), int(200)) +
+            concat("tm_stability_step", "spin", tm_stability_step, int(0), int(30)) +
+            concat("tm_stability_min", "spin", tm_stability_min, int(40), int(120)) +
             concat("use_syzygy",    "check", use_syzygy) +
             //concat("UCI_Chess960",  "check", use_chess_960) +
             concat("nnue_file",     "string", nnue_file) +
@@ -343,6 +353,12 @@ public:
             node_tm_scale_base = std::max(100, std::stoi(value));
         else if (lc == "node_tm_scale_mult")
             node_tm_scale_mult = std::max(0, std::stoi(value));
+        else if (lc == "tm_stability_base")
+            tm_stability_base = std::max(80, std::stoi(value));
+        else if (lc == "tm_stability_step")
+            tm_stability_step = std::max(0, std::stoi(value));
+        else if (lc == "tm_stability_min")
+            tm_stability_min = std::max(40, std::stoi(value));
         else if (lc == "uci_chess960")
             use_chess_960 = true;
         else if (lc == "use_syzygy")
