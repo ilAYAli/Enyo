@@ -123,6 +123,7 @@ void Pool::save_stats()
         saved_stats_[id]->capture_history = worker->capture_history;
         saved_stats_[id]->fmh = worker->fmh;
         saved_stats_[id]->corr_history = worker->corr_history;
+        saved_stats_[id]->nonpawn_corr_history = worker->nonpawn_corr_history;
     }
 }
 
@@ -162,11 +163,13 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
             worker->capture_history = saved.capture_history;
             worker->fmh = saved.fmh;
             worker->corr_history = saved.corr_history;
+            worker->nonpawn_corr_history = saved.nonpawn_corr_history;
             halve_scores(worker->history);
             halve_scores(worker->cmh);
             halve_scores(worker->capture_history);
             halve_scores(worker->fmh);
             halve_scores(worker->corr_history);
+            halve_scores(worker->nonpawn_corr_history);
         }
         pool_.emplace_back(std::move(worker));
     }

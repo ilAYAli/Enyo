@@ -43,6 +43,33 @@ size_t pawn_corr_index(const Board & b)
     return key & (Worker::corr_size - 1);
 }
 
+// Non-pawn sibling of pawn_corr_index: same mixing over the piece
+// (non-pawn) bitboards, so eval error tied to piece configuration is
+// learned separately from pawn structure. Read at half the pawn
+// table's weight.
+size_t nonpawn_corr_index(const Board & b)
+{
+    uint64_t key = b.pt_bb[white][knight] * 0x9E3779B97F4A7C15ULL;
+    key ^= b.pt_bb[white][bishop] + 0xD1B54A32D192ED03ULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[white][rook]   + 0x94D049BB133111EBULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[white][queen]  + 0xBF58476D1CE4E5B9ULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[white][king]   + 0xFF51AFD7ED558CCDULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[black][knight] + 0xC4CEB9FE1A85EC53ULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[black][bishop] + 0x2545F4914F6CDD1DULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[black][rook]   + 0x9E6C63D0876A9A99ULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[black][queen]  + 0xCA5A826395121157ULL + (key << 6) + (key >> 2);
+    key ^= b.pt_bb[black][king]   + 0x8CB92BA72F3D8DD7ULL + (key << 6) + (key >> 2);
+    return key & (Worker::corr_size - 1);
+}
+
+// Combined static-eval correction in eval units (tables store x128).
+int corr_history_adjustment(const Worker & worker, Color us, const Board & b)
+{
+    const int corr = worker.corr_history[static_cast<size_t>(us)][pawn_corr_index(b)]
+        + worker.nonpawn_corr_history[static_cast<size_t>(us)][nonpawn_corr_index(b)] / 2;
+    return corr / 128;
+}
+
 // Returns a ply-aware draw score incorporating contempt. At even ply (engine's
 // move) draws are penalised; at odd ply the penalty is mirrored so the parent
 // node (engine) also sees draws as slightly negative after negation.
@@ -364,7 +391,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
     } else {
         best_value = ss->eval = static_cast<Value>(
             evaluate<Us>(b, &si.nnue)
-            + worker.corr_history[Us][pawn_corr_index(b)] / 128);
+            + corr_history_adjustment(worker, Us, b));
         if (best_value >= beta) {
             // No TT store here. A stand-pat cutoff is a static eval, not a
             // search result; now that the TT accepts move-less bound entries
@@ -643,7 +670,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     // Other combinations would widen, not tighten, so raw wins.
     ss->eval = static_cast<Value>(
         evaluate<Us>(b, &si.nnue)
-        + worker.corr_history[Us][pawn_corr_index(b)] / 128);
+        + corr_history_adjustment(worker, Us, b));
     ss->static_eval = ss->eval;
     if (ss->tthit && tt_value != Value::none) {
         const int b_ = tt::bound_of(tte->flag);
@@ -876,6 +903,8 @@ moves_loop:
             -256, 256);
         update_history_score(
             worker.corr_history[Us][pawn_corr_index(b)], bonus);
+        update_history_score(
+            worker.nonpawn_corr_history[Us][nonpawn_corr_index(b)], bonus);
     };
 
     while (const auto move = mp.next()) {

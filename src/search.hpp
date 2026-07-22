@@ -173,6 +173,9 @@ struct Worker {
     // static-eval correction, indexed by side to move and pawn-structure key
     static constexpr size_t corr_size = 16384;
     std::array<std::array<int16_t, corr_size>, color_nb> corr_history{};
+    // Non-pawn sibling, keyed by the piece (non-pawn) bitboards; read at
+    // half the pawn table's weight.
+    std::array<std::array<int16_t, corr_size>, color_nb> nonpawn_corr_history{};
     int id { };
 };
 
