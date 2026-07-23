@@ -721,13 +721,10 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     }
 
     if constexpr (Constexpr::use_rfp) {
-        // Non-PV only: returning beta at a PV node truncates the PV for a
-        // margin bet. The 2026-04 retest (278720f) ran without this gate.
-        if (!pv_node
-            && std::abs(beta) < Constexpr::mate_value - 2 * MAX_PLY
-            && depth < cfgmgr.rfp_depth
-            && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
-            return beta;
+        if (std::abs(beta) <  Constexpr::mate_value - 2 * MAX_PLY)
+            if (depth < cfgmgr.rfp_depth
+                && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
+                return beta;
     }
 
     // todo: futility pruning
