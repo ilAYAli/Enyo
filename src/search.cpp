@@ -36,13 +36,6 @@ void update_history_score(int16_t & entry, int bonus)
     entry += static_cast<int16_t>(bonus - (entry * std::abs(bonus)) / max_history);
 }
 
-size_t pawn_corr_index(const Board & b)
-{
-    uint64_t key = b.pt_bb[white][pawn] * 0x9E3779B97F4A7C15ULL;
-    key ^= b.pt_bb[black][pawn] + 0xD1B54A32D192ED03ULL + (key << 6) + (key >> 2);
-    return key & (Worker::corr_size - 1);
-}
-
 // Non-pawn sibling of pawn_corr_index: same mixing over the piece
 // (non-pawn) bitboards, so eval error tied to piece configuration is
 // learned separately from pawn structure. Read at half the pawn
@@ -65,9 +58,7 @@ size_t nonpawn_corr_index(const Board & b)
 // Combined static-eval correction in eval units (tables store x128).
 int corr_history_adjustment(const Worker & worker, Color us, const Board & b)
 {
-    const int corr = worker.corr_history[static_cast<size_t>(us)][pawn_corr_index(b)]
-        + worker.nonpawn_corr_history[static_cast<size_t>(us)][nonpawn_corr_index(b)] / 2;
-    return corr / 128;
+    return worker.nonpawn_corr_history[static_cast<size_t>(us)][nonpawn_corr_index(b)] / 256;
 }
 
 // Returns a ply-aware draw score incorporating contempt. At even ply (engine's
@@ -901,8 +892,6 @@ moves_loop:
         const int bonus = std::clamp(
             (static_cast<int>(best) - static_cast<int>(ss->static_eval)) * depth / 8,
             -256, 256);
-        update_history_score(
-            worker.corr_history[Us][pawn_corr_index(b)], bonus);
         update_history_score(
             worker.nonpawn_corr_history[Us][nonpawn_corr_index(b)], bonus);
     };
