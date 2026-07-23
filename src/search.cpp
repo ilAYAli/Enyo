@@ -1673,10 +1673,6 @@ void search_position(Worker & worker)
     // subsequent flips. The hard cap remains the ultimate bound.
     bool bestmove_changed_last_iter = false;
     bool used_instability_extension = false;
-    // Consecutive completed iterations that kept the same bestmove.
-    // Feeds the stability soft-time scale: a bestmove that keeps
-    // surviving iterations needs less confirmation time.
-    int bestmove_stability = 0;
     Value prev_iter_value = Value::none;
     bool score_swung_last_iter = false;
     const int score_swing_cp = cfgmgr.tm_volatility_threshold;
@@ -1829,9 +1825,6 @@ void search_position(Worker & worker)
                 (depth > 1)
                 && is_active_root_move(worker.bestmove)
                 && worker.bestmove != bestmove_before_iter;
-            bestmove_stability = bestmove_changed_last_iter
-                ? 0
-                : std::min(bestmove_stability + 1, 8);
             // TM: track score volatility for the next iteration's
             // soft-time extension check. A sharp swing (>= 100 cp)
             // means the tree is re-evaluating a key branch — worth
@@ -1863,20 +1856,9 @@ void search_position(Worker & worker)
                     worker.root_move_nodes[worker.bestmove.src_sq()][worker.bestmove.dst_sq()];
                 const double node_fraction = std::min(
                     1.0, static_cast<double>(bestmove_nodes) / static_cast<double>(si.nodes));
-                const double node_scale = std::clamp(
+                const double scale = std::clamp(
                     (cfgmgr.node_tm_scale_base - cfgmgr.node_tm_scale_mult * node_fraction) / 100.0,
                     0.5, 1.5);
-                // Stability scale: node fraction measures how contested
-                // *this* iteration was; stability measures how long the
-                // bestmove has survived across iterations. A move that
-                // keeps winning needs less confirmation time, one that
-                // just took over deserves more.
-                const double stability_scale = std::clamp(
-                    (cfgmgr.tm_stability_base
-                        - cfgmgr.tm_stability_step * bestmove_stability) / 100.0,
-                    cfgmgr.tm_stability_min / 100.0,
-                    1.5);
-                const double scale = std::clamp(node_scale * stability_scale, 0.4, 1.5);
                 const auto scaled_soft = std::chrono::duration_cast<std::chrono::milliseconds>(
                     si.soft_time_budget * scale);
                 const auto hard_budget = std::chrono::duration_cast<std::chrono::milliseconds>(
