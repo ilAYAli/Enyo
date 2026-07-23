@@ -176,20 +176,10 @@ static inline void prioritize_moves(
             // Losing captures (SEE < 0) go below killers, counters and
             // quiets: searching QxP-defended before good quiet moves
             // wastes nodes at every ABSEARCH node. MVV-LVA orders within
-            // each capture band; capture history refines it from observed
-            // cutoffs. Scaled /16 so a saturated entry (+-16384 -> +-1024)
-            // can flip one victim class (step 1000) at most — the
-            // full-weight variant let capthist override MVV-LVA outright
-            // and SPRT'd at -9.4 (reverted in 984b94a).
-            const int capthist = worker.capture_history
-                [Us]
-                [static_cast<size_t>(move.src_piece())]
-                [move.dst_sq()]
-                [static_cast<size_t>(move.dst_piece())] / 16;
             if (ST == ABSEARCH && !see_ge<Us>(board, move))
-                score = NEGATIVE_SCORE + mvvlva(move) + capthist;
+                score = NEGATIVE_SCORE + mvvlva(move);
             else
-                score = CAPTURE_SCORE + mvvlva(move) + capthist;
+                score = CAPTURE_SCORE + mvvlva(move);
         } else if (move.flags() & Move::Flags::promote) {
             score = (move.promo_piece() == queen) ? PROMOTE_SCORE : DRAW_SCORE;
         } else if constexpr (ST == QSEARCH) {
