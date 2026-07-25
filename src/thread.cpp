@@ -147,6 +147,8 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
     pool_.clear();
     threads_.clear();
 
+    tt::ttable.prepare();
+
     pool_.reserve(num_threads);
     threads_.reserve(num_threads);
 

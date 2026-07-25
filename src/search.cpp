@@ -1461,7 +1461,6 @@ void search_position(Worker & worker)
         return legal_fallback.empty() ? Move{} : legal_fallback[0];
     };
 
-    tt::ttable.prepare();
     worker.pvline.clear();
 
     if (worker.id == 0) {
