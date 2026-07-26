@@ -44,7 +44,7 @@ namespace Constexpr {
     static constexpr bool use_nullmove               = true; // +195.2 Elo
     static constexpr bool use_aspiration_window      = true; // +274.6 Elo
     static constexpr bool use_razoring               = true; // +135.5 Elo
-    static constexpr bool use_probcut                = false;
+    static constexpr bool use_probcut                = true;
     static constexpr bool use_syzygy                 = ENYO_USE_SYZYGY != 0;
     // testing:
     static constexpr bool use_iir                    = true; //
