@@ -54,7 +54,10 @@ message(STATUS "Git hash: ${ENYO_GIT_HASH} dirty: ${ENYO_GIT_DIRTY}")
 string(TIMESTAMP BUILD_DATE "%d/%m-%y")
 
 #---[ build version ]----------------------------------------------------------
-set(CMAKE_CXX_FLAGS "-Wall -Wextra -Wconversion -Wfatal-errors")
+# Append, never replace: CMAKE_CXX_FLAGS may carry flags the user passed on the
+# command line. This stays a normal (directory-scope) variable so it does not
+# write back into the cache and re-accumulate on the next configure.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wconversion -Wfatal-errors")
 
 # Set the default build type to Release
 if(NOT CMAKE_BUILD_TYPE)
@@ -75,6 +78,45 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mdynamic-no-pic")
     endif()
+endif()
+
+# Profile-guided optimization (two-stage, host-specific):
+#   cmake -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=generate && cmake --build build -j
+#   ./build/enyo bench                  # training run, writes ENYO_PGO_DATA_DIR
+#   cmake -B build -DENYO_PGO=use       && cmake --build build -j
+# Reuses one build dir so the profile survives the reconfigure. See scripts/pgo_build.sh.
+set(ENYO_PGO "off" CACHE STRING "PGO stage: off, generate, use")
+set_property(CACHE ENYO_PGO PROPERTY STRINGS off generate use)
+set(ENYO_PGO_DATA_DIR "${CMAKE_BINARY_DIR}/pgo-data" CACHE PATH "Directory holding PGO profile data")
+
+if(NOT ENYO_PGO STREQUAL "off")
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR "ENYO_PGO requires GCC or Clang, got ${CMAKE_CXX_COMPILER_ID}")
+    endif()
+
+    if(ENYO_PGO STREQUAL "generate")
+        # prefer-atomic keeps counters sane when the training run is multi-threaded.
+        set(ENYO_PGO_FLAGS "-fprofile-generate=${ENYO_PGO_DATA_DIR}")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(ENYO_PGO_FLAGS "${ENYO_PGO_FLAGS} -fprofile-update=prefer-atomic")
+        endif()
+    elseif(ENYO_PGO STREQUAL "use")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            # partial-training stops never-executed code from being optimized for
+            # size, which otherwise penalizes paths the bench suite misses.
+            set(ENYO_PGO_FLAGS
+                "-fprofile-use=${ENYO_PGO_DATA_DIR} -fprofile-correction -fprofile-partial-training -Wno-missing-profile")
+        else()
+            # Clang needs the raw counters merged first (llvm-profdata merge).
+            set(ENYO_PGO_FLAGS "-fprofile-use=${ENYO_PGO_DATA_DIR}/enyo.profdata -Wno-profile-instr-out-of-date")
+        endif()
+    else()
+        message(FATAL_ERROR "ENYO_PGO must be one of: off, generate, use (got '${ENYO_PGO}')")
+    endif()
+
+    message(STATUS "PGO: ${ENYO_PGO} (${ENYO_PGO_DATA_DIR})")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${ENYO_PGO_FLAGS}")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${ENYO_PGO_FLAGS}")
 endif()
 
 # Debug:
@@ -98,8 +140,11 @@ if(CMAKE_BUILD_TYPE STREQUAL "Profile")
     endif()
 endif()
 
-# enable propagation of CXX flags:
-set(CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS} CACHE INTERNAL "cxx flags")
+# CMAKE_CXX_FLAGS is deliberately left as a directory-scope variable. Writing it
+# back into the cache here would make every reconfigure re-append the flags
+# above, so the previous cache write forced the reset that silently dropped any
+# user-supplied -DCMAKE_CXX_FLAGS. Subdirectories added below (FetchContent
+# included) inherit this value as-is.
 
 #---[ NNUE network ]-----------------------------------------------------------
 add_compile_definitions(EVAL_FILE="${CMAKE_CURRENT_SOURCE_DIR}/net/default.nn")
