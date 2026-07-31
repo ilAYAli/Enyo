@@ -301,8 +301,7 @@ bool init_test_syzygy(int min_pieces)
         candidates.emplace_back(env_path);
     if (!cfgmgr.syzygy_path.empty())
         candidates.push_back(cfgmgr.syzygy_path);
-    candidates.emplace_back("~/code/cpp/chess/assets/tablebases");
-    candidates.emplace_back("../assets/tablebases");
+    candidates.emplace_back("~/assets/tablebases");
 
     for (const auto & path : candidates) {
         if (syzygy::init(path) && static_cast<int>(syzygy::largest()) >= min_pieces)
@@ -327,8 +326,7 @@ fs::path find_test_tablebase_file(std::string_view filename)
         candidates.emplace_back(env_path);
     if (!cfgmgr.syzygy_path.empty())
         candidates.push_back(cfgmgr.syzygy_path);
-    candidates.emplace_back("~/code/cpp/chess/assets/tablebases");
-    candidates.emplace_back("../assets/tablebases");
+    candidates.emplace_back("~/assets/tablebases");
 
     for (const auto & path : candidates) {
         const auto root = expand_test_path(path);
