@@ -116,7 +116,7 @@ int EvaluateFromScratch(const enyo::Board& b) {
             ? NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(b)
             : NNUE::Stockfish::FullThreats::GetActiveFeatures(b);
         for (auto side : {enyo::white, enyo::black}) {
-            Delta delta{};
+            Delta delta;
             for (size_t i = 0; i < threats[side].size; ++i)
                 delta.add[delta.a++] = ThreatFeatureIdx(threats[side].values[i]);
             ApplyDelta(acc.values[side], acc.values[side], &delta);

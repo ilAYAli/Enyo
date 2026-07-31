@@ -38,7 +38,12 @@ Net::Net() {
     std::fill(accumulator_stack.begin(), accumulator_stack.end(), Accumulator());
     network_accumulator_stack.resize(accumulator_stack.size());
     network_eval_cache.resize(network_eval_cache_size);
+    // Stamp both generations: resize() already zero-filled the cache, so if
+    // either stamp is left stale the first Evaluate2 walks all 16 MB clearing
+    // entries that are already clear. A Worker (and its Net) is constructed per
+    // `go`, so that redundant pass would run on every search, per thread.
     network_eval_cache_generation = Network::NETWORK_GENERATION;
+    stockfish_eval_cache_generation = Stockfish::Generation();
     std::memset(network_accumulator_stack.data(), 0,
                 network_accumulator_stack.size() * sizeof(Network::Accumulator));
 }
@@ -116,7 +121,7 @@ void refresh_network_from_table(NNUE::Net & net,
     auto & state = net.network_refresh_table[
         network_refresh_table_index(king_square, side)];
 
-    Network::Delta delta{};
+    Network::Delta delta;
     for (int pc = 0; pc < Network::N_PIECE_TYPES; ++pc) {
         const auto pt = static_cast<enyo::PieceType>((pc >> 1) + 1);
         const auto color = static_cast<enyo::Color>(pc & 1);
@@ -183,7 +188,7 @@ void update_network_feature(Network::Accumulator & accumulator,
 
     invalidate_network_eval(accumulator);
     for (auto side : {enyo::white, enyo::black}) {
-        Network::Delta delta{};
+        Network::Delta delta;
         const int feature = Network::FeatureIdx(
             pieceType,
             pieceColor,
@@ -213,7 +218,7 @@ void move_network_feature(Network::Accumulator & accumulator,
     invalidate_network_eval(accumulator);
     for (auto side : {enyo::white, enyo::black}) {
         const auto king_square = side == enyo::white ? kingSquare_White : kingSquare_Black;
-        Network::Delta delta{};
+        Network::Delta delta;
         delta.rem[delta.r++] = Network::FeatureIdx(
             pieceType, pieceColor, from_square, king_square, side);
         delta.add[delta.a++] = Network::FeatureIdx(
@@ -240,7 +245,7 @@ void move_network_feature_from(Network::Accumulator & dest,
     invalidate_network_eval(dest);
     for (auto side : {enyo::white, enyo::black}) {
         const auto king_square = side == enyo::white ? kingSquare_White : kingSquare_Black;
-        Network::Delta delta{};
+        Network::Delta delta;
         delta.rem[delta.r++] = Network::FeatureIdx(
             pieceType, pieceColor, from_square, king_square, side);
         if (capturedPieceType != enyo::no_piece_type) {
@@ -307,7 +312,7 @@ void move_network_feature_from_for_side(Network::Accumulator & dest,
             Network::FeatureIdx(enyo::rook, mover, rook_from, king_square, side),
             to_feature,
             Network::FeatureIdx(enyo::rook, mover, rook_to, king_square, side));
-        Network::Delta delta{};
+        Network::Delta delta;
         delta.rem[delta.r++] = from_feature;
         delta.rem[delta.r++] = Network::FeatureIdx(
             enyo::rook, mover, rook_from, king_square, side);
@@ -325,7 +330,7 @@ void move_network_feature_from_for_side(Network::Accumulator & dest,
             from_feature,
             Network::FeatureIdx(captured_piece, ~mover, captured_square, king_square, side),
             to_feature);
-        Network::Delta delta{};
+        Network::Delta delta;
         delta.rem[delta.r++] = from_feature;
         delta.rem[delta.r++] = Network::FeatureIdx(
             captured_piece, ~mover, captured_square, king_square, side);
@@ -335,7 +340,7 @@ void move_network_feature_from_for_side(Network::Accumulator & dest,
     }
 
     Network::ApplySubAdd(dest.values[side], src.values[side], from_feature, to_feature);
-    Network::Delta delta{};
+    Network::Delta delta;
     delta.rem[delta.r++] = from_feature;
     delta.add[delta.a++] = to_feature;
     Network::ApplyPsqtDelta(dest.psqt[side], src.psqt[side], &delta);
@@ -397,7 +402,7 @@ void apply_network_lazy_from_for_side(Network::Accumulator & dest,
                                     const Network::Accumulator & src,
                                     enyo::Color side)
 {
-    Network::Delta delta{};
+    Network::Delta delta;
     for (uint8_t i = 0; i < dest.lazy_rem_count[side]; ++i)
         delta.rem[delta.r++] = dest.lazy_rem[side][i];
     for (uint8_t i = 0; i < dest.lazy_add_count[side]; ++i)

@@ -644,9 +644,24 @@ inline constexpr bool IsSupportedQuantizedNetworkSize(size_t size)
     return size == QuantizedNetworkSize();
 }
 
+// Accumulator registers held live per pass in ApplyDelta. Measured on Zen 5
+// (cycles per 1024-wide ApplyDelta, by delta entries per side):
+//   entries:      1     4    16    32
+//   1 reg:      525  1315  4234 12422
+//   8 regs:     305   856  3593  6938
+// Must divide N_HIDDEN / (int16 lanes per register).
+#ifndef ACC_TILE_REGS
+inline constexpr size_t ACC_TILE_REGS = 8;
+#endif
+
 // ---------------------------------------------------------------------
 // Delta: enough room for all piece features plus a full FullThreats diff.
 // accumulator states.
+//
+// Only the counters are initialized; rem/add are filled in through r/a and are
+// never read past them. Declare locals as `Delta d;` and not `Delta d{}` — the
+// braced form value-initializes both arrays, which is 1.5 KB of zeroing on
+// every accumulator update.
 // ---------------------------------------------------------------------
 struct Delta {
     uint8_t r = 0;
@@ -683,19 +698,37 @@ inline void ApplyDelta(acc_t* dest, const acc_t* src, const Delta* delta) {
         vst1q_s16(&dest[i], v);
     }
 #elif defined(__AVX512BW__)
-    for (size_t i = 0; i < N_HIDDEN; i += 32) {
-        __m512i v = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i]));
+    // Hold ACC_TILE_REGS accumulator registers per pass. One register per pass
+    // re-derives every row address for each of the 32 output blocks and streams
+    // each weight row 32 times; a wider tile pays that cost once per pass and
+    // gives the add/sub chains independent registers to work in.
+    constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
+    constexpr size_t step = lanes * ACC_TILE_REGS;
+    static_assert(N_HIDDEN % step == 0,
+        "accumulator width must divide evenly across the register tile");
+
+    for (size_t i = 0; i < N_HIDDEN; i += step) {
+        __m512i v[ACC_TILE_REGS];
+        for (size_t k = 0; k < ACC_TILE_REGS; ++k)
+            v[k] = _mm512_loadu_si512(
+                reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
+
         for (size_t r = 0; r < delta->r; ++r) {
             const acc_t* w = &INPUT_WEIGHTS[static_cast<size_t>(delta->rem[r]) * N_HIDDEN + i];
-            __m512i wv = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(w));
-            v = _mm512_sub_epi16(v, wv);
+            for (size_t k = 0; k < ACC_TILE_REGS; ++k)
+                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(
+                    reinterpret_cast<const __m512i*>(&w[k * lanes])));
         }
         for (size_t a = 0; a < delta->a; ++a) {
             const acc_t* w = &INPUT_WEIGHTS[static_cast<size_t>(delta->add[a]) * N_HIDDEN + i];
-            __m512i wv = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(w));
-            v = _mm512_add_epi16(v, wv);
+            for (size_t k = 0; k < ACC_TILE_REGS; ++k)
+                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(
+                    reinterpret_cast<const __m512i*>(&w[k * lanes])));
         }
-        _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i]), v);
+
+        for (size_t k = 0; k < ACC_TILE_REGS; ++k)
+            _mm512_storeu_si512(
+                reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
     }
 #elif defined(__AVX2__)
     for (size_t i = 0; i < N_HIDDEN; i += 16) {
@@ -956,6 +989,16 @@ extern bool enabled;
 inline constexpr int QUANT1_BITS = 5;
 inline constexpr int QUANT2_BITS = 12;
 inline constexpr int SPARSE_CHUNK_SIZE = 4;
+
+// Independent accumulators used to break the loop-carried dependency in the L1
+// product. One accumulator chains a dot-product per chunk at full instruction
+// latency; four cover that latency and leave the loop bound by load bandwidth
+// instead. Measured on Zen 5 (cycles per L1 product, 2048->16):
+//   branchy 1-way 2138 | dense 1-way 2056 | 2-way 1044 | 4-way 574 | 8-way 604
+// Must divide N_L1 / SPARSE_CHUNK_SIZE.
+#ifndef L1_ACC_WAYS
+inline constexpr size_t L1_ACC_WAYS = 4;
+#endif
 
 inline constexpr size_t WeightIdxScrambled(size_t idx) {
     return ((idx / SPARSE_CHUNK_SIZE) % (N_L1 / SPARSE_CHUNK_SIZE) *
@@ -1246,31 +1289,51 @@ inline void L1AffineReLU(float* dest, const int8_t* src, int output_bucket = 0) 
     }
 #elif defined(__AVX512BW__)
     if (L1_WEIGHTS_SPARSE != nullptr) {
-        __m512i acc = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(L1_BIASES));
+        // Run this product dense. The activations are ~99.7% non-zero chunks in
+        // practice, so a zero-skip branch never pays for itself: it costs a
+        // test/branch per chunk and makes the compiler carry the accumulator
+        // through a phi copy, which serializes the loop.
+        //
+        // Spread the products over L1_ACC_WAYS independent accumulators instead.
+        // A single accumulator chains one vpdpbusd per iteration at full
+        // instruction latency; independent chains let the two 512-bit FMA
+        // pipes stay busy. Integer adds are associative, so regrouping the
+        // partial sums is bit-exact.
+        constexpr size_t chunks = N_L1 / SPARSE_CHUNK_SIZE;
+        static_assert(chunks % L1_ACC_WAYS == 0,
+            "L1 chunk count must divide evenly across the accumulator ways");
+
         const int32_t* in32 = reinterpret_cast<const int32_t*>(src);
 #if !defined(__AVX512VNNI__)
         const __m512i ones = _mm512_set1_epi16(1);
 #endif
+        __m512i acc[L1_ACC_WAYS];
+        acc[0] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(L1_BIASES));
+        for (size_t k = 1; k < L1_ACC_WAYS; ++k)
+            acc[k] = _mm512_setzero_si512();
 
-        for (size_t i = 0; i < N_L1 / SPARSE_CHUNK_SIZE; ++i) {
-            if (in32[i] == 0)
-                continue;
-
-            const auto input = _mm512_set1_epi32(in32[i]);
-            const auto weights = _mm512_loadu_si512(
-                reinterpret_cast<const __m512i*>(
-                    &L1_WEIGHTS_SPARSE[i * N_L2 * SPARSE_CHUNK_SIZE]));
+        for (size_t i = 0; i < chunks; i += L1_ACC_WAYS) {
+            for (size_t k = 0; k < L1_ACC_WAYS; ++k) {
+                const auto input = _mm512_set1_epi32(in32[i + k]);
+                const auto weights = _mm512_loadu_si512(
+                    reinterpret_cast<const __m512i*>(
+                        &L1_WEIGHTS_SPARSE[(i + k) * N_L2 * SPARSE_CHUNK_SIZE]));
 #if defined(__AVX512VNNI__)
-            acc = _mm512_dpbusd_epi32(acc, input, weights);
+                acc[k] = _mm512_dpbusd_epi32(acc[k], input, weights);
 #else
-            auto product = _mm512_maddubs_epi16(input, weights);
-            product = _mm512_madd_epi16(product, ones);
-            acc = _mm512_add_epi32(acc, product);
+                auto product = _mm512_maddubs_epi16(input, weights);
+                product = _mm512_madd_epi16(product, ones);
+                acc[k] = _mm512_add_epi32(acc[k], product);
 #endif
+            }
         }
 
-        acc = _mm512_max_epi32(acc, _mm512_setzero_si512());
-        _mm512_storeu_ps(dest, _mm512_cvtepi32_ps(acc));
+        for (size_t stride = L1_ACC_WAYS / 2; stride >= 1; stride /= 2)
+            for (size_t k = 0; k < stride; ++k)
+                acc[k] = _mm512_add_epi32(acc[k], acc[k + stride]);
+
+        const __m512i total = _mm512_max_epi32(acc[0], _mm512_setzero_si512());
+        _mm512_storeu_ps(dest, _mm512_cvtepi32_ps(total));
         return;
     }
     if (L1_WEIGHTS_T != nullptr) {
