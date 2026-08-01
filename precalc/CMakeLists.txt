@@ -12,8 +12,8 @@ link_directories(/opt/homebrew/lib/)
 add_executable(precalc precalc.cpp)
 add_executable(test_precalc test_precalc.cpp)
 
-target_link_libraries(precalc PRIVATE enyo_lib fmt)
-target_link_libraries(test_precalc PRIVATE enyo_lib fmt)
+target_link_libraries(precalc PRIVATE enyo_lib)
+target_link_libraries(test_precalc PRIVATE enyo_lib)
 
 target_include_directories(precalc PRIVATE ${CMAKE_SOURCE_DIR}/..)
 target_include_directories(test_precalc PRIVATE ${CMAKE_SOURCE_DIR}/..)

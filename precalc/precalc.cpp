@@ -1,7 +1,8 @@
 #include <iostream>
 #include <iostream>
 #include <getopt.h>
-#include <fmt/core.h>
+#include <format>
+#include <print>
 
 #include "util.hpp"
 #include "board.hpp"
@@ -19,23 +20,23 @@ void init_rook_attacks()
     uint64_t idx = uint64_t(atoi(argv[1]));
     uint64_t rank = idx / 8;
     uint64_t file = idx % 8;
-    fmt::print("rank: {}, file: {}\n", rank, file);
-    fmt::print("rank: {:#018x}\n", 0xffULL << (rank * 8));
-    fmt::print("file: {:#018x}\n", 0x0101010101010101ULL << file);
+    std::print("rank: {}, file: {}\n", rank, file);
+    std::print("rank: {:#018x}\n", 0xffULL << (rank * 8));
+    std::print("file: {:#018x}\n", 0x0101010101010101ULL << file);
 #else
-    fmt::print("#pragma once\n\n");
-    fmt::print("#include <cstdint>\n\n");
-    fmt::print("constexpr uint64_t rook_attack_table[64] = {{\n    ");
+    std::print("#pragma once\n\n");
+    std::print("#include <cstdint>\n\n");
+    std::print("constexpr uint64_t rook_attack_table[64] = {{\n    ");
     for (uint64_t square = 0; square < 64; square++) {
         uint64_t rank = square / 8;
         uint64_t file = square % 8;
         uint64_t rank_mask = 0xffULL << (rank * 8);
         uint64_t file_mask = 0x0101010101010101ULL << file;
-        fmt::print("{:#018x}, ", (rank_mask | file_mask) & ~(1ULL << square));
+        std::print("{:#018x}, ", (rank_mask | file_mask) & ~(1ULL << square));
         if (square == 63)
-            fmt::print("\n}};\n");
+            std::print("\n}};\n");
         if (square && (square % 8) == 7)
-            fmt::print("\n    ");
+            std::print("\n    ");
     }
 #endif
 
@@ -63,17 +64,17 @@ void init_bishop_attacks()
         return validMoves;
     };
 
-    fmt::print("#pragma once\n\n");
-    fmt::print("#include <cstdint>\n\n");
-    fmt::print("constexpr uint64_t bishop_attack_table[64] = {{\n    ");
+    std::print("#pragma once\n\n");
+    std::print("#include <cstdint>\n\n");
+    std::print("constexpr uint64_t bishop_attack_table[64] = {{\n    ");
     for (square_t i = 0; i < 64; i++) {
-        fmt::print("{:#018x},", bishop_attacks(i));
-        //fmt::print("{:#018x} ", antidiag_mask(i));
+        std::print("{:#018x},", bishop_attacks(i));
+        //std::print("{:#018x} ", antidiag_mask(i));
 
-        if (i == 63) fmt::print("\n");
-        else if (i && (i % 8) == 7) fmt::print("\n    ");
+        if (i == 63) std::print("\n");
+        else if (i && (i % 8) == 7) std::print("\n    ");
     }
-    fmt::print("}};\n");
+    std::print("}};\n");
 }
 
 
@@ -130,70 +131,70 @@ uint64_t pawn_attack_mask(Color c, square_t sq)
 
 [[maybe_unused]] void generate_enpassant_tables()
 {
-    fmt::print("constexpr uint64_t pawn_enpassant_attack[2][64] = {{\n    {{\n    ");
+    std::print("constexpr uint64_t pawn_enpassant_attack[2][64] = {{\n    {{\n    ");
     if (1) { // white
         for (size_t square = 0; square < 64; square++) {
             auto const mask = 1ULL << square;
 
             if (!(mask & rank_5))
-                fmt::print("{:#018x}, ", 0);
+                std::print("{:#018x}, ", 0);
             else if (mask & file_a)
-                fmt::print("{:#018x}, ", (1ULL << (square -1)));
+                std::print("{:#018x}, ", (1ULL << (square -1)));
             else if (mask & file_h)
-                fmt::print("{:#018x}, ", (1ULL << (square +1)));
+                std::print("{:#018x}, ", (1ULL << (square +1)));
             else
-                fmt::print("{:#018x}, ", (1ULL << (square +1)) | (1ULL << (square -1)) );
+                std::print("{:#018x}, ", (1ULL << (square +1)) | (1ULL << (square -1)) );
 
             if (square == 63)
-                fmt::print("\n");
+                std::print("\n");
             else if (square % 8 == 7)
-                fmt::print("\n    ");
+                std::print("\n    ");
         }
     }
     if (1) {
-        fmt::print("    }}, {{\n    ");
+        std::print("    }}, {{\n    ");
         for (size_t square = 0; square < 64; square++) {
             auto const mask = 1ULL << square;
 
             if (!(mask & rank_4))
-                fmt::print("{:#018x}, ", 0);
+                std::print("{:#018x}, ", 0);
             else if (mask & file_a)
-                fmt::print("{:#018x}, ", (1ULL << (square -1)));
+                std::print("{:#018x}, ", (1ULL << (square -1)));
             else if (mask & file_h)
-                fmt::print("{:#018x}, ", (1ULL << (square +1)));
+                std::print("{:#018x}, ", (1ULL << (square +1)));
             else
-                fmt::print("{:#018x}, ", (1ULL << (square +1)) | (1ULL << (square -1)) );
+                std::print("{:#018x}, ", (1ULL << (square +1)) | (1ULL << (square -1)) );
 
             if (square == 63)
-                fmt::print("\n    }}\n");
+                std::print("\n    }}\n");
             else if (square % 8 == 7)
-                fmt::print("\n    ");
+                std::print("\n    ");
         }
     }
-    fmt::print("}};\n");
+    std::print("}};\n");
 }
 
 void generate_pawn_tables()
 {
-    fmt::print("constexpr uint64_t pawn_attack_table[2][64] = {{\n    ");
+    std::print("constexpr uint64_t pawn_attack_table[2][64] = {{\n    ");
 
-    fmt::print("{{\n        ");
+    std::print("{{\n        ");
     for (square_t sq = 0; sq < 64; sq++) {
-        fmt::print("{:#018x}, ", pawn_attack_mask(white, sq));
+        std::print("{:#018x}, ", pawn_attack_mask(white, sq));
         if (sq == 63)
-            fmt::print("\n");
+            std::print("\n");
         else if (sq % 8 == 7)
-            fmt::print("\n        ");
+            std::print("\n        ");
     }
-    fmt::print("    }}, {{\n        ");
+    std::print("    }}, {{\n        ");
     for (square_t sq = 0; sq < 64; sq++) {
-        fmt::print("{:#018x}, ", pawn_attack_mask(black, sq));
+        std::print("{:#018x}, ", pawn_attack_mask(black, sq));
         if (sq == 63)
-            fmt::print("\n");
+            std::print("\n");
         else if (sq % 8 == 7)
-            fmt::print("\n        ");
+            std::print("\n        ");
     }
-    fmt::print("    }}\n}};\n");
+    std::print("    }}\n}};\n");
 }
 
 /*
@@ -219,7 +220,7 @@ void generate_pawn_tables()
 */
 
 [[maybe_unused]] void generate_king_moves() {
-    fmt::print("constexpr uint64_t king_movement[64] = {{\n    ");
+    std::print("constexpr uint64_t king_movement[64] = {{\n    ");
     for (size_t square = 0; square < 64; square++) {
         auto const mask = 1ULL << square;
 
@@ -247,15 +248,15 @@ void generate_pawn_tables()
                 bitboard |= 1ULL << (square -9);
         }
 
-        fmt::print("{:#018x}, ", bitboard);
-        //fmt::print("{} = {}\n", sq2str(square), visualize(bitboard));
+        std::print("{:#018x}, ", bitboard);
+        //std::print("{} = {}\n", sq2str(square), visualize(bitboard));
 
         if (square == 63)
-            fmt::print("\n");
+            std::print("\n");
         else if (square % 8 == 7)
-            fmt::print("\n    ");
+            std::print("\n    ");
     }
-    fmt::print("}};\n");
+    std::print("}};\n");
 }
 
 
@@ -281,7 +282,7 @@ void generate_pawn_tables()
      A   B   C   D   E   F   G   H
 */
 [[maybe_unused]] void generate_knight_moves() {
-    fmt::print("constexpr uint64_t knight_attack_table[64] = {{\n    ");
+    std::print("constexpr uint64_t knight_attack_table[64] = {{\n    ");
     for (size_t square = 0; square < 64; square++) {
         auto const mask = 1ULL << square;
 
@@ -317,15 +318,15 @@ void generate_pawn_tables()
         }
 
 
-        fmt::print("{:#018x}, ", bitboard);
-        //fmt::print("{} = {}\n", sq2str(square), visualize(bitboard));
+        std::print("{:#018x}, ", bitboard);
+        //std::print("{} = {}\n", sq2str(square), visualize(bitboard));
 
         if (square == 63)
-            fmt::print("\n");
+            std::print("\n");
         else if (square % 8 == 7)
-            fmt::print("\n    ");
+            std::print("\n    ");
     }
-    fmt::print("}};\n");
+    std::print("}};\n");
 }
 
 }

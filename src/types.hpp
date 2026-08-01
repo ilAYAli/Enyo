@@ -1,11 +1,11 @@
 #pragma once
+#include <format>
 
 #include <array>
 #include <cstdint>
 #include <cassert>
 #include <algorithm>
 #include <ranges>
-#include "fmt/core.h"
 #include "mvlookup.hpp"
 
 namespace enyo {
@@ -403,7 +403,7 @@ struct Undo {
 
 
 //----[ formatters ]-----------------------------------------------------------
-namespace fmt {
+namespace std {
 
 template <>
 struct formatter<enyo::Value> {
@@ -414,19 +414,19 @@ struct formatter<enyo::Value> {
 
     template <typename FormatContext>
     auto format(const enyo::Value v, FormatContext& ctx) const {
-        return fmt::format_to(ctx.out(), "{}", static_cast<int>(v));
+        return std::format_to(ctx.out(), "{}", static_cast<int>(v));
     }
 };
 
 
 template<>
 struct formatter<enyo::Move> : formatter<const char*> {
-    auto format(enyo::Move type, format_context& ctx) const {
+    auto format(enyo::Move type, std::format_context& ctx) const {
         if (type.flags() != enyo::Move::Flags::promote) {
-            return fmt::format_to(ctx.out(), "{}",
+            return std::format_to(ctx.out(), "{}",
                 mvlookup[type.src_sq()][type.dst_sq()]);
         }
-        auto s = fmt::format("{}", mvlookup[type.src_sq()][type.dst_sq()]);
+        auto s = std::format("{}", mvlookup[type.src_sq()][type.dst_sq()]);
         auto const promo_piece = type.promo_piece();
         switch (promo_piece) {
             case enyo::knight: s += "n"; break;
@@ -435,7 +435,7 @@ struct formatter<enyo::Move> : formatter<const char*> {
             case enyo::queen:  s += "q"; break;
             default: break;
         }
-        return fmt::format_to(ctx.out(), "{}", s);
+        return std::format_to(ctx.out(), "{}", s);
     }
 };
 
@@ -448,7 +448,7 @@ struct formatter<enyo::ScoredMove> {
 
     template <typename FormatContext>
     auto format(const enyo::ScoredMove& move, FormatContext& ctx) const {
-        return fmt::format_to(ctx.out(), "{}", move.move);
+        return std::format_to(ctx.out(), "{}", move.move);
     }
 };
 
@@ -472,7 +472,7 @@ struct formatter<enyo::PieceType> {
                 default: return "??";
             }
         };
-        return fmt::format_to(ctx.out(), "{}", str(type));
+        return std::format_to(ctx.out(), "{}", str(type));
     }
 };
 
@@ -491,4 +491,4 @@ constexpr inline const char * sq2str(enyo::square_t sq) {
     return sym[static_cast<std::size_t>(sq) & 0x3f];
 }
 
-} // fmt
+} // std

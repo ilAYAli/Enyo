@@ -1,10 +1,10 @@
 #pragma once
+#include <format>
 
 #include "types.hpp"
 #include "board.hpp"
 #include "config.hpp"
 #include "movelist.hpp"
-#include "fmt/core.h"
 
 #include <vector>
 
@@ -55,12 +55,12 @@ pos board2pos(enyo::Board & b);
 }  // syzygy ns.
 
 template <>
-struct fmt::formatter<syzygy::pos> {
-    constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
+struct std::formatter<syzygy::pos> {
+    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
 
     template <typename FormatContext>
     auto format(const syzygy::pos& p, FormatContext& ctx) const {
-        return format_to(ctx.out(),
+        return std::format_to(ctx.out(),
             "{{\n"
             "    white:    {:#018x},\n"
             "    black:    {:#018x},\n"
@@ -95,22 +95,22 @@ struct fmt::formatter<syzygy::pos> {
 
 #if 0
 template <>
-struct fmt::formatter<syzygy::pv_status> {
-    constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
+struct std::formatter<syzygy::pv_status> {
+    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
 
     template <typename FormatContext>
     auto format(const syzygy::pv_status& status, FormatContext& ctx) {
         switch (status) {
             case syzygy::pv_status::PV_OK:
-                return format_to(ctx.out(), "PV_OK");
+                return std::format_to(ctx.out(), "PV_OK");
             case syzygy::pv_status::PV_FAILED:
-                return format_to(ctx.out(), "PV_FAILED");
+                return std::format_to(ctx.out(), "PV_FAILED");
             case syzygy::pv_status::PV_CHECKMATE:
-                return format_to(ctx.out(), "PV_CHECKMATE");
+                return std::format_to(ctx.out(), "PV_CHECKMATE");
             case syzygy::pv_status::PV_STALEMATE:
-                return format_to(ctx.out(), "PV_STALEMATE");
+                return std::format_to(ctx.out(), "PV_STALEMATE");
         }
-        return format_to(ctx.out(), "Unknown");
+        return std::format_to(ctx.out(), "Unknown");
     }
 };
 #endif

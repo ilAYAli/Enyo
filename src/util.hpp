@@ -1,4 +1,5 @@
 #pragma once
+#include <format>
 
 #include <random>
 #include <cstdint>
@@ -177,18 +178,18 @@ static inline std::string visualize(uint64_t bitboard)
 {
     if (!bitboard) return " \"empty\"";
     std::string s = "";
-    fmt::format_to(std::back_inserter(s), "\n");
+    std::format_to(std::back_inserter(s), "\n");
     for (int rank = 0; rank < 8; rank++) {
         for (int file = 0; file < 8; file++) {
             int square = (7-rank) * 8 + (7-file);
             if (!file)
-                fmt::format_to(std::back_inserter(s),"  {} ", 8 - rank);
-            fmt::format_to(std::back_inserter(s), " {}", get_bit(bitboard, static_cast<uint8_t>(square)) ? "1" : ".");
+                std::format_to(std::back_inserter(s),"  {} ", 8 - rank);
+            std::format_to(std::back_inserter(s), " {}", get_bit(bitboard, static_cast<uint8_t>(square)) ? "1" : ".");
         }
-        fmt::format_to(std::back_inserter(s), "\n");
+        std::format_to(std::back_inserter(s), "\n");
     }
-    fmt::format_to(std::back_inserter(s), "\n     A B C D E F G H\n");
-    fmt::format_to(std::back_inserter(s), "     bitboard: {:#018x}\n\n", bitboard);
+    std::format_to(std::back_inserter(s), "\n     A B C D E F G H\n");
+    std::format_to(std::back_inserter(s), "     bitboard: {:#018x}\n\n", bitboard);
     return s;
 }
 

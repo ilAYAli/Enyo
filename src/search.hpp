@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <chrono>
 #include <thread>
-#include <fmt/format.h>
-#include <fmt/ranges.h>
+#include <format>
+#include <print>
 #include "board.hpp"
 #include "movelist.hpp"
 
@@ -127,8 +127,16 @@ struct QuadraticPV {
         std::fill(std::begin(table[0]), std::end(table[std::size(table) - 1]), Move{});
     }
 
+    // Space-separated, no delimiters: std::format's range formatting would
+    // render "[a, b, c]", so join by hand rather than post-process it.
     std::string str() const {
-        return fmt::format("{}", fmt::join(std::views::take(table[0], len[0]), " "));
+        std::string s;
+        for (const auto & move : std::views::take(table[0], len[0])) {
+            if (!s.empty())
+                s += ' ';
+            std::format_to(std::back_inserter(s), "{}", move);
+        }
+        return s;
     }
 
     constexpr Move bestmove() const {

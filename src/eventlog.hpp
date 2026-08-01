@@ -5,7 +5,8 @@
 #include <mutex>
 #include <string_view>
 
-#include <fmt/format.h>
+#include <format>
+#include <print>
 #include <unistd.h>
 
 #include "config.hpp"
@@ -53,9 +54,9 @@ inline void init()
 }
 
 template <Log level = Log::info, typename... T>
-inline void log(fmt::format_string<T...> fmtStr, T&&... args) {
+inline void log(std::format_string<T...> fmtStr, T&&... args) {
     if constexpr (level >= defaultLogLevel) {
-        const auto s = fmt::format(fmtStr, std::forward<T>(args)...);
+        const auto s = std::format(fmtStr, std::forward<T>(args)...);
         std::lock_guard lock(logMutex);
         if (logFile.is_open()) {
             if constexpr (level == Log::error) {
@@ -74,15 +75,15 @@ inline void log(fmt::format_string<T...> fmtStr, T&&... args) {
 
 static inline std::atomic<bool> uci_debug_log = false;
 template<typename... T>
-static void ucilog(fmt::format_string<T...> fmt = {}, T&&... args) {
+static void ucilog(std::format_string<T...> fmt = {}, T&&... args) {
     if constexpr (true) {
-        const auto str = fmt::format(fmt, std::forward<T>(args)...);
+        const auto str = std::format(fmt, std::forward<T>(args)...);
         log<Log::info>(fmt, std::forward<T>(args)...);
         if (!uci_debug_log
             && str.starts_with("info string")
             && !str.starts_with("info string evaluator="))
             return;
-        fmt::print("{}", str);
+        std::print("{}", str);
         fflush(stdout);
     }
 }

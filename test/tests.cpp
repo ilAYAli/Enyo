@@ -1,5 +1,7 @@
 // cppcheck-suppress knownConditionTrueFalse
 
+#include <format>
+#include <print>
 #include <gtest/gtest.h>
 
 #include "types.hpp"
@@ -64,7 +66,7 @@ std::string get_default_config_file_path() {
 bool load_config() {
     auto config_file_path = get_default_config_file_path();
     if (cfgmgr.load_config(config_file_path)) {
-        fmt::print("Using config file: '{}'\n", config_file_path);
+        std::print("Using config file: '{}'\n", config_file_path);
         return true;
     }
     return false;
@@ -366,7 +368,7 @@ bool link_wdl_table_files(const fs::path & source_dir, const fs::path & target_d
 
 std::optional<uint64_t> uci_nodes_at_depth(std::string_view output, int depth)
 {
-    const auto needle = fmt::format("info depth {} score ", depth);
+    const auto needle = std::format("info depth {} score ", depth);
     const auto line_begin = output.find(needle);
     if (line_begin == std::string_view::npos)
         return std::nullopt;
@@ -454,7 +456,7 @@ void expect_see_ge_matches_exact(std::string_view fen)
             continue;
         for (const int threshold : thresholds) {
             EXPECT_EQ(see<Us>(b, move) >= threshold, see_ge<Us>(b, move, threshold))
-                << "move=" << fmt::format("{}", move) << " threshold=" << threshold;
+                << "move=" << std::format("{}", move) << " threshold=" << threshold;
         }
     }
 }
@@ -478,7 +480,7 @@ void expect_see_ge_matches_exact_tree(Board & b, int depth, std::size_t & compar
             if (exact != fast) {
                 ADD_FAILURE()
                     << "fen=" << b.fen()
-                    << " move=" << fmt::format("{}", move)
+                    << " move=" << std::format("{}", move)
                     << " threshold=" << threshold
                     << " see=" << see<Us>(b, move)
                     << " see_ge=" << fast;
@@ -569,7 +571,7 @@ TEST(hash, recompute_matches_initial_position) {
 TEST(config, loads_only_uci_options)
 {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto path = fs::temp_directory_path() / fmt::format("enyo_config_{}.json", stamp);
+    const auto path = fs::temp_directory_path() / std::format("enyo_config_{}.json", stamp);
     {
         std::ofstream out(path);
         out << R"({"uci_options":{"Threads":4,"Hash":128,"use_syzygy":false}})";
@@ -598,7 +600,7 @@ TEST(config, loads_only_uci_options)
 TEST(config, rejects_legacy_and_unknown_configuration)
 {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto path = fs::temp_directory_path() / fmt::format("enyo_legacy_config_{}.json", stamp);
+    const auto path = fs::temp_directory_path() / std::format("enyo_legacy_config_{}.json", stamp);
     {
         std::ofstream out(path);
         out << R"({"constants":{"threads":4},"toggles":{"use_lmr":true}})";
@@ -693,12 +695,12 @@ TEST(hash, apply_revert_restores_hash) {
     auto move = resolve_move<white>(b, pawn, e2, e4);
     apply_move<white>(b, move);
     const auto applied_recomputed = zobrist::generate_hash(b);
-    EXPECT_EQ(b.hash, applied_recomputed) << fmt::format("after apply fen={} inc={:016X} rec={:016X}", b.fen(), b.hash, applied_recomputed);
+    EXPECT_EQ(b.hash, applied_recomputed) << std::format("after apply fen={} inc={:016X} rec={:016X}", b.fen(), b.hash, applied_recomputed);
 
     revert_move<white>(b);
     const auto reverted_recomputed = zobrist::generate_hash(b);
-    EXPECT_EQ(b.hash, reverted_recomputed) << fmt::format("after revert fen={} inc={:016X} rec={:016X}", b.fen(), b.hash, reverted_recomputed);
-    EXPECT_EQ(b.hash, initial_hash) << fmt::format("initial={:016X} reverted={:016X}", initial_hash, b.hash);
+    EXPECT_EQ(b.hash, reverted_recomputed) << std::format("after revert fen={} inc={:016X} rec={:016X}", b.fen(), b.hash, reverted_recomputed);
+    EXPECT_EQ(b.hash, initial_hash) << std::format("initial={:016X} reverted={:016X}", initial_hash, b.hash);
 }
 
 TEST(hash, enpassant_double_push_matches_recompute) {
@@ -708,7 +710,7 @@ TEST(hash, enpassant_double_push_matches_recompute) {
 
     ASSERT_NE(0, b.gamestate.enpassant_square);
     const auto recomputed = zobrist::generate_hash(b);
-    EXPECT_EQ(b.hash, recomputed) << fmt::format("fen={} inc={:016X} rec={:016X} ep={}", b.fen(), b.hash, recomputed, sq2str(b.gamestate.enpassant_square));
+    EXPECT_EQ(b.hash, recomputed) << std::format("fen={} inc={:016X} rec={:016X} ep={}", b.fen(), b.hash, recomputed, sq2str(b.gamestate.enpassant_square));
 }
 
 TEST(hash, compare_single_push_vs_double_push_delta) {
@@ -725,7 +727,7 @@ TEST(hash, compare_single_push_vs_double_push_delta) {
 
     EXPECT_EQ(single.hash, single_recomputed);
     EXPECT_EQ(double_recomputed ^ single_recomputed, dbl.hash ^ single.hash)
-        << fmt::format("single={:016X}/{:016X} double={:016X}/{:016X}", single.hash, single_recomputed, dbl.hash, double_recomputed);
+        << std::format("single={:016X}/{:016X} double={:016X}/{:016X}", single.hash, single_recomputed, dbl.hash, double_recomputed);
 }
 
 TEST(hash, castling_rights_mask_hash_matches_recompute) {
@@ -1440,7 +1442,7 @@ TEST(search, root_lmr_does_not_hide_c7c6_defense) {
     Board b;
     Uci uci{b};
     testing::internal::CaptureStdout();
-    uci(fmt::format("setoption name nnue_file value {}", EVAL_FILE));
+    uci(std::format("setoption name nnue_file value {}", EVAL_FILE));
     (void)testing::internal::GetCapturedStdout();
     uci("position fen r1bq1b1r/1pp3pk/p2p3B/1P1Q4/8/6R1/1PP2PPP/4R1K1 b - - 0 18");
 
@@ -1452,7 +1454,7 @@ TEST(search, root_lmr_does_not_hide_c7c6_defense) {
     const auto best = final_bestmove(out);
 
     testing::internal::CaptureStdout();
-    uci(fmt::format("setoption name nnue_file value {}", old_nnue_file));
+    uci(std::format("setoption name nnue_file value {}", old_nnue_file));
     (void)testing::internal::GetCapturedStdout();
     cfgmgr.num_threads = old_threads;
     cfgmgr.use_syzygy = old_use_syzygy;
@@ -1474,7 +1476,7 @@ TEST(search, root_lmr_does_not_hide_b4_defense) {
     Board b;
     Uci uci{b};
     testing::internal::CaptureStdout();
-    uci(fmt::format("setoption name nnue_file value {}", EVAL_FILE));
+    uci(std::format("setoption name nnue_file value {}", EVAL_FILE));
     (void)testing::internal::GetCapturedStdout();
     uci("position fen 4r3/p4pk1/2P2bp1/2QB1q2/K1R4p/1P6/P7/8 w - - 2 42");
 
@@ -1486,7 +1488,7 @@ TEST(search, root_lmr_does_not_hide_b4_defense) {
     const auto best = final_bestmove(out);
 
     testing::internal::CaptureStdout();
-    uci(fmt::format("setoption name nnue_file value {}", old_nnue_file));
+    uci(std::format("setoption name nnue_file value {}", old_nnue_file));
     (void)testing::internal::GetCapturedStdout();
     cfgmgr.num_threads = old_threads;
     cfgmgr.use_syzygy = old_use_syzygy;
@@ -1674,7 +1676,7 @@ TEST(search, move_policy_root_guard_can_override_final_bestmove) {
 
     Board b;
     Uci uci{b};
-    uci(fmt::format("setoption name move_policy_file value {}", path.string()));
+    uci(std::format("setoption name move_policy_file value {}", path.string()));
     uci("position startpos");
 
     thread::pool.stop = false;
@@ -2583,7 +2585,7 @@ void expect_stockfish_move_matches_refresh(Board & board, Move move) {
     NNUE::Net fresh;
     fresh.refresh(board);
     EXPECT_EQ(incremental, fresh.EvaluateStockfish(board))
-        << board.fen() << " after " << fmt::format("{}", move);
+        << board.fen() << " after " << std::format("{}", move);
 }
 
 TEST(stockfish_nnue, special_moves_match_fresh_accumulators) {
@@ -2755,7 +2757,7 @@ void expect_network_matches_refresh(const char * label, Board & b, Move move, Co
 
     EXPECT_TRUE(network_accumulators_match(after_live, after_fresh))
         << label << ": Network incremental accumulator diverged from full refresh after "
-        << fmt::format("{}", move) << " (fen after: " << b.fen() << ")";
+        << std::format("{}", move) << " (fen after: " << b.fen() << ")";
 }
 
 template <Color Us>
@@ -2773,7 +2775,7 @@ void expect_incremental_matches_refresh(const char * label, Board & b, Move move
 
     EXPECT_TRUE(accumulators_match(after_live, after_fresh))
         << label << ": incremental accumulator diverged from full refresh after "
-        << fmt::format("{}", move) << " (fen after: " << b.fen() << ")";
+        << std::format("{}", move) << " (fen after: " << b.fen() << ")";
 }
 
 } // anon ns
@@ -3074,7 +3076,7 @@ TEST(nnue_audit, opening_sequence) {
         NNUE::Accumulator after_fresh = fresh.accumulator_stack[fresh.currentAccumulator];
         EXPECT_TRUE(accumulators_match(after_live, after_fresh))
             << "opening_sequence step " << step_idx << " ("
-            << fmt::format("{}", m) << ") diverged; fen after: " << b.fen();
+            << std::format("{}", m) << ") diverged; fen after: " << b.fen();
         ++step_idx;
     }
 }
@@ -3116,7 +3118,7 @@ TEST(network_audit, opening_sequence_matches_refresh) {
             live.network_accumulator_stack[live.currentAccumulator],
             fresh.network_accumulator_stack[fresh.currentAccumulator]))
             << "Network opening_sequence step " << step_idx << " ("
-            << fmt::format("{}", m) << ") diverged; fen after: " << b.fen();
+            << std::format("{}", m) << ") diverged; fen after: " << b.fen();
         ++step_idx;
     }
 }
@@ -3159,7 +3161,7 @@ TEST(network_audit, active_quiet_delta_matches_refresh) {
             live.network_accumulator_stack[live.currentAccumulator],
             fresh.network_accumulator_stack[fresh.currentAccumulator]))
             << "active Network quiet step " << step_idx << " ("
-            << fmt::format("{}", m) << ") diverged; fen after: " << b.fen();
+            << std::format("{}", m) << ") diverged; fen after: " << b.fen();
         ++step_idx;
     }
 }
@@ -3622,7 +3624,7 @@ TEST(syzygy_root, piece_count_boundaries) {
 
 TEST(syzygy_root, resolve_path_ignores_hidden_staging_dirs) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto root = fs::temp_directory_path() / fmt::format("enyo_tb_root_{}", stamp);
+    const auto root = fs::temp_directory_path() / std::format("enyo_tb_root_{}", stamp);
     const auto hidden = root / ".6-dtz";
     const auto visible = root / "6-wdl";
     const auto nested_visible = root / "6-dtz" / "6-dtz";
@@ -3653,7 +3655,7 @@ TEST(syzygy_root, resolve_path_ignores_hidden_staging_dirs) {
 
 TEST(syzygy_root, init_rejects_explicit_incomplete_tablebase_dir) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto root = fs::temp_directory_path() / fmt::format("enyo_incomplete_tb_{}", stamp);
+    const auto root = fs::temp_directory_path() / std::format("enyo_incomplete_tb_{}", stamp);
     fs::create_directories(root);
     {
         std::ofstream file(root / "KQvK.rtbw", std::ios::binary);
@@ -3667,7 +3669,7 @@ TEST(syzygy_root, init_rejects_explicit_incomplete_tablebase_dir) {
 
 TEST(syzygy_root, init_rejects_nested_incomplete_tablebase_dir) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto root = fs::temp_directory_path() / fmt::format("enyo_nested_incomplete_tb_{}", stamp);
+    const auto root = fs::temp_directory_path() / std::format("enyo_nested_incomplete_tb_{}", stamp);
     const auto nested = root / "6-dtz" / "6-dtz";
     fs::create_directories(nested);
     {
@@ -3826,7 +3828,7 @@ TEST(uci_root, wdl_only_lost_tablebase_root_keeps_cutoffs_fast) {
         GTEST_SKIP() << "3-5 piece WDL tablebases not available";
 
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto root = fs::temp_directory_path() / fmt::format("enyo_wdl_only_tb_{}", stamp);
+    const auto root = fs::temp_directory_path() / std::format("enyo_wdl_only_tb_{}", stamp);
     std::error_code ec;
     fs::create_directories(root, ec);
     if (ec)

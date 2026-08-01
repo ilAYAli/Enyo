@@ -12,7 +12,8 @@
 #include <fstream>
 #include <vector>
 
-#include <fmt/core.h>
+#include <format>
+#include <print>
 
 #define INCBIN_STYLE INCBIN_STYLE_CAMEL
 #include "incbin/incbin.h"
@@ -1225,7 +1226,7 @@ void Net::Benchmark()
 static bool ReadBinFromMemory(const unsigned char * data, size_t size)
 {
     if (!IsSupportedLegacyNetworkSize(size)) {
-        fmt::print(
+        std::print(
             "nnue: unsupported legacy net size {} (expected {} or {} bytes); rejecting load\n",
             size,
             LEGACY_NETWORK_SIZE,
@@ -1238,7 +1239,7 @@ static bool ReadBinFromMemory(const unsigned char * data, size_t size)
             data + LEGACY_NETWORK_SIZE,
             LEGACY_NETWORK_TRAILER.data(),
             LEGACY_NETWORK_TRAILER.size()) != 0) {
-        fmt::print("nnue: invalid legacy net trailer; rejecting load\n");
+        std::print("nnue: invalid legacy net trailer; rejecting load\n");
         return false;
     }
 
@@ -1293,14 +1294,14 @@ static bool LoadFromDisk(const std::string & path)
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) {
-        fmt::print("nnue: failed to open '{}' for reading\n", path);
+        std::print("nnue: failed to open '{}' for reading\n", path);
         return false;
     }
     std::vector<unsigned char> buf(
         (std::istreambuf_iterator<char>(in)),
         std::istreambuf_iterator<char>());
     if (buf.empty()) {
-        fmt::print("nnue: empty file '{}'\n", path);
+        std::print("nnue: empty file '{}'\n", path);
         return false;
     }
     return ReadBinFromMemory(buf.data(), buf.size());
@@ -1312,7 +1313,7 @@ bool Init(const std::string & file_name)
     // (produced by INCBIN at build time from net/default.nn). This
     // returns false for an explicit file failure so callers can reject it.
     if (!file_name.empty() && LoadFromDisk(file_name)) {
-        fmt::print("nnue: loaded network from '{}'\n", file_name);
+        std::print("nnue: loaded network from '{}'\n", file_name);
         return true;
     }
     return ReadBin() && file_name.empty();

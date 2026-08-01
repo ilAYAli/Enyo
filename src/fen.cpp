@@ -1,5 +1,7 @@
 // Forsyth-Edwards Notation (FEN)
 
+#include <format>
+#include <print>
 #include <string>
 #include <sstream>
 #include <charconv>
@@ -9,7 +11,6 @@
 #include "board.hpp"
 #include "util.hpp"
 
-#include "fmt/format.h"
 
 using namespace enyo;
 using namespace eventlog;
@@ -83,8 +84,8 @@ inline void set_full_moves(Board & b, const std::vector<std::string> & tokens) {
 namespace enyo {
 
 std::string get_fen(Board const & b) {
-    fmt::memory_buffer tmp;
-    auto out = fmt::appender(tmp);
+    std::string tmp;
+    auto out = std::back_inserter(tmp);
     std::string s = "";
     for (uint8_t col = 0; col < 8; ++col) {
         uint8_t row = 0;
@@ -133,16 +134,16 @@ std::string get_fen(Board const & b) {
         if (col != 7)
             s += "/";
     }
-    fmt::format_to(out, "{}", s);
+    std::format_to(out, "{}", s);
     s = "";
 
-    fmt::format_to(out, " ");
+    std::format_to(out, " ");
 
     //if (b.gamestate.white_to_move) // TODO: is this correct?
     if (b.side == white)
-        fmt::format_to(out, "w ");
+        std::format_to(out, "w ");
     else
-        fmt::format_to(out, "b ");
+        std::format_to(out, "b ");
 
     // castling rights, uppercase letters come first to indicate white's castling availability:
     std::string castling_rights = "";
@@ -150,16 +151,16 @@ std::string get_fen(Board const & b) {
     if (b.gamestate.can_castle(CastlingRights::white_ooo)) castling_rights += "Q";
     if (b.gamestate.can_castle(CastlingRights::black_oo))  castling_rights += "k";
     if (b.gamestate.can_castle(CastlingRights::black_ooo)) castling_rights += "q";
-    fmt::format_to(out, "{}", castling_rights.empty() ? "-" : castling_rights);
+    std::format_to(out, "{}", castling_rights.empty() ? "-" : castling_rights);
 
     if (b.gamestate.enpassant_square > 8 && b.gamestate.enpassant_square < 56)
-        fmt::format_to(out, " {} ", sq2str(b.gamestate.enpassant_square));
+        std::format_to(out, " {} ", sq2str(b.gamestate.enpassant_square));
     else
-        fmt::format_to(out, " - ");
+        std::format_to(out, " - ");
 
     // "This is the number of halfmoves since the last capture or pawn advance".
     // Note: position fen fenstr can specify halfmoves != 0, so this needs to be added to the fen:
-    fmt::format_to(out, "{} ", b.half_moves + b.gamestate.half_moves);
+    std::format_to(out, "{} ", b.half_moves + b.gamestate.half_moves);
 
     // "The number of the full move. It starts at 1, and is incremented after
     // black's move." When the starting FEN was white-to-move, the counter
@@ -168,10 +169,10 @@ std::string get_fen(Board const & b) {
     // first ply (histply=1) already completes a full move and the counter
     // must tick then; offset histply by 1 before the /2 in that case.
     const int ply_offset = b.gamestate.white_to_move ? 0 : 1;
-    fmt::format_to(out, "{}", b.gamestate.full_moves + (b.histply + ply_offset) / 2);
+    std::format_to(out, "{}", b.gamestate.full_moves + (b.histply + ply_offset) / 2);
 
-    //fmt::print("* {} {}\n", __func__, fmt::to_string(tmp));
-    return fmt::to_string(tmp);
+    //std::print("* {} {}\n", __func__, tmp);
+    return tmp;
 }
 
 bool set_fen(Board & b, std::string_view fenstr)

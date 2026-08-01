@@ -1,4 +1,6 @@
 #pragma once
+#include <format>
+#include <print>
 // turn off threading with: setoption name threads value 0
 
 #include "types.hpp"
@@ -9,7 +11,6 @@
 #include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
-#include "fmt/format.h"
 
 #ifndef ENYO_USE_SYZYGY
 #define ENYO_USE_SYZYGY 0
@@ -21,12 +22,12 @@
 #else
     #ifdef __arm64__
         #define BREAKPOINT(message) do { \
-            fmt::print("BREAKPOINT: {}\n", message); \
+            std::print("BREAKPOINT: {}\n", message); \
             asm volatile("BRK 0"); \
         } while (0)
     #elif defined(__GNUC__)
         #define BREAKPOINT(message) do { \
-            fmt::print("BREAKPOINT: {}\n", message); \
+            std::print("BREAKPOINT: {}\n", message); \
             __asm__("int3"); \
         } while (0)
     #endif
@@ -181,7 +182,7 @@ public:
                 || config.size() != 1
                 || !config.contains("uci_options")
                 || !config["uci_options"].is_object()) {
-                fmt::print(stderr,
+                std::print(stderr,
                     "error: config '{}' must contain only an object named 'uci_options'\n",
                     filename);
                 return false;
@@ -191,7 +192,7 @@ public:
             for (auto it = config["uci_options"].begin();
                  it != config["uci_options"].end(); ++it) {
                 if (!it.value().is_primitive()) {
-                    fmt::print(stderr,
+                    std::print(stderr,
                         "error: UCI option '{}' in '{}' must be a scalar value\n",
                         it.key(), filename);
                     uci_options.clear();
@@ -199,7 +200,7 @@ public:
                 }
                 const auto value = json_value_to_string(it.value());
                 if (!validated.setopt(it.key(), value)) {
-                    fmt::print(stderr,
+                    std::print(stderr,
                         "error: unknown UCI option '{}' in '{}'\n",
                         it.key(), filename);
                     uci_options.clear();
@@ -209,11 +210,11 @@ public:
             }
             return true;
         } catch (const json::exception& e) {
-            fmt::print(stderr, "error: failed to parse config '{}': {}\n", filename, e.what());
+            std::print(stderr, "error: failed to parse config '{}': {}\n", filename, e.what());
             uci_options.clear();
             return false;
         } catch (const std::exception& e) {
-            fmt::print(stderr, "error: invalid option in config '{}': {}\n", filename, e.what());
+            std::print(stderr, "error: invalid option in config '{}': {}\n", filename, e.what());
             uci_options.clear();
             return false;
         }
@@ -383,11 +384,11 @@ private:
         if (value.is_boolean())
             return value.get<bool>() ? "true" : "false";
         if (value.is_number_integer())
-            return fmt::format("{}", value.get<int64_t>());
+            return std::format("{}", value.get<int64_t>());
         if (value.is_number_unsigned())
-            return fmt::format("{}", value.get<uint64_t>());
+            return std::format("{}", value.get<uint64_t>());
         if (value.is_number_float())
-            return fmt::format("{}", value.get<double>());
+            return std::format("{}", value.get<double>());
         if (value.is_null())
             return "";
         return value.dump();
@@ -400,8 +401,8 @@ private:
         const T& value,
         T min = T{},
         T max = T{}) const {
-        return fmt::format("option name {} type {} default {}", name, type, value)
-            + (type == "spin" ? fmt::format(" min {} max {}", min, max) : "") + '\n';
+        return std::format("option name {} type {} default {}", name, type, value)
+            + (type == "spin" ? std::format(" min {} max {}", min, max) : "") + '\n';
     }
 };
 

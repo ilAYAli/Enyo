@@ -1,4 +1,5 @@
 #pragma once
+#include <print>
 
 #include "board.hpp"
 #include "movegen.hpp"
@@ -48,9 +49,9 @@ static inline uint64_t print_leaf_nodes(Board & b)
         ? generate_legal_moves<white, false, false>(b)
         : generate_legal_moves<black, false, false>(b);
     for (auto const move : moves) {
-        fmt::print("  {} {}\n", move, 1);
+        std::print("  {} {}\n", move, 1);
     }
-    fmt::print("\n{}\n", moves.size());
+    std::print("\n{}\n", moves.size());
     return moves.size();
 }
 
@@ -73,7 +74,7 @@ inline uint64_t perft_impl(Board & b, int depth)
 
         apply_move<Us>(b, move);
         auto const leaf_nodes = perft_impl<Them, false>(b, depth - 1);
-        if constexpr (Verbose) fmt::print("{} {}\n", move, leaf_nodes);
+        if constexpr (Verbose) std::print("{} {}\n", move, leaf_nodes);
         total_leaf_nodes += leaf_nodes;
         revert_move<Us>(b);
     }
@@ -97,11 +98,11 @@ uint64_t perft(Board & b, int depth)
 
     if constexpr (Verbose) {
         if constexpr (debug_perft) {
-            fmt::print("\n{}\n", total_leaf_nodes);
+            std::print("\n{}\n", total_leaf_nodes);
         } else {
-            fmt::print("\n{} nodes in {:.6f} sec, ", total_leaf_nodes, duration / 1000.0);
+            std::print("\n{} nodes in {:.6f} sec, ", total_leaf_nodes, duration / 1000.0);
             auto nodes_per_second = static_cast<int>(static_cast<double>(total_leaf_nodes) * 1000.0 / duration);
-            fmt::print("{:0.6f} Mnps\n", nodes_per_second / 1000000.0);
+            std::print("{:0.6f} Mnps\n", nodes_per_second / 1000000.0);
         }
     }
 

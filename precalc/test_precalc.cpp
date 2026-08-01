@@ -1,6 +1,7 @@
 #include <iostream>
 #include <getopt.h>
-#include <fmt/core.h>
+#include <format>
+#include <print>
 
 //#include "../board.hpp"
 #include "rook_attacks.hpp"
@@ -35,11 +36,11 @@ std::vector<uint64_t> create_blocker_bitboard(uint64_t movement_mask) {
             blocker_bitboards[pattern_idx] |= (uint64_t(bit) << moveSquareIndices[bit_idx]);
         }
     }
-    fmt::print("mask:\n{:064b}\n", bitboard);
-    fmt::print("blocker_bitboards.size: {}\n", blocker_bitboards.size());
+    std::print("mask:\n{:064b}\n", bitboard);
+    std::print("blocker_bitboards.size: {}\n", blocker_bitboards.size());
     for (auto const elt: blocker_bitboards) {
-        //fmt::print("{:#018x}\n", elt);
-        fmt::print("{:064b}\n", elt);
+        //std::print("{:#018x}\n", elt);
+        std::print("{:064b}\n", elt);
     }
     return blocker_bitboards;
 }
@@ -55,7 +56,7 @@ void test_magic(int square) {
     set_bit(occupancy, g1);
 
     uint64_t queen_attacks = get_bishop_attacks(square, occupancy) | get_rook_attacks(square, occupancy);
-    fmt::print("queen attacks: {}\n", visualize(queen_attacks));
+    std::print("queen attacks: {}\n", visualize(queen_attacks));
 }
 
 
@@ -89,14 +90,14 @@ int main(int argc, char **argv) {
     }
 
     if (sq == square_nb) {
-        fmt::print("Error: -s square option must be specified.\n");
+        std::print("Error: -s square option must be specified.\n");
         return 1;
     }
 
     if (o_specified)
-        fmt::print("{}: {}\n", sq2str(sq), visualize(rook_attack_table[sq]));
+        std::print("{}: {}\n", sq2str(sq), visualize(rook_attack_table[sq]));
     if (d_specified)
-        fmt::print("{}: {}\n", sq2str(sq), visualize(bishop_attack_table[sq]));
+        std::print("{}: {}\n", sq2str(sq), visualize(bishop_attack_table[sq]));
 
     test_magic(sq);
     return 0;

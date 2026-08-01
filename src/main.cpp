@@ -1,3 +1,5 @@
+#include <format>
+#include <print>
 #include "board.hpp"
 #include "benchmark.hpp"
 #include "uci.hpp"
@@ -16,7 +18,6 @@
 #include <filesystem>
 #include <string_view>
 
-#include "fmt/core.h"
 
 using namespace enyo;
 
@@ -79,7 +80,7 @@ void apply_configured_uci_options(Uci & uci)
     const auto apply = [&](std::string_view selected_name) {
         for (const auto& [name, value] : cfgmgr.configured_uci_options()) {
             if (lowercase(name) == selected_name)
-                uci(fmt::format("setoption name {} value {}", name, value));
+                uci(std::format("setoption name {} value {}", name, value));
         }
     };
 
@@ -91,7 +92,7 @@ void apply_configured_uci_options(Uci & uci)
             continue;
         }
         if (lower_name != "use_syzygy" && lower_name != "syzygypath")
-            uci(fmt::format("setoption name {} value {}", name, value));
+            uci(std::format("setoption name {} value {}", name, value));
     }
     apply("syzygypath");
 }
@@ -167,45 +168,45 @@ int main(int argc, char **argv)
                 break;
             case '?':
                 if (optopt != 0) {
-                    fmt::print(stderr, "error: option requires an argument: '-{}'\n",
+                    std::print(stderr, "error: option requires an argument: '-{}'\n",
                         static_cast<char>(optopt));
                 } else if (optind > 0 && optind <= argc) {
-                    fmt::print(stderr, "error: invalid option: '{}'\n",
+                    std::print(stderr, "error: invalid option: '{}'\n",
                         argv[optind - 1]);
                 } else {
-                    fmt::print(stderr, "error: invalid command-line option\n");
+                    std::print(stderr, "error: invalid command-line option\n");
                 }
-                fmt::print(stderr, "Usage: {} [options]\n", argv[0]);
+                std::print(stderr, "Usage: {} [options]\n", argv[0]);
                 return 1;
             default:
-                fmt::print(stderr, "error: invalid command-line option\n");
-                fmt::print(stderr, "Usage: {} [options]\n", argv[0]);
+                std::print(stderr, "error: invalid command-line option\n");
+                std::print(stderr, "Usage: {} [options]\n", argv[0]);
                 return 1;
         }
     }
 
     if (print_help) {
-        fmt::print("Usage: {} [OPTIONS]\n", argv[0]);
-        fmt::print("       {} bench [--depth=VALUE]\n", argv[0]);
-        fmt::print("       {} bench perft [--depth=VALUE] [--fen=FEN]\n\n", argv[0]);
-        fmt::print("Options:\n");
-        fmt::print("  -h, --help            Show this help message\n");
-        fmt::print("  -b, --perft           Run perft test\n");
-        fmt::print("  -d, --depth=VALUE     Set search/perft depth\n");
-        fmt::print("  -f, --fen=VALUE       Set position from FEN string\n");
-        fmt::print("  -t, --threads=VALUE   Set number of threads\n");
-        fmt::print("  -c, --config=VALUE    Path to settings.json config file\n");
-        fmt::print("  -l, --logfile=VALUE   Set log file path\n");
-        fmt::print("  -p, --pgn=VALUE       Load game from PGN file\n");
-        fmt::print("  -W, --white=VALUE     Set white player name\n");
-        fmt::print("  -B, --black=VALUE     Set black player name\n");
+        std::print("Usage: {} [OPTIONS]\n", argv[0]);
+        std::print("       {} bench [--depth=VALUE]\n", argv[0]);
+        std::print("       {} bench perft [--depth=VALUE] [--fen=FEN]\n\n", argv[0]);
+        std::print("Options:\n");
+        std::print("  -h, --help            Show this help message\n");
+        std::print("  -b, --perft           Run perft test\n");
+        std::print("  -d, --depth=VALUE     Set search/perft depth\n");
+        std::print("  -f, --fen=VALUE       Set position from FEN string\n");
+        std::print("  -t, --threads=VALUE   Set number of threads\n");
+        std::print("  -c, --config=VALUE    Path to settings.json config file\n");
+        std::print("  -l, --logfile=VALUE   Set log file path\n");
+        std::print("  -p, --pgn=VALUE       Load game from PGN file\n");
+        std::print("  -W, --white=VALUE     Set white player name\n");
+        std::print("  -B, --black=VALUE     Set black player name\n");
         return 0;
     }
 
     RunMode run_mode = RunMode::uci;
     if (optind < argc) {
         if (std::string_view{argv[optind]} != "bench") {
-            fmt::print(stderr, "error: unknown command '{}'\n", argv[optind]);
+            std::print(stderr, "error: unknown command '{}'\n", argv[optind]);
             return 1;
         }
         run_mode = RunMode::search_benchmark;
@@ -215,32 +216,32 @@ int main(int argc, char **argv)
             ++optind;
         }
         if (optind < argc) {
-            fmt::print(stderr, "error: unexpected argument '{}'\n", argv[optind]);
+            std::print(stderr, "error: unexpected argument '{}'\n", argv[optind]);
             return 1;
         }
     }
 
     if (perft && run_mode != RunMode::uci) {
-        fmt::print(stderr, "error: --perft cannot be combined with the bench command\n");
+        std::print(stderr, "error: --perft cannot be combined with the bench command\n");
         return 1;
     }
 
-    fmt::print("id {}\n", g_version);
+    std::print("id {}\n", g_version);
 
     if (!config_file_path.empty()) {
         if (!cfgmgr.load_config(config_file_path)) {
-            fmt::print("error: failed to load config file: '{}'\n", config_file_path);
+            std::print("error: failed to load config file: '{}'\n", config_file_path);
             return 1;
         }
-        fmt::print("Using config file: '{}'\n", config_file_path);
+        std::print("Using config file: '{}'\n", config_file_path);
     } else {
         config_file_path = get_default_config_file_path();
         if (!config_file_path.empty() && !cfgmgr.load_config(config_file_path)) {
-            fmt::print("error: failed to load config file: '{}'\n", config_file_path);
+            std::print("error: failed to load config file: '{}'\n", config_file_path);
             return 1;
         }
         if (!config_file_path.empty())
-            fmt::print("Using config file: '{}'\n", config_file_path);
+            std::print("Using config file: '{}'\n", config_file_path);
     }
 
     eventlog::init();
@@ -250,7 +251,7 @@ int main(int argc, char **argv)
 
     if (run_mode == RunMode::search_benchmark) {
         if (!fen.empty()) {
-            fmt::print(stderr, "error: --fen is only valid with 'bench perft'\n");
+            std::print(stderr, "error: --fen is only valid with 'bench perft'\n");
             return 1;
         }
 
@@ -260,7 +261,7 @@ int main(int argc, char **argv)
                 && lower_name != "hash"
                 && lower_name != "use_syzygy"
                 && lower_name != "syzygypath") {
-                uci(fmt::format("setoption name {} value {}", name, value));
+                uci(std::format("setoption name {} value {}", name, value));
             }
         }
 
@@ -268,7 +269,7 @@ int main(int argc, char **argv)
         cfgmgr.hash_size = benchmark_hash_size_mb;
         cfgmgr.use_syzygy = false;
         if (!tt::ttable.set_size(benchmark_hash_size_mb)) {
-            fmt::print(stderr, "error: failed to allocate {} MB benchmark hash\n",
+            std::print(stderr, "error: failed to allocate {} MB benchmark hash\n",
                 benchmark_hash_size_mb);
             return 1;
         }
@@ -276,17 +277,17 @@ int main(int argc, char **argv)
         init_search();
         const int benchmark_depth = depth > 0 ? depth : default_benchmark_depth;
         const auto result = run_search_benchmark(uci, benchmark_depth);
-        fmt::print("Benchmark depth: {}\n", benchmark_depth);
-        fmt::print("Positions: {}\n", result.positions);
-        fmt::print("Total time (ms): {}\n", result.elapsed.count());
-        fmt::print("Nodes searched: {}\n", result.nodes);
-        fmt::print("Nodes/second: {}\n", result.nodes_per_second);
+        std::print("Benchmark depth: {}\n", benchmark_depth);
+        std::print("Positions: {}\n", result.positions);
+        std::print("Total time (ms): {}\n", result.elapsed.count());
+        std::print("Nodes searched: {}\n", result.nodes);
+        std::print("Nodes/second: {}\n", result.nodes_per_second);
         return 0;
     }
 
     if (run_mode == RunMode::perft_benchmark) {
-        uci(fmt::format("position fen {}", fen.empty() ? perft_benchmark_fen : fen));
-        return uci(fmt::format("go perft {}", depth > 0 ? depth : 5));
+        uci(std::format("position fen {}", fen.empty() ? perft_benchmark_fen : fen));
+        return uci(std::format("go perft {}", depth > 0 ? depth : 5));
     }
 
     if (!pgnfile.empty()) {
@@ -294,14 +295,14 @@ int main(int argc, char **argv)
     }
 
     if (!fen.empty())
-        uci(fmt::format("position fen {}", fen));
+        uci(std::format("position fen {}", fen));
 
     if (perft)
-        return uci(fmt::format("go perft {}", depth > 0 ? depth : 1));
+        return uci(std::format("go perft {}", depth > 0 ? depth : 1));
 
-    uci(fmt::format("setoption name Threads value {}", cfgmgr.num_threads));
+    uci(std::format("setoption name Threads value {}", cfgmgr.num_threads));
     if (!cfgmgr.move_policy_file.empty())
-        uci(fmt::format("setoption name move_policy_file value {}", cfgmgr.move_policy_file));
+        uci(std::format("setoption name move_policy_file value {}", cfgmgr.move_policy_file));
 
     apply_configured_uci_options(uci);
 

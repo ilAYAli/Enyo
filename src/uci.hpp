@@ -5,7 +5,6 @@
 #include <thread>
 #include <string>
 #include <string_view>
-#include "fmt/format.h"
 
 #include "fen.hpp"
 #include "eventlog.hpp"

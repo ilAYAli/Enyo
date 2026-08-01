@@ -1,3 +1,5 @@
+#include <format>
+#include <print>
 #include "search.hpp"
 #include <chrono>
 #include <algorithm>
@@ -5,8 +7,6 @@
 #include <iostream>
 #include <iterator>
 #include <unistd.h>
-#include "fmt/core.h"
-#include "fmt/format.h"
 
 #include "nnue.hpp"
 #include "nnue/enyo/enyo_halfka_model.hpp"
@@ -199,7 +199,7 @@ std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const 
 
         if (!out.empty())
             out.push_back(' ');
-        fmt::format_to(std::back_inserter(out), "{}", move);
+        std::format_to(std::back_inserter(out), "{}", move);
 
         if (board.side == white) apply_move<white>(board, move);
         else                     apply_move<black>(board, move);
@@ -215,14 +215,14 @@ Value evaluate(Board & b, NNUE::Net * nnue)
     if (Network::enabled && Network::INPUT_WEIGHTS != nullptr) {
         auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
         if constexpr (Constexpr::debug_eval)
-            fmt::print("<{}> move: {}, score2: {}\n", Us, b.history[b.histply -1].move, score);
+            std::print("<{}> move: {}, score2: {}\n", Us, b.history[b.histply -1].move, score);
         return score;
     }
     if (NNUE::Stockfish::Enabled())
         return static_cast<Value>(nnue->EvaluateStockfish(b));
     auto const score = static_cast<Value>(nnue->Evaluate(Us));
     if constexpr (Constexpr::debug_eval)
-        fmt::print("<{}> move: {}, score: {}\n", Us, b.history[b.histply -1].move, score);
+        std::print("<{}> move: {}, score: {}\n", Us, b.history[b.histply -1].move, score);
     return score;
 }
 
@@ -415,7 +415,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
         revert_move<Us, true, true>(b, &si.nnue);
 
         if constexpr (Constexpr::debug_qsearch)
-            fmt::print("qsearch: {} depth: {} move: {}, score: {}, repeat: {}, poskey: {:016X}, fen: {}\n",
+            std::print("qsearch: {} depth: {} move: {}, score: {}, repeat: {}, poskey: {:016X}, fen: {}\n",
                 Us, depth, move, score, is_repetition(b), b.hash, b.fen());
 
         if (score > best_value) {
@@ -841,7 +841,7 @@ moves_loop:
         if (ss->in_check) {
             auto prev_move = b.history[b.histply-1].move;
             if constexpr (false) {
-                fmt::print("mated in {}, prev move: {}, depth: {}, ply: {}  fen: {}\n",
+                std::print("mated in {}, prev move: {}, depth: {}, ply: {}  fen: {}\n",
                     mate_in_moves(mated_in(ss->ply)), prev_move, depth, ss->ply, b.fen());
             }
             return mated_in(ss->ply);
@@ -1701,7 +1701,7 @@ void search_position(Worker & worker)
         worker.root_move_nodes = {};
 
         if constexpr (Constexpr::debug_threads)
-            fmt::print("<{}> thread: {}, depth: {}\n", __func__, worker.id, depth);
+            std::print("<{}> thread: {}, depth: {}\n", __func__, worker.id, depth);
 
 #if 0
         if (worker.id == 0) {
@@ -1851,14 +1851,14 @@ void search_position(Worker & worker)
         }
 
         const std::string score_info = mate_distance
-            ? fmt::format("mate {}", mate_distance)
-            : fmt::format("cp {}", value);
+            ? std::format("mate {}", mate_distance)
+            : std::format("cp {}", value);
 
         si.update_elapsed_time();
 
         const auto info_pv = is_active_root_move(pvbm)
             ? root_pv_string_until_terminal(board, worker.pvline)
-            : fmt::format("{}", is_active_root_move(worker.bestmove)
+            : std::format("{}", is_active_root_move(worker.bestmove)
                 ? worker.bestmove
                 : active_root_fallback());
 
@@ -1868,7 +1868,7 @@ void search_position(Worker & worker)
         last_reported_pv = info_pv;
 
         if (!result_unchanged) {
-            std::string info_string = fmt::format("info depth {} score {} nodes {} nps {} time {} hashfull {}",
+            std::string info_string = std::format("info depth {} score {} nodes {} nps {} time {} hashfull {}",
                 depth,
                 score_info,
                 thread::pool.get_nodes(),
@@ -1877,7 +1877,7 @@ void search_position(Worker & worker)
                 tt::ttable.get_hashfull());
 
             if (!info_pv.empty())
-                info_string += fmt::format(" pv {}", info_pv);
+                info_string += std::format(" pv {}", info_pv);
 
             ucilog("{}\n", info_string);
             score_info_emitted = true;

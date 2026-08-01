@@ -16,7 +16,8 @@
 #include <optional>
 #include <utility>
 #include <vector>
-#include <fmt/format.h>
+#include <format>
+#include <print>
 
 #include "config.hpp"
 #include "search.hpp"
@@ -146,7 +147,7 @@ std::string sha256_bytes(std::vector<unsigned char> bytes)
         h[7] += hh;
     }
 
-    return fmt::format(
+    return std::format(
         "{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}",
         h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
 }
@@ -219,9 +220,9 @@ void load_embedded_default_eval()
     }
 
     // INCBIN blob matches no known format: build defect, exit is correct.
-    const auto msg = fmt::format(
+    const auto msg = std::format(
         "info string ERROR: embedded default.nn is not a recognized format\n");
-    fmt::print("{}", msg);
+    std::print("{}", msg);
     std::fflush(stdout);
     eventlog::log<eventlog::Log::error>("{}", msg);
     std::exit(EXIT_FAILURE);
@@ -233,10 +234,10 @@ void load_embedded_default_eval()
 bool reject_eval_file(
     const std::string & path, std::string_view reason, bool eval_state_dirty = true)
 {
-    const auto msg = fmt::format(
+    const auto msg = std::format(
         "info string ERROR: nnue_file '{}' {}; falling back to embedded default.nn\n",
         path, reason);
-    fmt::print("{}", msg);
+    std::print("{}", msg);
     std::fflush(stdout);
     eventlog::log<eventlog::Log::error>("{}", msg);
     if (eval_state_dirty || !embedded_eval_active)
@@ -317,7 +318,7 @@ bool load_eval_file(const std::string & value)
         return true;
     }
 
-    return reject_eval_file(path, fmt::format("has invalid size {} bytes", size), false);
+    return reject_eval_file(path, std::format("has invalid size {} bytes", size), false);
 }
 
 bool load_move_policy_file(const std::string & value)
@@ -359,7 +360,7 @@ bool load_move_policy_file(const std::string & value)
     std::vector<std::string> moves;
     moves.reserve(static_cast<size_t>(N));
     std::transform(b.history, b.history + N, std::back_inserter(moves), [](Undo const & undo) {
-        return fmt::format("{}", undo.move);
+        return std::format("{}", undo.move);
     });
 
     return moves;
@@ -646,9 +647,9 @@ int Uci::operator()(const std::string& command)
         if (is_comment(token)) {
             return 0;
         } else if (token == "print" || token == "d") {
-            fmt::print("{}\n", b.str());
+            std::print("{}\n", b.str());
         } else if (token == "hash") {
-            fmt::print("hash {:016X}\n", b.hash);
+            std::print("hash {:016X}\n", b.hash);
         } else if (token == "eval") {
             std::string side_token;
             iss >> side_token;
@@ -682,7 +683,7 @@ int Uci::operator()(const std::string& command)
                     return s;
                 };
 
-                fmt::print(
+                std::print(
                     "{{\"fen\":\"{}\",\"side\":\"{}\","
                     "\"eval\":{},"
                     "\"white_features\":[{}],"
@@ -705,13 +706,13 @@ int Uci::operator()(const std::string& command)
             const auto score = static_cast<Value>(NNUE::Stockfish::Enabled()
                 ? si.nnue.EvaluateStockfish(b)
                 : si.nnue.Evaluate(side));
-            fmt::print("eval {}\n", score);
+            std::print("eval {}\n", score);
         } else if (token == "nnuecheck") {
             SearchInfo si(b, 1);
             const auto inc = static_cast<Value>(si.nnue.Evaluate(b.side));
             si.nnue.refresh(si.board);
             const auto full = static_cast<Value>(si.nnue.Evaluate(b.side));
-            fmt::print("nnue inc {} full {}\n", inc, full);
+            std::print("nnue inc {} full {}\n", inc, full);
         } else if (token == "evalnet") {
             // Phase 4 (arch port): evaluate the current board through
             // the new 1024-hidden NNUE, fresh accumulators.
@@ -727,36 +728,36 @@ int Uci::operator()(const std::string& command)
                 if (ok)
                     Network::enabled = true;
                 if (ok) {
-                    fmt::print(
+                    std::print(
                         "evalnet load ok {} ({} input buckets, {} feature channels, {} output buckets, {} head features; search routed through network)\n",
                         resolved, Network::INPUT_BUCKETS, Network::FEATURE_CHANNELS,
                         Network::OUTPUT_BUCKETS, Network::OUTPUT_HEAD_FEATURES);
                 } else {
-                    fmt::print("evalnet load fail {}\n", resolved);
+                    std::print("evalnet load fail {}\n", resolved);
                 }
                 return 0;
             }
             if (sub == "enable") {
                 if (Network::INPUT_WEIGHTS == nullptr) {
-                    fmt::print("evalnet enable failed: no network loaded\n");
+                    std::print("evalnet enable failed: no network loaded\n");
                     return 0;
                 }
                 Network::enabled = true;
-                fmt::print("evalnet enable ok\n");
+                std::print("evalnet enable ok\n");
                 return 0;
             }
             if (sub == "disable") {
                 Network::enabled = false;
-                fmt::print("evalnet disable ok (reverted to embedded net)\n");
+                std::print("evalnet disable ok (reverted to embedded net)\n");
                 return 0;
             }
             if (Network::INPUT_WEIGHTS == nullptr) {
-                fmt::print("evalnet error: no network loaded; try "
+                std::print("evalnet error: no network loaded; try "
                            "'evalnet load <path>' first\n");
                 return 0;
             }
             const int cp = Network::EvaluateFromScratch(b);
-            fmt::print("evalnet {} cp (stm={})\n", cp,
+            std::print("evalnet {} cp (stm={})\n", cp,
                        b.side == white ? "white" : "black");
         } else if (token == "movepolicy") {
             std::string sub;
@@ -769,20 +770,20 @@ int Uci::operator()(const std::string& command)
                 const bool ok = move_policy::load_runtime_model(path, &error);
                 const auto & policy = move_policy::runtime_model();
                 if (ok) {
-                    fmt::print(
+                    std::print(
                         "movepolicy load ok {} feature_set={} input_dim={} threshold={}\n",
                         path,
                         move_policy::feature_set_name(policy.feature_set()),
                         policy.input_dim(),
                         policy.threshold());
                 } else {
-                    fmt::print("movepolicy load fail {}: {}\n", path, error);
+                    std::print("movepolicy load fail {}: {}\n", path, error);
                 }
                 return 0;
             }
             if (sub == "status") {
                 const auto & policy = move_policy::runtime_model();
-                fmt::print(
+                std::print(
                     "movepolicy {} feature_set={} input_dim={} threshold={}\n",
                     policy.loaded() ? "loaded" : "empty",
                     move_policy::feature_set_name(policy.feature_set()),
@@ -792,7 +793,7 @@ int Uci::operator()(const std::string& command)
             }
             auto const & policy = move_policy::runtime_model();
             if (!policy.loaded()) {
-                fmt::print("movepolicy error: no model loaded\n");
+                std::print("movepolicy error: no model loaded\n");
                 return 0;
             }
             if (sub == "score") {
@@ -800,14 +801,14 @@ int Uci::operator()(const std::string& command)
                 iss >> move_token;
                 const auto move = parse_current_legal_move(b, move_token);
                 if (!move) {
-                    fmt::print("movepolicy score illegal {}\n", move_token);
+                    std::print("movepolicy score illegal {}\n", move_token);
                     return 0;
                 }
                 try {
-                    fmt::print("movepolicy score {} {:.6f}\n",
+                    std::print("movepolicy score {} {:.6f}\n",
                                move_token, policy.score(b, *move));
                 } catch (std::exception const & ex) {
-                    fmt::print("movepolicy score error: {}\n", ex.what());
+                    std::print("movepolicy score error: {}\n", ex.what());
                 }
                 return 0;
             }
@@ -818,22 +819,22 @@ int Uci::operator()(const std::string& command)
                 const auto best = parse_current_legal_move(b, best_token);
                 const auto played = parse_current_legal_move(b, played_token);
                 if (!best || !played) {
-                    fmt::print("movepolicy margin illegal {} {}\n", best_token, played_token);
+                    std::print("movepolicy margin illegal {} {}\n", best_token, played_token);
                     return 0;
                 }
                 try {
                     const double margin = policy.margin(b, *best, *played);
-                    fmt::print("movepolicy margin {} {} {:.6f} selected={}\n",
+                    std::print("movepolicy margin {} {} {:.6f} selected={}\n",
                                best_token,
                                played_token,
                                margin,
                                margin >= policy.threshold() ? "true" : "false");
                 } catch (std::exception const & ex) {
-                    fmt::print("movepolicy margin error: {}\n", ex.what());
+                    std::print("movepolicy margin error: {}\n", ex.what());
                 }
                 return 0;
             }
-            fmt::print("movepolicy error: expected load/status/score/margin\n");
+            std::print("movepolicy error: expected load/status/score/margin\n");
         } else if (token == "pgn") {
             pgn();
         } else if (token == "move") { // non-UCI command
@@ -849,7 +850,7 @@ int Uci::operator()(const std::string& command)
                 constexpr Color Us = white;
                 auto piece = get_piece_type<Us>(b, src);
                 if (piece == PieceType::no_piece_type) {
-                    fmt::print("Error, no {} piece at {}\n", Us, sq2str(src));
+                    std::print("Error, no {} piece at {}\n", Us, sq2str(src));
                     return 0;
                 }
                 auto m = resolve_move<Us>(b, piece, src, dst);
@@ -860,7 +861,7 @@ int Uci::operator()(const std::string& command)
                 constexpr Color Us = black;
                 auto piece = get_piece_type<Us>(b, src);
                 if (piece == PieceType::no_piece_type) {
-                    fmt::print("Error, no {} piece at {}\n", Us, sq2str(src));
+                    std::print("Error, no {} piece at {}\n", Us, sq2str(src));
                     return 0;
                 }
                 auto m = resolve_move<Us>(b, piece, src, dst);
@@ -869,7 +870,7 @@ int Uci::operator()(const std::string& command)
                 apply_move<Us>(b, m);
             }
         } else {
-            fmt::print("unknown command: '{}'\n", token);
+            std::print("unknown command: '{}'\n", token);
         }
     }
     return 0;
@@ -1048,7 +1049,7 @@ void Uci::position(std::istringstream& iss)
             eventlog::log<Log::error>(
                 "Rejecting illegal move '{}' in position command; FEN='{}'\n",
                 token, b.fen());
-            fmt::print("info string rejecting illegal move '{}' in position; FEN='{}'\n",
+            std::print("info string rejecting illegal move '{}' in position; FEN='{}'\n",
                        token, b.fen());
             fflush(stdout);
             return;
@@ -1165,7 +1166,7 @@ void Uci::go(std::istringstream & iss)
     si.nnue.refresh(si.board);
 
 #if 1
-    fmt::print(
+    std::print(
         "info string threads:{},soft:{},hard:{},movetime:{},wtime:{},btime:{},"
         "winc:{},binc:{},movestogo:{},depth:{},nodes:{}\n",
         cfgmgr.num_threads,

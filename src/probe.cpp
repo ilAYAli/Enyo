@@ -1,3 +1,4 @@
+#include <print>
 #include "probe.hpp"
 #if ENYO_USE_SYZYGY
 extern "C" {
@@ -148,7 +149,7 @@ bool index_tablebase_files(const std::string & resolved_path)
             continue;
         for (std::filesystem::directory_iterator it2(path, ec), end2; !ec && it2 != end2; it2.increment(ec)) {
             if (is_tablebase_file(it2->path()) && !is_complete_tablebase_file(it2->path())) {
-                fmt::print(stderr, "Fatal: corrupt or incomplete tablebase file: {}\n",
+                std::print(stderr, "Fatal: corrupt or incomplete tablebase file: {}\n",
                     it2->path().string());
                 available_wdl.clear();
                 available_dtz.clear();

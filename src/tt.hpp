@@ -1,4 +1,6 @@
 #pragma once
+#include <format>
+#include <print>
 #include "config.hpp"
 #include "types.hpp"
 
@@ -291,13 +293,13 @@ private:
                 continue;
 
             enyo::cfgmgr.hash_size = fallback;
-            fmt::print("info string WARNING: failed to allocate {} MB hash; using {} MB\n",
+            std::print("info string WARNING: failed to allocate {} MB hash; using {} MB\n",
                 requested,
                 fallback);
             return;
         }
 
-        fmt::print("ERROR: failed to allocate hash table\n");
+        std::print("ERROR: failed to allocate hash table\n");
         std::exit(EXIT_FAILURE);
     }
 
@@ -411,8 +413,8 @@ inline Transposition& ttable = Transposition::instance();
 }
 
 template<>
-struct fmt::formatter<enyo::tt::type> {
-    constexpr auto parse(format_parse_context& ctx) {
+struct std::formatter<enyo::tt::type> {
+    constexpr auto parse(std::format_parse_context& ctx) {
         return ctx.begin();
     }
 
@@ -420,13 +422,13 @@ struct fmt::formatter<enyo::tt::type> {
     auto format(const enyo::tt::type& entry, FormatContext& ctx) const {
         switch (entry) {
             case enyo::tt::LowerBound:
-                return fmt::format_to(ctx.out(), "LowerBound");
+                return std::format_to(ctx.out(), "LowerBound");
             case enyo::tt::UpperBound:
-                return fmt::format_to(ctx.out(), "UpperBound");
+                return std::format_to(ctx.out(), "UpperBound");
             case enyo::tt::ExactBound:
-                return fmt::format_to(ctx.out(), "ExactBound");
+                return std::format_to(ctx.out(), "ExactBound");
             default:
-                return fmt::format_to(ctx.out(), "Unknown Bound");
+                return std::format_to(ctx.out(), "Unknown Bound");
         }
     }
 };

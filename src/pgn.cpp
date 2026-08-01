@@ -1,3 +1,5 @@
+#include <format>
+#include <print>
 #include <iostream>
 #include <cctype>
 #include <string>
@@ -13,8 +15,6 @@
 #include <string>
 
 #include "config.hpp"
-#include "fmt/format.h"
-#include "fmt/core.h"
 
 #include "pgn.hpp"
 #include "board.hpp"
@@ -145,16 +145,16 @@ struct PgnMove {
     enyo::Move move {};
 };
 
-namespace fmt {
+namespace std {
 
 template <>
 struct formatter<PgnMove> {
-    constexpr auto parse(format_parse_context& ctx) {
+    constexpr auto parse(std::format_parse_context& ctx) {
         return ctx.begin();
     }
     template <typename FormatContext>
     auto format(const PgnMove& pm, FormatContext& ctx) const {
-        return fmt::format_to(ctx.out(),
+        return std::format_to(ctx.out(),
             "Pgn {{\n"
             "  token: \"{}\",\n"
             "  color: {},\n"
@@ -244,7 +244,7 @@ bool pgntokenToMove(Board & b, PgnMove & pm, int half_move = 0)
         ? generate_legal_moves<white, false, false>(b)
         : generate_legal_moves<black, false, false>(b);
     if (moves.empty()) {
-        fmt::print("error, no moves\n");
+        std::print("error, no moves\n");
         return false;
     }
 
@@ -293,12 +293,12 @@ bool pgntokenToMove(Board & b, PgnMove & pm, int half_move = 0)
         }
     }
     if (!pm.move) {
-        fmt::print("\nError, move {} not found\n{}\n", half_move, pm);
-        fmt::print("{}\n", b);
-        fmt::print("\n{} moves:\n", pm.pt);
+        std::print("\nError, move {} not found\n{}\n", half_move, pm);
+        std::print("{}\n", b);
+        std::print("\n{} moves:\n", pm.pt);
         for (auto const move : moves) {
             if (move.src_piece() == pm.pt) {
-                fmt::print("  {}\n", move);
+                std::print("  {}\n", move);
             }
         }
         exit(1);
@@ -413,10 +413,10 @@ std::vector<Move> extract_moves(Board & b, const std::vector<std::string> & toke
             if (!pgntokenToMove<white>(b, pgnm, half_move))
                 break;
             apply_move<white>(b, pgnm.move);
-            //if (half_move == 33) fmt::print("[{}] {}\n{}\n", half_move, pgnm, b);
+            //if (half_move == 33) std::print("[{}] {}\n{}\n", half_move, pgnm, b);
             resolved.push_back(pgnm.move);
             if constexpr (debug_conversion)
-                fmt::print("{:2d}. {:>4s} -> {}", half_move, white_s, pgnm.move);
+                std::print("{:2d}. {:>4s} -> {}", half_move, white_s, pgnm.move);
         }
 
         auto & black_s = tokens[i++];
@@ -427,15 +427,15 @@ std::vector<Move> extract_moves(Board & b, const std::vector<std::string> & toke
             if (!pgntokenToMove<black>(b, pgnm, half_move))
                 break;
             apply_move<black>(b, pgnm.move);
-            //if (half_move == 33) fmt::print("[{}] {}\n{}\n", half_move, pgnm, b);
+            //if (half_move == 33) std::print("[{}] {}\n{}\n", half_move, pgnm, b);
             resolved.push_back(pgnm.move);
             if constexpr (debug_conversion)
-                fmt::print("     {:2d}. {:>4s} -> {}\n", half_move, black_s, pgnm.move);
+                std::print("     {:2d}. {:>4s} -> {}\n", half_move, black_s, pgnm.move);
         }
         half_move++;
     }
     if constexpr (debug_conversion)
-        fmt::print("\n");
+        std::print("\n");
 
     return resolved;
 }
@@ -451,7 +451,7 @@ std::string move2algebra(Move m, bool check = false)
     const auto flags = m.flags();
 
     bool is_capture = dst_piece != PieceType::no_piece_type;
-    //s = fmt::format("({}) ", m);
+    //s = std::format("({}) ", m);
 
     if (flags & Move::Flags::castle) {
         if (dst == g1) s += "O-O";
@@ -693,7 +693,7 @@ void print_pgn(Board & b)
 
     constexpr bool debug = false;
 
-    fmt::print("\n");
+    std::print("\n");
     std::ostringstream oss;
     int ply = 1;
     auto side = pgn_board.side;
@@ -706,10 +706,10 @@ void print_pgn(Board & b)
             apply_move<black, true, false>(pgn_board, move);
             check = is_check<white>(pgn_board);
         }
-        const std::string s = fmt::format("{}. {} ", ply++, move2algebra(move, check));
+        const std::string s = std::format("{}. {} ", ply++, move2algebra(move, check));
         if constexpr (debug) {
-            fmt::print("applying move: {}\n", move);
-            fmt::print("s: {}\n", s);
+            std::print("applying move: {}\n", move);
+            std::print("s: {}\n", s);
         }
         oss << s;
         if (ply % 10 == 0)
@@ -738,7 +738,7 @@ void print_pgn(Board & b)
         auto now = std::chrono::system_clock::now();
         std::time_t now_time_t = std::chrono::system_clock::to_time_t(now);
         std::tm now_tm = *std::localtime(&now_time_t);
-        return fmt::format("{:04d}.{:02d}.{:02d}", now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday);
+        return std::format("{:04d}.{:02d}.{:02d}", now_tm.tm_year + 1900, now_tm.tm_mon + 1, now_tm.tm_mday);
     }();
 
     auto hostname = []() -> std::string {
@@ -748,7 +748,7 @@ void print_pgn(Board & b)
         return {};
     }();
 
-    std::string headline = fmt::format(
+    std::string headline = std::format(
         "[Event \"{}\"]\n"
         "[Site \"{}\"]\n"
         "[Date \"{}\"]\n"
@@ -765,20 +765,20 @@ void print_pgn(Board & b)
             result
     );
 
-    fmt::print("\n{} {}\n", headline, oss.str());
+    std::print("\n{} {}\n", headline, oss.str());
 }
 
 std::string load_pgn(Board & b, const std::string& filename)
 {
     constexpr bool debug_moves = false;
     if (!fs::exists(filename)) {
-        fmt::print("error, pgn file does not exist: '{}'\n", filename);
+        std::print("error, pgn file does not exist: '{}'\n", filename);
         return "";
     }
 
     std::ifstream file(filename);
     if (!file.is_open()) {
-        fmt::print("error, failed to open pgn file: '{}'\n", filename);
+        std::print("error, failed to open pgn file: '{}'\n", filename);
         return "";
     }
 
@@ -790,11 +790,11 @@ std::string load_pgn(Board & b, const std::string& filename)
     auto moves = extract_moves(b, tokens);
 
     if constexpr (debug_moves) {
-        fmt::print("position startpos moves ");
+        std::print("position startpos moves ");
         for (auto move : moves) {
-            fmt::print("{} ", move);
+            std::print("{} ", move);
         }
-        fmt::print("\n");
+        std::print("\n");
     }
 
     return data;

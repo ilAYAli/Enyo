@@ -7,7 +7,8 @@ generate and test:
 c magic.cpp -DFIND_MAGICS -DMAIN && ./a.out > magic_numbers.cpp && c magic.cpp -D MAIN && ./a.out
 
  */
-#include "fmt/format.h"
+#include <format>
+#include <print>
 
 #include "magic_numbers.cpp"
 #include "board.hpp"
@@ -256,30 +257,30 @@ uint64_t find_magic(int square, int relevant_bits, int bishop) {
             return magic;
     }
 
-    fmt::print("***Failed***\n");
+    std::print("***Failed***\n");
     return 0ULL;
 }
 
 // only used when initially creating the magic tables
 void init_magics()
 {
-    fmt::print("static constexpr uint64_t rook_magics[64] = {{\n");
+    std::print("static constexpr uint64_t rook_magics[64] = {{\n");
 
     for (int square = 0; square < 64; square++) {
-        fmt::print("    {:#018x},\n", find_magic(square, rook_rellevant_bits[square], 0));
+        std::print("    {:#018x},\n", find_magic(square, rook_rellevant_bits[square], 0));
         if (square && (square % 4 == 0))
-            fmt::print("\n");
+            std::print("\n");
     }
 
-    fmt::print("}};\n\nstatic constexpr uint64_t bishop_magics[64] = {{\n");
+    std::print("}};\n\nstatic constexpr uint64_t bishop_magics[64] = {{\n");
 
     for (int square = 0; square < 64; square++) {
-        fmt::print("    {:#018x},\n", find_magic(square, bishop_rellevant_bits[square], 1));
+        std::print("    {:#018x},\n", find_magic(square, bishop_rellevant_bits[square], 1));
         if (square && (square % 4 == 0))
-            fmt::print("\n");
+            std::print("\n");
     }
 
-    fmt::print("}};\n\n");
+    std::print("}};\n\n");
 }
 
 
@@ -306,11 +307,11 @@ int main()
     set_bit(bishop_occupancy, b2);
     set_bit(bishop_occupancy, g1);
 
-    fmt::print("     Bishop occupancy\n");
-    fmt::print("{}\n", visualize(bishop_occupancy));
+    std::print("     Bishop occupancy\n");
+    std::print("{}\n", visualize(bishop_occupancy));
 
-    fmt::print("     Bishop attacks\n");
-    fmt::print("{}\n", visualize(get_bishop_attacks(d4, bishop_occupancy)));
+    std::print("     Bishop attacks\n");
+    std::print("{}\n", visualize(get_bishop_attacks(d4, bishop_occupancy)));
 
     // create rook occupancy
     uint64_t rook_occupancy = 0ULL;
@@ -320,12 +321,12 @@ int main()
     set_bit(rook_occupancy, a4);
     set_bit(rook_occupancy, f4);
 
-    fmt::print("     Rook occupancy\n");
-    fmt::print("{}\n", visualize(rook_occupancy));
+    std::print("     Rook occupancy\n");
+    std::print("{}\n", visualize(rook_occupancy));
 
     // get rook attacks
-    fmt::print("     Rook attacks\n");
-    fmt::print("{}\n", visualize(get_rook_attacks(d4, rook_occupancy)));
+    std::print("     Rook attacks\n");
+    std::print("{}\n", visualize(get_rook_attacks(d4, rook_occupancy)));
 
     return 0;
 }

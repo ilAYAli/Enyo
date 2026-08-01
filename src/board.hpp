@@ -1,4 +1,6 @@
 #pragma once
+#include <format>
+#include <print>
 
 #include <cstdint>
 
@@ -13,7 +15,6 @@
 #include "util.hpp"
 #include "nnue.hpp"
 
-#include "fmt/core.h"
 
 
 namespace enyo {
@@ -87,7 +88,7 @@ static inline constexpr void set_piece(
         b.hash ^= b.zbrs.psq_[Us][pt][sq];
 
         if constexpr (zobrist::debug) {
-            fmt::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
+            std::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
                     __func__, Us, pt, sq2str(sq), before, b.hash, b.fen());
         }
     }
@@ -121,7 +122,7 @@ static inline constexpr void clr_piece(
 
     if constexpr (UpdateZobrist) {
         if constexpr (zobrist::debug) {
-            fmt::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
+            std::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
                     __func__, Us, pt, sq2str(sq), before, b.hash, b.fen());
         }
     }
@@ -151,36 +152,36 @@ static inline std::string visualize(enyo::bitboard_t const pb[enyo::color_nb][en
     using namespace enyo;
 
     std::string s = "";
-    fmt::format_to(std::back_inserter(s), "\n{} ", 8);
+    std::format_to(std::back_inserter(s), "\n{} ", 8);
     for (auto sq = 63; sq >= 0; sq--) {
         bitboard_t mask = 1ULL << sq;
-        if      (mask & pb[white][pawn])     fmt::format_to(std::back_inserter(s), "{}", "P ");
-        else if (mask & pb[white][rook])     fmt::format_to(std::back_inserter(s), "{}", "R ");
-        else if (mask & pb[white][knight])   fmt::format_to(std::back_inserter(s), "{}", "N ");
-        else if (mask & pb[white][bishop])   fmt::format_to(std::back_inserter(s), "{}", "B ");
-        else if (mask & pb[white][queen])    fmt::format_to(std::back_inserter(s), "{}", "Q ");
-        else if (mask & pb[white][king])     fmt::format_to(std::back_inserter(s), "{}", "K ");
-        else if (mask & pb[black][pawn])     fmt::format_to(std::back_inserter(s), "{}", "p ");
-        else if (mask & pb[black][rook])     fmt::format_to(std::back_inserter(s), "{}", "r ");
-        else if (mask & pb[black][knight])   fmt::format_to(std::back_inserter(s), "{}", "n ");
-        else if (mask & pb[black][bishop])   fmt::format_to(std::back_inserter(s), "{}", "b ");
-        else if (mask & pb[black][queen])    fmt::format_to(std::back_inserter(s), "{}", "q ");
-        else if (mask & pb[black][king])     fmt::format_to(std::back_inserter(s), "{}", "k ");
-        else fmt::format_to(std::back_inserter(s), ". ");
+        if      (mask & pb[white][pawn])     std::format_to(std::back_inserter(s), "{}", "P ");
+        else if (mask & pb[white][rook])     std::format_to(std::back_inserter(s), "{}", "R ");
+        else if (mask & pb[white][knight])   std::format_to(std::back_inserter(s), "{}", "N ");
+        else if (mask & pb[white][bishop])   std::format_to(std::back_inserter(s), "{}", "B ");
+        else if (mask & pb[white][queen])    std::format_to(std::back_inserter(s), "{}", "Q ");
+        else if (mask & pb[white][king])     std::format_to(std::back_inserter(s), "{}", "K ");
+        else if (mask & pb[black][pawn])     std::format_to(std::back_inserter(s), "{}", "p ");
+        else if (mask & pb[black][rook])     std::format_to(std::back_inserter(s), "{}", "r ");
+        else if (mask & pb[black][knight])   std::format_to(std::back_inserter(s), "{}", "n ");
+        else if (mask & pb[black][bishop])   std::format_to(std::back_inserter(s), "{}", "b ");
+        else if (mask & pb[black][queen])    std::format_to(std::back_inserter(s), "{}", "q ");
+        else if (mask & pb[black][king])     std::format_to(std::back_inserter(s), "{}", "k ");
+        else std::format_to(std::back_inserter(s), ". ");
         if (sq && (sq % 8 == 0))
-            fmt::format_to(std::back_inserter(s), "\n{} ", sq / 8);
+            std::format_to(std::back_inserter(s), "\n{} ", sq / 8);
     }
-    fmt::format_to(std::back_inserter(s), "\n  A B C D E F G H\n");
+    std::format_to(std::back_inserter(s), "\n  A B C D E F G H\n");
     return s;
 }
 
-namespace fmt {
+namespace std {
 
 template <>
 struct formatter<enyo::Color> : formatter<const char *> {
     using formatter<const char *>::format;
     auto format(enyo::Color type, format_context & ctx) const {
-        return fmt::format_to(ctx.out(), "{}", type == enyo::white ? "white" : "black");
+        return std::format_to(ctx.out(), "{}", type == enyo::white ? "white" : "black");
     }
 };
 
@@ -188,8 +189,8 @@ template <>
 struct formatter<enyo::Board> : formatter<const char *> {
     using formatter<const char *>::format;
     auto format(const enyo::Board & b, format_context & ctx) const {
-        return fmt::format_to(ctx.out(), "{}", b.str());
+        return std::format_to(ctx.out(), "{}", b.str());
     }
 };
 
-} // fmt
+} // std

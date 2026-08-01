@@ -1,4 +1,5 @@
 #pragma once
+#include <print>
 
 #include "types.hpp"
 #include "board.hpp"
@@ -61,7 +62,7 @@ template <Color Us>
         const auto eg_score = get_value(eg_phase, Us, pt, sq); // Endgame values
         //const auto score = op_score + taper_value(mg_score, eg_score, phase);
         const auto score = op_score + taper_value(mg_score, eg_score, phase);
-        //fmt::print("sq: {}, {}, op_score: {:3d}, mg_score: {:3d}, eg_score: {:3d}, phase: {}, score: {}\n",
+        //std::print("sq: {}, {}, op_score: {:3d}, mg_score: {:3d}, eg_score: {:3d}, phase: {}, score: {}\n",
         //sq2str(sq), pt, op_score, mg_score, eg_score, phase, score);
         total_score += score;
     }

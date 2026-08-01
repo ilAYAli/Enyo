@@ -1,7 +1,7 @@
 /*
 generate magics:
 
-g++ -std=c++20 -I /opt/homebrew/include/ -L /opt/homebrew/lib -lfmt magic.cpp -DFIND_MAGICS -DMAIN && ./a.out > magic_numbers.hpp
+g++ -std=c++23 -I /opt/homebrew/include/ -L /opt/homebrew/lib magic.cpp -DFIND_MAGICS -DMAIN && ./a.out > magic_numbers.hpp
 
 #c magic.cpp -DFIND_MAGICS && ./magic > magic_numbers.cpp
 
@@ -9,7 +9,9 @@ generate and test:
 #c magic.cpp -DFIND_MAGICS -DMAIN && ./a.out > magic_numbers.cpp && c magic.cpp -D MAIN && ./a.out
 
  */
-#include "fmt/format.h"
+#include <cstring>
+#include <format>
+#include <print>
 
 #include "magic.hpp"
 #include "util.hpp"
@@ -235,32 +237,32 @@ uint64_t find_magic(int square, int relevant_bits, int bishop) {
             return magic;
     }
 
-    fmt::print("***Failed***\n");
+    std::print("***Failed***\n");
     return 0ULL;
 }
 
 // only used when initially creating the magic tables
 void init_magics()
 {
-    fmt::print("#pragma once\n\n");
-    fmt::print("#include <cstdint>\n\n");
-    fmt::print("static constexpr uint64_t rook_magics[64] = {{\n    ");
+    std::print("#pragma once\n\n");
+    std::print("#include <cstdint>\n\n");
+    std::print("static constexpr uint64_t rook_magics[64] = {{\n    ");
     for (int square = 0; square < 64; square++) {
         if (square && (square % 4 == 0))
-            fmt::print("\n    ");
-        fmt::print(" {:#018x},", find_magic(square, rook_relevant_bits[square], 0));
+            std::print("\n    ");
+        std::print(" {:#018x},", find_magic(square, rook_relevant_bits[square], 0));
     }
 
-    fmt::print("\n}};\n\n");
-    fmt::print("static constexpr uint64_t bishop_magics[64] = {{\n    ");
+    std::print("\n}};\n\n");
+    std::print("static constexpr uint64_t bishop_magics[64] = {{\n    ");
 
     for (int square = 0; square < 64; square++) {
         if (square && (square % 4 == 0))
-            fmt::print("\n    ");
-        fmt::print(" {:#018x},", find_magic(square, bishop_rellevant_bits[square], 1));
+            std::print("\n    ");
+        std::print(" {:#018x},", find_magic(square, bishop_rellevant_bits[square], 1));
     }
 
-    fmt::print("\n}};\n\n");
+    std::print("\n}};\n\n");
 }
 
 }
@@ -279,32 +281,32 @@ int test() {
     for (square_t s1 = 0; s1 < 64; ++s1) {
         for (square_t s2 = 0; s2 < 64; ++s2) {
             if (get_bishop_attacks(s1, 0) & (1ULL << s2)) {
-                //fmt::print("[{}][{}] have diagonal: {} -> {}\n", s1, s2, sq2str(s1), sq2str(s2));
+                //std::print("[{}][{}] have diagonal: {} -> {}\n", s1, s2, sq2str(s1), sq2str(s2));
                 bitboard_t l1 = get_bishop_attacks(s1, 0) | 1ULL << s1;
                 bitboard_t l2 = get_bishop_attacks(s2, 0) | 1ULL << s2;
                 bitboard_t line = l1 & l2;
                 line_bb[s1][s2] = line;
-                //fmt::print("{}\n", visualize(line));
+                //std::print("{}\n", visualize(line));
 
                 bitboard_t b1 = get_bishop_attacks(s1, 1ULL << s2) | 1ULL << s1;
                 bitboard_t b2 = get_bishop_attacks(s2, 1ULL << s1) | 1ULL << s2;
                 bitboard_t between = b1 & b2;
                 between_bb[s1][s2] = between;
-                fmt::print("{}\n", visualize(between));
+                std::print("{}\n", visualize(between));
             }
             if (get_rook_attacks(s1, 0) & (1ULL << s2)) {
-                //fmt::print("[{}][{}] have orthogonal: {} -> {}\n", s1, s2, sq2str(s1), sq2str(s2));
+                //std::print("[{}][{}] have orthogonal: {} -> {}\n", s1, s2, sq2str(s1), sq2str(s2));
                 bitboard_t l1 = get_rook_attacks(s1, 0) | 1ULL << s1;
                 bitboard_t l2 = get_rook_attacks(s2, 0) | 1ULL << s2;
                 bitboard_t line = l1 & l2;
                 line_bb[s1][s2] = line;
-                //fmt::print("{}\n", visualize(line));
+                //std::print("{}\n", visualize(line));
 
                 bitboard_t b1 = get_rook_attacks(s1, 1ULL << s2) | 1ULL << s1;
                 bitboard_t b2 = get_rook_attacks(s2, 1ULL << s1) | 1ULL << s2;
                 bitboard_t between = b1 & b2;
                 between_bb[s1][s2] = between;
-                fmt::print("{}\n", visualize(between));
+                std::print("{}\n", visualize(between));
             }
         }
     }
@@ -326,11 +328,11 @@ void test_magic()
     set_bit(bishop_occupancy, b2);
     set_bit(bishop_occupancy, g1);
 
-    fmt::print("     Bishop occupancy\n");
-    fmt::print("{}\n", visualize(bishop_occupancy));
+    std::print("     Bishop occupancy\n");
+    std::print("{}\n", visualize(bishop_occupancy));
 
-    fmt::print("     Bishop attacks\n");
-    fmt::print("{}\n", visualize(get_bishop_attacks(d4, bishop_occupancy)));
+    std::print("     Bishop attacks\n");
+    std::print("{}\n", visualize(get_bishop_attacks(d4, bishop_occupancy)));
 
     // create rook occupancy
     uint64_t rook_occupancy = 0ULL;
@@ -340,12 +342,12 @@ void test_magic()
     set_bit(rook_occupancy, a4);
     set_bit(rook_occupancy, f4);
 
-    fmt::print("     Rook occupancy\n");
-    fmt::print("{}\n", visualize(rook_occupancy));
+    std::print("     Rook occupancy\n");
+    std::print("{}\n", visualize(rook_occupancy));
 
     // get rook attacks
-    fmt::print("     Rook attacks\n");
-    fmt::print("{}\n", visualize(get_rook_attacks(d4, rook_occupancy)));
+    std::print("     Rook attacks\n");
+    std::print("{}\n", visualize(get_rook_attacks(d4, rook_occupancy)));
 }
 
 #ifdef MAIN

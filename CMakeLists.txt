@@ -174,23 +174,6 @@ if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     endif()
 endif()
 
-find_package(fmt CONFIG QUIET)
-if(NOT fmt_FOUND)
-    message(STATUS "fmt package not found; fetching fmt")
-    FetchContent_Declare(
-        fmt
-        GIT_REPOSITORY https://github.com/fmtlib/fmt.git
-        GIT_TAG 10.2.1
-        GIT_SHALLOW TRUE
-    )
-    set(FMT_INSTALL OFF CACHE BOOL "" FORCE)
-    FetchContent_MakeAvailable(fmt)
-endif()
-
-if(NOT TARGET fmt::fmt-header-only AND TARGET fmt::fmt)
-    add_library(fmt::fmt-header-only ALIAS fmt::fmt)
-endif()
-
 find_package(nlohmann_json CONFIG QUIET)
 if(NOT nlohmann_json_FOUND)
     message(STATUS "nlohmann_json package not found; fetching nlohmann_json")
@@ -278,7 +261,6 @@ target_include_directories(enyo_chess PUBLIC
 )
 
 target_link_libraries(enyo_chess PUBLIC
-    fmt::fmt-header-only
     nlohmann_json::nlohmann_json
 )
 
@@ -379,8 +361,7 @@ if(ENYO_ENABLE_STOCKFISH_STATIC_DATAGEN)
     target_link_libraries(enyo_sf_static_datagen PRIVATE
         stockfish_static_eval
         enyo_chess
-        fmt::fmt-header-only
-        nlohmann_json::nlohmann_json
+            nlohmann_json::nlohmann_json
     )
 endif()
 

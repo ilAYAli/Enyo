@@ -1,3 +1,4 @@
+#include <format>
 #include <string>
 #include "board.hpp"
 #include "fen.hpp"
@@ -132,26 +133,26 @@ std::string Board::str(uint64_t attack_mask, unsigned indent) const
     using namespace enyo;
 
     auto const prefix = std::string(indent, ' ');
-    fmt::memory_buffer tmp;
-    auto out = fmt::appender(tmp);
+    std::string tmp;
+    auto out = std::back_inserter(tmp);
 
-    fmt::format_to(out, "\n{}     0   1   2   3   4   5   6   7\n", prefix);
-    fmt::format_to(out, "{}   +---+---+---+---+---+---+---+---+\n", prefix);
+    std::format_to(out, "\n{}     0   1   2   3   4   5   6   7\n", prefix);
+    std::format_to(out, "{}   +---+---+---+---+---+---+---+---+\n", prefix);
 
     for (int sq = 63; sq >= 0; sq--) {
         auto const mask = 1ULL << sq;
         if (sq == 63) {
-            fmt::format_to(out, "{}{:>2d} | ", prefix, /*rank*/8);
+            std::format_to(out, "{}{:>2d} | ", prefix, /*rank*/8);
         } else if (sq && (sq % 8 == 7)) {
             int const rank = sq / 8 + 1;
             std::string extra = "";
-            if (rank == 7) extra = fmt::format("  key: {:16X}", hash);
-            if (rank == 6) extra = fmt::format("  side: {}", side);
-            if (rank == 5) extra = fmt::format("  enpassant: {}",
+            if (rank == 7) extra = std::format("  key: {:16X}", hash);
+            if (rank == 6) extra = std::format("  side: {}", side);
+            if (rank == 5) extra = std::format("  enpassant: {}",
                 (gamestate.enpassant_square & (rank_4|rank_5))
                 ? sq2str(gamestate.enpassant_square)
                 : std::string("(none)"));
-            fmt::format_to(out,
+            std::format_to(out,
                 " {} {}\n"
                 " {}  +---+---+---+---+---+---+---+---+\n"
                 "{}{:>2d} | ",
@@ -162,41 +163,41 @@ std::string Board::str(uint64_t attack_mask, unsigned indent) const
         }
 
         if (attack_mask & (1ULL << sq)) {
-            fmt::format_to(out, "* | ");
+            std::format_to(out, "* | ");
         } else {
             if (mask & pt_bb[black][static_cast<uint8_t>(pawn)]) {
-                fmt::format_to(out, "p | ");
+                std::format_to(out, "p | ");
             } else if (mask & pt_bb[black][rook]) {
-                fmt::format_to(out, "r | ");
+                std::format_to(out, "r | ");
             } else if (mask & pt_bb[black][knight]) {
-                fmt::format_to(out, "n | ");
+                std::format_to(out, "n | ");
             } else if (mask & pt_bb[black][bishop]) {
-                fmt::format_to(out, "b | ");
+                std::format_to(out, "b | ");
             } else if (mask & pt_bb[black][queen]) {
-                fmt::format_to(out, "q | ");
+                std::format_to(out, "q | ");
             } else if (mask & pt_bb[black][king]) {
-                fmt::format_to(out, "k | ");
+                std::format_to(out, "k | ");
             // white:
             } else if (mask & pt_bb[white][pawn]) {
-                fmt::format_to(out, "P | ");
+                std::format_to(out, "P | ");
             } else if (mask & pt_bb[white][rook]) {
-                fmt::format_to(out, "R | ");
+                std::format_to(out, "R | ");
             } else if (mask & pt_bb[white][knight]) {
-                fmt::format_to(out, "N | ");
+                std::format_to(out, "N | ");
             } else if (mask & pt_bb[white][bishop]) {
-                fmt::format_to(out, "B | ");
+                std::format_to(out, "B | ");
             } else if (mask & pt_bb[white][queen]) {
-                fmt::format_to(out, "Q | ");
+                std::format_to(out, "Q | ");
             } else if (mask & pt_bb[white][king]) {
-                fmt::format_to(out, "K | ");
+                std::format_to(out, "K | ");
             } else {
-                fmt::format_to(out, "  | ");
+                std::format_to(out, "  | ");
             }
         }
     }
-    fmt::format_to(out, " {}\n", 0); // lower bitpos
-    fmt::format_to(out, "{}   +---+---+---+---+---+---+---+---+\n", prefix);
-    fmt::format_to(out, "{}     A   B   C   D   E   F   G   H  \n", prefix);
-    fmt::format_to(out, "\nFen: {}", ::get_fen(*this));
-    return fmt::to_string(tmp);
+    std::format_to(out, " {}\n", 0); // lower bitpos
+    std::format_to(out, "{}   +---+---+---+---+---+---+---+---+\n", prefix);
+    std::format_to(out, "{}     A   B   C   D   E   F   G   H  \n", prefix);
+    std::format_to(out, "\nFen: {}", ::get_fen(*this));
+    return tmp;
 };
