@@ -189,7 +189,9 @@ std::array<int32_t, 32> AffineFc0(
         _mm512_loadu_si512(layer.fc0_biases.data()),
         _mm512_loadu_si512(layer.fc0_biases.data() + 16),
     };
+#if !defined(__AVX512VNNI__)
     const __m512i ones = _mm512_set1_epi16(1);
+#endif
     for (size_t chunk = 0; chunk < hidden_size / 4; ++chunk) {
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
