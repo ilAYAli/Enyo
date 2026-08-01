@@ -1537,6 +1537,52 @@ TEST(search, pv_stops_at_fifty_move_rule) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
+// The 50-move rule reached the search only through the PV printer, so a
+// position one halfmove from the draw still scored as if the extra queen
+// counted -- cp 2045 for what is about to be a dead draw. White is a queen up
+// with no mate in one, so every move here runs the clock out.
+TEST(search, fifty_move_rule_draws_a_position_the_clock_has_run_out_on) {
+    const int old_threads = cfgmgr.num_threads;
+    const bool old_use_syzygy = cfgmgr.use_syzygy;
+    cfgmgr.num_threads = 1;
+    cfgmgr.use_syzygy = false;   // 3 men would otherwise be a tablebase hit
+
+    Board b;
+    Uci uci{b};
+    uci("position fen 8/8/8/4k3/8/8/3Q4/3K4 w - - 99 200");
+
+    thread::pool.stop = false;
+    tt::ttable.clear();
+    testing::internal::CaptureStdout();
+    uci("go depth 6");
+    const auto expiring = testing::internal::GetCapturedStdout();
+
+    // Same position with the clock reset: the queen is worth having again.
+    uci("position fen 8/8/8/4k3/8/8/3Q4/3K4 w - - 0 200");
+    thread::pool.stop = false;
+    tt::ttable.clear();
+    testing::internal::CaptureStdout();
+    uci("go depth 6");
+    const auto fresh = testing::internal::GetCapturedStdout();
+
+    cfgmgr.num_threads = old_threads;
+    cfgmgr.use_syzygy = old_use_syzygy;
+
+    const auto score_of = [](std::string_view out) -> std::optional<int> {
+        const auto at = out.rfind("score cp ");
+        if (at == std::string_view::npos)
+            return std::nullopt;
+        return std::atoi(std::string{out.substr(at + 9, 12)}.c_str());
+    };
+
+    const auto expiring_score = score_of(expiring);
+    const auto fresh_score = score_of(fresh);
+    ASSERT_TRUE(expiring_score.has_value()) << expiring;
+    ASSERT_TRUE(fresh_score.has_value()) << fresh;
+    EXPECT_LE(std::abs(*expiring_score), 100) << expiring;
+    EXPECT_GT(*fresh_score, 500) << fresh;
+}
+
 TEST(uci_root, checkmated_root_reports_score_and_bestmove_0000) {
     const int old_threads = cfgmgr.num_threads;
     const bool old_use_syzygy = cfgmgr.use_syzygy;

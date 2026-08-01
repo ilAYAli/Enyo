@@ -187,6 +187,18 @@ bool is_fifty_move_draw(const Board & b)
     return b.half_moves + static_cast<int>(b.gamestate.half_moves) >= 100;
 }
 
+// The same rule, as the search has to see it. Checkmate on the hundredth
+// halfmove is still checkmate, so a side that is mated does not escape on the
+// clock; that costs a movegen, but only in the position where the clock has
+// actually run out and the side to move is in check.
+template <Color Us>
+bool fifty_move_draw_at_node(Board & b, bool in_check)
+{
+    if (!is_fifty_move_draw(b))
+        return false;
+    return !in_check || !generate_legal_moves<Us>(b).empty();
+}
+
 std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const & pvline)
 {
     Board board { root };
@@ -416,7 +428,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             : evaluate<Us>(b, &si.nnue);
     }
 
-    if (is_repetition(b)) {
+    if (is_repetition(b) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
         return contempt_draw_score(ss);
     }
 
@@ -580,7 +592,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     }
 
     if (NT != NodeType::Root) {
-        if (is_repetition(b)) {
+        if (is_repetition(b) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
             return contempt_draw_score(ss);
         }
 
