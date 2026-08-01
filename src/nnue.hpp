@@ -171,25 +171,22 @@ struct Net {
     };
 
     // Direct-mapped hash-indexed Evaluate2 cache. Sizing is identity-safe: it
-    // only changes whether a Propagate runs, not its result, so the bench node
-    // signature is unchanged at every size below.
+    // only changes whether a Propagate runs, not its result, so the node
+    // signature is the same at every size.
     //
-    // Sized for locality rather than peak hit rate. Hit rate saturates well
-    // before the table stops fitting in cache — measured at bench depth 14,
-    // 1<<20 buys only 34.8% over 33.7% at 1<<18, i.e. +1.1pp for 4x the
-    // footprint — while the extra 12 MB evicts NNUE weights from L3 on every
-    // probe. Total bench cycles at 1<<18 vs 1<<20: -11.5% at depth 12, -2.9%
-    // at depth 15. 1<<16..1<<18 measure within noise of each other; 1<<18
-    // keeps the most hit rate inside that band.
+    // Sized for locality rather than peak hit rate. Hit rate saturates long
+    // before the table stops fitting in cache: at bench depth 14, 1<<20 gives
+    // 34.8% against 33.7% at 1<<18 — 1.1pp for four times the footprint, while
+    // the extra 12 MB evicts NNUE weights from L3 on every probe. 1<<16..1<<18
+    // measure alike, and 1<<18 keeps the most hit rate in that band.
     //
-    // The win grows with contention for L3 and shrinks with search length.
-    // Median per-process bench ms, 1<<20 vs 1<<18, N concurrent single-threaded
-    // processes on a 24-core box with 64 MB of L3:
+    // The win grows with contention for L3 and shrinks with search length, so a
+    // rig running many concurrent games sees more of it than a single long
+    // search does. Median per-process bench ms, 1<<20 vs 1<<18, N concurrent
+    // single-threaded processes, 24 cores, 64 MB L3:
     //   depth 13, N=1: 1522 -> 1440 (5.4%)   N=24: 3603 -> 3085 (14.4%)
     //   depth 16, N=1: 10134 -> 10028 (1.1%) N=24: 20747 -> 20415 (1.6%)
-    // So a testing rig running many concurrent games sees more of this, not
-    // less, but game-length searches see about 1.5%. Retune if L3 differs
-    // much from 64 MB.
+    // Retune if L3 differs much from 64 MB.
     static constexpr size_t network_eval_cache_size = 1 << 18;
 
     size_t currentAccumulator = 0;

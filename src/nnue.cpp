@@ -38,9 +38,9 @@ namespace NNUE {
 Net::Net() {
     std::fill(accumulator_stack.begin(), accumulator_stack.end(), Accumulator());
     // resize() on an empty vector value-initializes, which zero-fills an
-    // aggregate like Network::Accumulator. Re-zeroing it afterwards cost another
-    // 2 MB of stores per construction, and a Worker (and its Net) is built per
-    // `go`, per thread.
+    // aggregate like Network::Accumulator, so no explicit clear is needed here.
+    // A Worker (and its Net) is built per `go`, per thread, so an extra pass
+    // would cost 2 MB of stores on every search.
     static_assert(std::is_trivially_default_constructible_v<Network::Accumulator>,
         "Network::Accumulator must stay an aggregate so resize() zero-fills it");
     network_accumulator_stack.resize(accumulator_stack.size());
