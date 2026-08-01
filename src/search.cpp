@@ -242,6 +242,31 @@ Value static_root_score_after(Board & b, NNUE::Net * nnue, Move move)
         : static_root_score_after<black>(b, nnue, move);
 }
 
+template <Color Us, NodeType Node>
+Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int beta);
+
+// Quiescent, not static: ranking tablebase root moves means knowing what a move
+// is worth after the forced recaptures. A static eval scores Qd8+ as queen plus
+// rook, because the queen is still on the board when it runs — it cannot see
+// that Kxd8 is the whole point of the move.
+template <Color Us>
+Value root_qsearch_score_after(Board & b, Worker & worker, Stack * ss, Move move)
+{
+    auto & si = worker.si;
+    apply_move<Us, true, true>(b, move, &si.nnue);
+    const auto score = -qsearch<~Us, NodeType::NonPV>(
+        b, worker, ss + 1, 0, -Value::infinite, Value::infinite);
+    revert_move<Us, true, true>(b, &si.nnue);
+    return score;
+}
+
+Value root_qsearch_score_after(Board & b, Worker & worker, Stack * ss, Move move)
+{
+    return b.side == white
+        ? root_qsearch_score_after<white>(b, worker, ss, move)
+        : root_qsearch_score_after<black>(b, worker, ss, move);
+}
+
 int tablebase_status_rank(syzygy::Status status)
 {
     switch (status) {
@@ -252,9 +277,33 @@ int tablebase_status_rank(syzygy::Status status)
     }
 }
 
+// A win is only worth ranking by DTZ while the halfmove clock cannot turn it
+// into a cursed draw. Wins that comfortably fit in the 50-move budget all share
+// the top rank; once dtz + rule50 runs past it, the moves that leave the most
+// budget rank higher, so a clock-resetting sacrifice can still be chosen when
+// it is the only way to keep the win.
+int tablebase_win_rank(int dtz, int rule50)
+{
+    const auto budget = dtz + rule50;
+    return budget <= 99 ? 1000 : 1000 - budget;
+}
+
+// How much a root move may lose between its static score and its quiescent one
+// before it counts as buying its DTZ with material. Sized at a minor piece:
+// giving up a pawn to reset the halfmove clock is usually right, so only real
+// sacrifices are demoted.
+//
+// The comparison is per move — static against quiescent for the same position —
+// rather than between moves. Winning endgame positions differ by far more than
+// a piece in NNUE terms while holding identical material (proximity to mate
+// dominates the score), so a margin taken across candidates demotes sound moves.
+constexpr int tb_root_sacrifice_margin = 300;
+
 struct TablebaseRootCandidate {
     syzygy::RootMove root;
     Value eval;
+    int rank;
+    bool keeps_material;
 };
 
 bool better_tablebase_root_candidate(
@@ -270,12 +319,20 @@ bool better_tablebase_root_candidate(
     const bool current_has_dtz = current.root.dtz >= 0;
 
     if (candidate.root.status == syzygy::Status::Win) {
-        // Fastest conversion first: a shorter DTZ makes real progress towards
-        // mate, where NNUE eval alone has no notion of long, precise
-        // technique (e.g. RvsB endings) and will happily shuffle between
-        // moves that all merely fail to lose the win.
+        // Fastest conversion first, because NNUE eval has no notion of long,
+        // precise technique (e.g. RvsB endings) and will happily shuffle
+        // between moves that all merely fail to lose the win. But DTZ measures
+        // the distance to the next zeroing move rather than to mate, so it
+        // rates any sacrifice that forces an immediate recapture as an
+        // instant conversion: prefer a win that keeps the material first, and
+        // only fall back to sacrifices when every win needs one, or when the
+        // halfmove clock leaves no choice.
         if (candidate_has_dtz != current_has_dtz)
             return candidate_has_dtz;
+        if (candidate_has_dtz && candidate.rank != current.rank)
+            return candidate.rank > current.rank;
+        if (candidate.keeps_material != current.keeps_material)
+            return candidate.keeps_material;
         if (candidate_has_dtz && candidate.root.dtz != current.root.dtz)
             return candidate.root.dtz < current.root.dtz;
         return candidate.eval > current.eval;
@@ -290,18 +347,38 @@ bool better_tablebase_root_candidate(
 
 std::vector<TablebaseRootCandidate> order_tablebase_root_candidates(
     Board & b,
-    NNUE::Net * nnue,
+    Worker & worker,
+    Stack * ss,
     const std::vector<syzygy::RootMove> & moves)
 {
     std::vector<TablebaseRootCandidate> candidates;
     candidates.reserve(moves.size());
 
+    // Mirrors board2pos(): the FIDE halfmove clock the tables were probed with.
+    const auto rule50 = b.half_moves + static_cast<int>(b.gamestate.half_moves);
+
+    // The scores have to separate the candidates by material, so the ranking
+    // qsearch must not be allowed to short-circuit on a cached tablebase bound:
+    // those are the same flat value for every winning move.
+    auto & si = worker.si;
+    const auto saved_suppress = si.suppress_tablebase_cutoffs;
+    si.suppress_tablebase_cutoffs = true;
+
     for (const auto tb_move : moves) {
+        const auto quiet_eval = root_qsearch_score_after(b, worker, ss, tb_move.move);
+        const auto static_eval = static_root_score_after(b, &si.nnue, tb_move.move);
         candidates.emplace_back(TablebaseRootCandidate {
             .root = tb_move,
-            .eval = static_root_score_after(b, nnue, tb_move.move)
+            .eval = quiet_eval,
+            .rank = tb_move.status == syzygy::Status::Win
+                ? tablebase_win_rank(tb_move.dtz, rule50)
+                : 0,
+            .keeps_material = static_cast<int>(static_eval) - static_cast<int>(quiet_eval)
+                <= tb_root_sacrifice_margin
         });
     }
+
+    si.suppress_tablebase_cutoffs = saved_suppress;
 
     std::ranges::stable_sort(candidates, [](const auto & lhs, const auto & rhs) {
         return better_tablebase_root_candidate(lhs, rhs);
@@ -577,12 +654,18 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
                     Value tb_value = Value::draw;
                     auto tb_flag = tt::type::ExactBound;
                     switch (status) {
+                        // Ply-scaled, like mate scores: a flat constant makes
+                        // every conversion into a won table position score the
+                        // same, so search has no reason to enter one now
+                        // rather than thirty moves from now. The band stays
+                        // inside what is_tablebase_tt_value() recognises
+                        // because ss->ply < MAX_PLY.
                         case syzygy::Status::Win:
-                            tb_value = Value::tb_win_in_max_ply;
+                            tb_value = Value::tb_win_in_max_ply - ss->ply;
                             tb_flag = tt::type::LowerBound;
                             break;
                         case syzygy::Status::Loss:
-                            tb_value = Value::tb_loss_in_max_ply;
+                            tb_value = Value::tb_loss_in_max_ply + ss->ply;
                             tb_flag = tt::type::UpperBound;
                             break;
                         default: // Draw
@@ -1490,7 +1573,8 @@ void search_position(Worker & worker)
     // picks the final move. Without that narrowing, search is free to pick
     // any move that merely doesn't lose the win, and NNUE eval has no
     // concept of long conversion technique (e.g. RvsB endings), so it
-    // wanders for dozens of moves instead of making progress.
+    // wanders for dozens of moves instead of making progress. The narrowing
+    // skips sacrifices first — see better_tablebase_root_candidate().
     if (Constexpr::use_syzygy && cfgmgr.use_syzygy) {
         const auto num_pieces = count_bits(board.color_bb[white] | board.color_bb[black]);
         const auto tb_max = static_cast<int>(syzygy::largest());
@@ -1536,15 +1620,18 @@ void search_position(Worker & worker)
                     });
 
                 if (worker.id == 0 && has_dtz_ranking) {
-                    const auto ordered = order_tablebase_root_candidates(board, &si.nnue, tb_root_moves);
+                    const auto ordered = order_tablebase_root_candidates(board, worker, ss, tb_root_moves);
                     if (tb_status == syzygy::Status::Win) {
-                        const auto best_dtz = ordered.front().root.dtz;
+                        const auto & best = ordered.front();
                         Movelist fastest;
                         for (const auto & candidate : ordered) {
-                            if (candidate.root.status == syzygy::Status::Win && candidate.root.dtz == best_dtz)
+                            if (candidate.root.status == syzygy::Status::Win
+                             && candidate.rank == best.rank
+                             && candidate.keeps_material == best.keeps_material
+                             && candidate.root.dtz == best.root.dtz)
                                 fastest.emplace(candidate.root.move);
                         }
-                        let_search_choose = use_root_filter(fastest, "fastest win");
+                        let_search_choose = use_root_filter(fastest, "fastest sound win");
                     } else {
                         const auto best = ordered.empty() ? Move{} : ordered.front().root.move;
                         if (best && is_active_root_move(best)) {

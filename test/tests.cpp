@@ -3921,6 +3921,37 @@ TEST(uci_root, wdl_only_root_does_not_repeat_first_filtered_move) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
+// DTZ measures the distance to the next zeroing move, so in KQR vs K it rates
+// Qd8+ Kxd8 (a capture next ply) above every mate in two. Ranking root moves on
+// DTZ alone therefore hands the queen over; the root ordering has to notice that
+// the move does not survive a quiescence search. https://lichess.org/eUY18I92
+TEST(uci_root, winning_tablebase_root_does_not_sacrifice_for_dtz) {
+    if (!init_test_syzygy(5))
+        GTEST_SKIP() << "5-man Syzygy tablebases not available";
+
+    const int old_threads = cfgmgr.num_threads;
+    const bool old_use_syzygy = cfgmgr.use_syzygy;
+    cfgmgr.num_threads = 1;
+    cfgmgr.use_syzygy = true;
+
+    Board b;
+    Uci uci{b};
+    uci("position fen 7Q/3k4/6R1/8/6K1/8/8/8 w - - 3 102");
+
+    thread::pool.stop = false;
+    tt::ttable.clear();
+    testing::internal::CaptureStdout();
+    uci("go depth 8");
+    const auto out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find("string tbhit win"), std::string::npos) << out;
+    EXPECT_EQ(out.find("bestmove h8d8"), std::string::npos) << out;
+    EXPECT_NE(out.find("bestmove h8h7"), std::string::npos) << out;
+
+    cfgmgr.num_threads = old_threads;
+    cfgmgr.use_syzygy = old_use_syzygy;
+}
+
 TEST(search_root, reports_mate_distance_when_search_finds_mate) {
     const int old_threads = cfgmgr.num_threads;
     const bool old_use_syzygy = cfgmgr.use_syzygy;
