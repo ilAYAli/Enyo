@@ -170,12 +170,22 @@ struct Net {
         uint8_t valid {};
     };
 
-    // Direct-mapped hash-indexed Evaluate2 cache. Earlier instrumentation
-    // showed 19.8% hit rate at 1<<17 entries against ~3.2M computed evals
-    // per 2M nodes — i.e. the table thrashes from collisions. Bumping
-    // size is identity-safe: it only changes whether a Propagate runs,
-    // not its result.
-    static constexpr size_t network_eval_cache_size = 1 << 20;
+    // Direct-mapped hash-indexed Evaluate2 cache. Sizing is identity-safe: it
+    // only changes whether a Propagate runs, not its result, so the bench node
+    // signature is unchanged at every size below.
+    //
+    // Sized for locality rather than peak hit rate. Hit rate saturates well
+    // before the table stops fitting in cache — measured at bench depth 14,
+    // 1<<20 buys only 34.8% over 33.7% at 1<<18, i.e. +1.1pp for 4x the
+    // footprint — while the extra 12 MB evicts NNUE weights from L3 on every
+    // probe. Total bench cycles at 1<<18 vs 1<<20: -11.5% at depth 12, -2.9%
+    // at depth 15. 1<<16..1<<18 measure within noise of each other; 1<<18
+    // keeps the most hit rate inside that band.
+    //
+    // This is per Net, and a Net is built per Worker per `go`, so the footprint
+    // also multiplies by thread count against a shared L3 — the win is larger
+    // when searching with many threads. Retune if L3 differs much from 64 MB.
+    static constexpr size_t network_eval_cache_size = 1 << 18;
 
     size_t currentAccumulator = 0;
 
