@@ -1,3 +1,4 @@
+#include <type_traits>
 #include "nnue.hpp"
 #include "movelist.hpp"
 #include "movegen.hpp"
@@ -36,16 +37,19 @@ namespace NNUE {
 
 Net::Net() {
     std::fill(accumulator_stack.begin(), accumulator_stack.end(), Accumulator());
+    // resize() on an empty vector value-initializes, which zero-fills an
+    // aggregate like Network::Accumulator. Re-zeroing it afterwards cost another
+    // 2 MB of stores per construction, and a Worker (and its Net) is built per
+    // `go`, per thread.
+    static_assert(std::is_trivially_default_constructible_v<Network::Accumulator>,
+        "Network::Accumulator must stay an aggregate so resize() zero-fills it");
     network_accumulator_stack.resize(accumulator_stack.size());
     network_eval_cache.resize(network_eval_cache_size);
     // Stamp both generations: resize() already zero-filled the cache, so if
     // either stamp is left stale the first Evaluate2 walks all 16 MB clearing
-    // entries that are already clear. A Worker (and its Net) is constructed per
-    // `go`, so that redundant pass would run on every search, per thread.
+    // entries that are already clear.
     network_eval_cache_generation = Network::NETWORK_GENERATION;
     stockfish_eval_cache_generation = Stockfish::Generation();
-    std::memset(network_accumulator_stack.data(), 0,
-                network_accumulator_stack.size() * sizeof(Network::Accumulator));
 }
 
 void Net::push(const enyo::Board & board, bool copy_active_network) {
