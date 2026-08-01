@@ -7,6 +7,7 @@
 
 #include "enyo_halfka_model.hpp"
 #include "enyo_halfka_storage.hpp"
+#include "../../hugepages.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -214,6 +215,13 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
 }
 
 void EnyoStorage::Clear() {
+    // Ahead of the memsets, because that is what first faults these pages in
+    // and MADV_HUGEPAGE only steers the allocation of pages not yet present.
+    // The two tables indexed by feature are the ones large enough to strain
+    // the TLB; the rest are small enough to stay resident. See hugepages.hpp.
+    enyo::request_huge_pages(input_weights);
+    enyo::request_huge_pages(psqt_weights);
+
     std::memset(input_weights, 0, sizeof(input_weights));
     std::memset(input_biases, 0, sizeof(input_biases));
     std::memset(l1_weights, 0, sizeof(l1_weights));
@@ -236,6 +244,7 @@ void EnyoStorage::Clear() {
 
 void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format) {
     InitLookupIndices();
+
 
     const size_t head_count = layout.full_heads
         ? static_cast<size_t>(layout.output_buckets)

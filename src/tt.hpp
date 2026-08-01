@@ -1,4 +1,6 @@
 #pragma once
+
+#include "hugepages.hpp"
 #include <format>
 #include <print>
 #include "config.hpp"
@@ -371,6 +373,7 @@ private:
 
             if (!table)
                 return {};
+            enyo::request_huge_pages(table, alloc_size);
             std::fill(table, table + requested_buckets, SMPentry{});
             return { table, requested_buckets };
         } else {
