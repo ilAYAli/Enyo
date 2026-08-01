@@ -64,16 +64,29 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# LTO spelling differs by compiler: -flto=auto is GCC-only (parallel full LTO),
+# and clang rejects it. ThinLTO is clang's scalable default; override with
+# -DENYO_LTO_FLAG=-flto=full to compare against GCC's full LTO.
+if(NOT DEFINED ENYO_LTO_FLAG)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(ENYO_LTO_FLAG "-flto=auto")
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(ENYO_LTO_FLAG "-flto=thin")
+    else()
+        set(ENYO_LTO_FLAG "-flto")
+    endif()
+endif()
+
 # Release:
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(CMAKE_CXX_FLAGS_RELEASE "-DNDEBUG" CACHE STRING "Release flags" FORCE)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -march=native -mtune=native -flto=auto -ffast-math -fno-pie")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -march=native -mtune=native ${ENYO_LTO_FLAG} -ffast-math -fno-pie")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -no-pie")
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g -march=native -mtune=native -flto=auto -ffast-math")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g -march=native -mtune=native ${ENYO_LTO_FLAG} -ffast-math")
     else()
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g -march=native -mtune=native -flto -ffast-math")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g -march=native -mtune=native ${ENYO_LTO_FLAG} -ffast-math")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mdynamic-no-pic")
