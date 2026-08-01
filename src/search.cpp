@@ -221,6 +221,28 @@ std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const 
     return out;
 }
 
+// Decay a score as the halfmove clock runs down, so that holding a won position
+// is worth less than converting it. Without this an endgame that is winning but
+// not yet won scores the same at clock 0 as at clock 90, leaving the search no
+// reason to prefer the captures and pawn moves that reset the clock — it
+// shuffles until a tablebase or the 50-move rule intervenes.
+//
+// Applied here rather than inside the evaluators because Net::Evaluate2 caches
+// by board hash, and the hash does not cover the halfmove clock: a scaled value
+// in that cache would be replayed at the wrong clock. ss->static_eval is stack
+// state and the TT stores no static eval, so nothing else re-reads this across
+// clocks.
+//
+// The clock is the one board2pos() hands to Syzygy, so this and the tablebase
+// root ranking in tablebase_win_rank() agree on how much budget is left.
+Value scale_by_halfmove_clock(const Board & b, Value score)
+{
+    const auto clock = b.half_moves + static_cast<int>(b.gamestate.half_moves);
+    const auto scale = cfgmgr.rule50_eval_scale;
+    const auto remaining = std::clamp(scale - clock, 0, scale);
+    return static_cast<Value>(static_cast<int>(score) * remaining / scale);
+}
+
 template <Color Us>
 Value evaluate(Board & b, NNUE::Net * nnue)
 {
@@ -228,14 +250,15 @@ Value evaluate(Board & b, NNUE::Net * nnue)
         auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
         if constexpr (Constexpr::debug_eval)
             std::print("<{}> move: {}, score2: {}\n", Us, b.history[b.histply -1].move, score);
-        return score;
+        return scale_by_halfmove_clock(b, score);
     }
     if (NNUE::Stockfish::Enabled())
-        return static_cast<Value>(nnue->EvaluateStockfish(b));
+        return scale_by_halfmove_clock(
+            b, static_cast<Value>(nnue->EvaluateStockfish(b)));
     auto const score = static_cast<Value>(nnue->Evaluate(Us));
     if constexpr (Constexpr::debug_eval)
         std::print("<{}> move: {}, score: {}\n", Us, b.history[b.histply -1].move, score);
-    return score;
+    return scale_by_halfmove_clock(b, score);
 }
 
 template <Color Us>

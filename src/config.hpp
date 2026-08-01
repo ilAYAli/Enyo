@@ -101,6 +101,11 @@ public:
     int num_threads         = 1;
     int hash_size           = 1024;
     int root_repetition_contempt = 24;
+    // Denominator of the halfmove-clock eval decay: a score is scaled by
+    // (rule50_eval_scale - clock) / rule50_eval_scale, so it stands unchanged
+    // at clock 0 and is roughly halved as the 50-move rule closes in. Raising
+    // it weakens the decay; at 10000 it is effectively off.
+    int rule50_eval_scale = 200;
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
     int tm_volatility_threshold = 106;
@@ -225,6 +230,7 @@ public:
             concat("Threads",       "spin", num_threads, int(1), int(64)) +
             concat("Hash",          "spin", hash_size, int(1), int(33554432)) +
             concat("root_repetition_contempt", "spin", root_repetition_contempt, int(0), int(1000)) +
+            concat("rule50_eval_scale", "spin", rule50_eval_scale, int(101), int(10000)) +
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
@@ -280,6 +286,8 @@ public:
             hash_size = std::stoi(value);
         else if (lc == "root_repetition_contempt")
             root_repetition_contempt = std::max(0, std::stoi(value));
+        else if (lc == "rule50_eval_scale")
+            rule50_eval_scale = std::max(101, std::stoi(value));
         else if (lc == "tm_volatility_threshold")
             tm_volatility_threshold = std::max(1, std::stoi(value));
         else if (lc == "lmr_base") {
