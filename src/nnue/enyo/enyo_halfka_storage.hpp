@@ -26,4 +26,15 @@ alignas(64) extern int32_t quantized_output_bias;
 void Clear();
 void Activate(const NetworkLayout & layout, DenseLayerFormat format);
 
+// Declares how much of the two feature-indexed tables the network about to be
+// read occupies. `input_weights` is sized for the largest layout the engine can
+// load (~166 MB) while a typical network fills the first ~24 MB, so Clear()
+// zeroes only the span a previous network reached: everything past it is
+// already zero, by induction from the Clear() before that one, and from the
+// kernel for the first load.
+//
+// Call this before reading, not after. The span then covers every byte the read
+// could touch even if it fails partway through.
+void NoteFeatureTableBytes(size_t input_weight_bytes, size_t psqt_weight_bytes);
+
 } // namespace Network::EnyoStorage

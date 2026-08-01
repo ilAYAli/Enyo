@@ -14,9 +14,13 @@ NNUE::LoadResult LoadBerserkNetwork(const char * path) {
         return {NNUE::LoadStatus::not_recognized, {}};
 
     EnyoStorage::Clear();
+    const size_t input_weight_bytes = sizeof(acc_t)
+        * static_cast<size_t>(FeatureCount(16, LEGACY_FEATURE_CHANNELS)) * N_HIDDEN;
+    EnyoStorage::NoteFeatureTableBytes(input_weight_bytes, 0);
+
     if (!reader.read(
             EnyoStorage::input_weights,
-            sizeof(acc_t) * static_cast<size_t>(FeatureCount(16, LEGACY_FEATURE_CHANNELS)) * N_HIDDEN,
+            input_weight_bytes,
             "INPUT_WEIGHTS")
         || !reader.read(EnyoStorage::input_biases, sizeof(EnyoStorage::input_biases), "INPUT_BIASES")
         || !reader.read(

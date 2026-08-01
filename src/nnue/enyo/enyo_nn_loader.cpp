@@ -186,6 +186,8 @@ static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
     const size_t psqt_bias_bytes = layout.psqt_residual
         ? sizeof(float) * static_cast<size_t>(layout.output_buckets) : 0;
 
+    EnyoStorage::NoteFeatureTableBytes(input_weight_bytes, psqt_weight_bytes);
+
     if (!reader.read(EnyoStorage::input_weights, input_weight_bytes, "INPUT_WEIGHTS")
         || !reader.read(EnyoStorage::input_biases, sizeof(EnyoStorage::input_biases), "INPUT_BIASES")
         || !reader.read(EnyoStorage::l1_weights, l1_weight_bytes, "L1_WEIGHTS")

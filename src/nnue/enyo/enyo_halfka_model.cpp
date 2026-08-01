@@ -9,6 +9,7 @@
 #include "enyo_halfka_storage.hpp"
 #include "../../hugepages.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -214,6 +215,22 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
     ++NETWORK_GENERATION;
 }
 
+namespace {
+
+// How far into the feature-indexed tables the last loaded network reached.
+// See NoteFeatureTableBytes().
+size_t input_weight_high_water = 0;
+size_t psqt_weight_high_water = 0;
+
+}  // namespace
+
+void EnyoStorage::NoteFeatureTableBytes(size_t input_weight_bytes,
+                                        size_t psqt_weight_bytes)
+{
+    input_weight_high_water = std::min(input_weight_bytes, sizeof(input_weights));
+    psqt_weight_high_water = std::min(psqt_weight_bytes, sizeof(psqt_weights));
+}
+
 void EnyoStorage::Clear() {
     // Ahead of the memsets, because that is what first faults these pages in
     // and MADV_HUGEPAGE only steers the allocation of pages not yet present.
@@ -222,7 +239,15 @@ void EnyoStorage::Clear() {
     enyo::request_huge_pages(input_weights);
     enyo::request_huge_pages(psqt_weights);
 
-    std::memset(input_weights, 0, sizeof(input_weights));
+    // Only as far as the previous network reached: everything past that is
+    // already zero, by induction from the Clear() before it and from the
+    // kernel for the first load. The full wipe cost 166 MB of dirty pages for
+    // a network that occupies 24 MB of them.
+    std::memset(input_weights, 0, input_weight_high_water);
+    std::memset(psqt_weights, 0, psqt_weight_high_water);
+    input_weight_high_water = 0;
+    psqt_weight_high_water = 0;
+
     std::memset(input_biases, 0, sizeof(input_biases));
     std::memset(l1_weights, 0, sizeof(l1_weights));
     std::memset(l1_weights_transposed, 0, sizeof(l1_weights_transposed));
@@ -234,7 +259,6 @@ void EnyoStorage::Clear() {
     std::memset(l2_squared_biases, 0, sizeof(l2_squared_biases));
     std::memset(output_weights, 0, sizeof(output_weights));
     std::memset(output_biases, 0, sizeof(output_biases));
-    std::memset(psqt_weights, 0, sizeof(psqt_weights));
     std::memset(psqt_biases, 0, sizeof(psqt_biases));
     std::memset(quantized_l2_weights, 0, sizeof(quantized_l2_weights));
     std::memset(quantized_l2_biases, 0, sizeof(quantized_l2_biases));
