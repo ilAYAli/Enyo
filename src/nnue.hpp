@@ -182,9 +182,14 @@ struct Net {
     // at depth 15. 1<<16..1<<18 measure within noise of each other; 1<<18
     // keeps the most hit rate inside that band.
     //
-    // This is per Net, and a Net is built per Worker per `go`, so the footprint
-    // also multiplies by thread count against a shared L3 — the win is larger
-    // when searching with many threads. Retune if L3 differs much from 64 MB.
+    // The win grows with contention for L3 and shrinks with search length.
+    // Median per-process bench ms, 1<<20 vs 1<<18, N concurrent single-threaded
+    // processes on a 24-core box with 64 MB of L3:
+    //   depth 13, N=1: 1522 -> 1440 (5.4%)   N=24: 3603 -> 3085 (14.4%)
+    //   depth 16, N=1: 10134 -> 10028 (1.1%) N=24: 20747 -> 20415 (1.6%)
+    // So a testing rig running many concurrent games sees more of this, not
+    // less, but game-length searches see about 1.5%. Retune if L3 differs
+    // much from 64 MB.
     static constexpr size_t network_eval_cache_size = 1 << 18;
 
     size_t currentAccumulator = 0;
