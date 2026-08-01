@@ -91,7 +91,8 @@ int ScaleEval(const MaterialSummary& summary, int score) {
 }
 
 int MaterialCountBucket(const MaterialSummary& summary) {
-    return OutputBucketForPieceCount(summary.piece_count, OUTPUT_BUCKETS);
+    return OutputBucketForPieceCount(
+        summary.piece_count, static_cast<int>(OUTPUT_BUCKETS));
 }
 
 // Phase-4-v1 correctness path: fresh accumulator on every call. A

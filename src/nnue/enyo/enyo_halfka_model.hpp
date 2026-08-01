@@ -441,7 +441,12 @@ extern DenseLayerFormat DENSE_LAYER_FORMAT;
 extern bool           INPUT_LAYOUT_SCRAMBLED;
 extern uint64_t       NETWORK_GENERATION;
 extern int            TRAINED_HIDDEN;
-extern int            OUTPUT_BUCKETS;
+// size_t rather than int: this is only ever an extent or an index scale, and
+// the loader constrains it to {1,2,4,8} via IsSupportedOutputBuckets. Keeping
+// it signed made every `x * OUTPUT_BUCKETS` and `sizeof(T) * OUTPUT_BUCKETS`
+// an implicit signed->unsigned conversion, which clang's -Wconversion flags
+// (GCC's does not, so those warnings only showed up on macOS).
+extern size_t         OUTPUT_BUCKETS;
 extern int            OUTPUT_WIDTH;
 extern int            OUTPUT_HEAD_FEATURES;
 extern bool           FULL_THREATS_ENABLED;
@@ -763,7 +768,7 @@ inline void ApplyPsqtDelta(float* dest, const float* src, const Delta* delta) {
             std::memset(dest, 0, sizeof(float) * MAX_OUTPUT_BUCKETS);
         return;
     }
-    for (int bucket = 0; bucket < OUTPUT_BUCKETS; ++bucket) {
+    for (size_t bucket = 0; bucket < OUTPUT_BUCKETS; ++bucket) {
         float value = src[bucket];
         for (size_t r = 0; r < delta->r; ++r)
             value -= PSQT_WEIGHTS[

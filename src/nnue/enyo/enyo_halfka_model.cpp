@@ -64,7 +64,7 @@ uint64_t      NETWORK_GENERATION = 0;
 int           INPUT_BUCKETS = DEFAULT_INPUT_BUCKETS;
 int           FEATURE_CHANNELS = DEFAULT_FEATURE_CHANNELS;
 int           TRAINED_HIDDEN = N_HIDDEN;
-int           OUTPUT_BUCKETS = DEFAULT_OUTPUT_BUCKETS;
+size_t        OUTPUT_BUCKETS = DEFAULT_OUTPUT_BUCKETS;
 int           OUTPUT_WIDTH = N_L3;
 int           OUTPUT_HEAD_FEATURES = DEFAULT_OUTPUT_HEAD_FEATURES;
 bool          FULL_THREATS_ENABLED = false;
@@ -253,7 +253,7 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     INPUT_BUCKETS = layout.input_buckets;
     FEATURE_CHANNELS = layout.feature_channels;
     TRAINED_HIDDEN = layout.trained_hidden;
-    OUTPUT_BUCKETS = layout.output_buckets;
+    OUTPUT_BUCKETS = static_cast<size_t>(layout.output_buckets);
     OUTPUT_HEAD_FEATURES = layout.output_head_features;
     FULL_THREATS_ENABLED = layout.full_threats;
     SLIDER_XRAY_THREATS_ENABLED = layout.slider_xray_threats;
