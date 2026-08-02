@@ -40,7 +40,9 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         magic.data(), NETWORK_V4_HEADER_MAGIC.data(), magic.size()) == 0;
     const bool is_v5_magic = std::memcmp(
         magic.data(), NETWORK_V5_HEADER_MAGIC.data(), magic.size()) == 0;
-    if (!is_v2_magic && !is_v3_magic && !is_v4_magic && !is_v5_magic) {
+    const bool is_v6_magic = std::memcmp(
+        magic.data(), NETWORK_V6_HEADER_MAGIC.data(), magic.size()) == 0;
+    if (!is_v2_magic && !is_v3_magic && !is_v4_magic && !is_v5_magic && !is_v6_magic) {
         layout = DetectNetworkLayout(reader.size());
         if (layout.input_buckets == 0)
             return {NNUE::LoadStatus::not_recognized, {}};
@@ -78,6 +80,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         || (is_v3_magic && version != NETWORK_V3_FORMAT_VERSION)
         || (is_v4_magic && version != NETWORK_V4_FORMAT_VERSION)
         || (is_v5_magic && version != NETWORK_V5_FORMAT_VERSION)
+        || (is_v6_magic && version != NETWORK_V6_FORMAT_VERSION)
         || header_size != NETWORK_HEADER_SIZE
         || runtime_hidden != N_HIDDEN
         || l2_size != N_L2
@@ -101,8 +104,10 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
     const bool psqt_residual = (flags & NETWORK_FLAG_PSQT_RESIDUAL) != 0;
     if (full_threats && slider_xray_threats)
         return {NNUE::LoadStatus::invalid, "multiple threat feature modes"};
-    if (full_heads != is_v3_magic
-        || (full_heads && (output_buckets <= 1 || threat_features || output_head_features != 0)))
+    if (full_heads != (is_v3_magic || is_v6_magic)
+        || (full_heads && (output_buckets <= 1 || output_head_features != 0))
+        || (is_v3_magic && threat_features)
+        || (is_v6_magic && !threat_features))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo full-head network header"};
     if (mixed_activation != is_v4_magic
         || (mixed_activation && (full_heads || threat_features || output_buckets != 8
