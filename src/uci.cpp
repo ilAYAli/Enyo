@@ -204,9 +204,12 @@ void load_embedded_default_eval()
     if (enyo.status == NNUE::LoadStatus::loaded) {
         NNUE::Stockfish::Disable();
         Network::enabled = true;
+        const auto * data = NNUE::EmbeddedNetworkData();
+        const auto   size = NNUE::EmbeddedNetworkSize();
+        const auto sha256 = sha256_bytes({data, data + size});
         ucilog(
-            "info string evaluator=enyo-nnue source=embedded hidden={} input_buckets={} feature_channels={} output_buckets={} head_features={} dense_format=float\n",
-            Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
+            "info string evaluator=enyo-nnue source=embedded sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} head_features={} dense_format=float\n",
+            sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
             Network::FEATURE_CHANNELS, Network::OUTPUT_BUCKETS,
             Network::OUTPUT_HEAD_FEATURES);
         return;
