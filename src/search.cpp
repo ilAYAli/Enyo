@@ -737,6 +737,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     }
 
     // depth extension
+    size_t np_corr_idx = 0; // set below in the non-check path
     bool improving = true;
     if (ss->in_check) {
         improving = false;
@@ -778,9 +779,10 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     //   - UpperBound with tt_value < raw: tighter upper bound.
     //   - LowerBound with tt_value > raw: tighter lower bound.
     // Other combinations would widen, not tighten, so raw wins.
+    np_corr_idx = nonpawn_corr_index(b);
     ss->eval = static_cast<Value>(
         evaluate<Us>(b, &si.nnue)
-        + corr_history_adjustment(worker, Us, b));
+        + worker.nonpawn_corr_history[static_cast<size_t>(Us)][np_corr_idx] / 256);
     ss->static_eval = ss->eval;
     if (ss->tthit && tt_value != Value::none) {
         const int b_ = tt::bound_of(tte->flag);
@@ -1013,7 +1015,7 @@ moves_loop:
             (static_cast<int>(best) - static_cast<int>(ss->static_eval)) * depth / 8,
             -256, 256);
         update_history_score(
-            worker.nonpawn_corr_history[Us][nonpawn_corr_index(b)], bonus);
+            worker.nonpawn_corr_history[Us][np_corr_idx], bonus);
     };
 
     while (const auto move = mp.next()) {
