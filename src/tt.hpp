@@ -189,7 +189,7 @@ public:
         if (flag == NoneBound)
             return;
 
-        auto index = poskey % buckets;
+        auto index = poskey & bucket_mask;
         auto & entry = hash_table[index];
         const auto previous_data = entry.data;
 
@@ -225,14 +225,14 @@ public:
 
     void prefetch(uint64_t poskey) const {
 #if defined(__INTEL_COMPILER) || defined(_MSC_VER)
-        _mm_prefetch(reinterpret_cast<const char*>(&hash_table[poskey % buckets]), _MM_HINT_T0);
+        _mm_prefetch(reinterpret_cast<const char*>(&hash_table[poskey & bucket_mask]), _MM_HINT_T0);
 #else
-        __builtin_prefetch(&hash_table[poskey % buckets]);
+        __builtin_prefetch(&hash_table[poskey & bucket_mask]);
 #endif
     }
 
     std::optional<HashEntry> probe(uint64_t poskey) {
-        auto index = poskey % buckets;
+        auto index = poskey & bucket_mask;
         auto & entry = hash_table[index];
         const auto data = entry.data;
 
@@ -289,6 +289,7 @@ public:
     int hit {};
     int size_megabytes {};
     size_t buckets {};
+    size_t bucket_mask {};
 
 private:
     Transposition() {
@@ -348,7 +349,12 @@ private:
     }
 
     static size_t bucket_count_for(int megabytes) {
-        return byte_count_for(megabytes) / sizeof(SMPentry);
+        const size_t n = byte_count_for(megabytes) / sizeof(SMPentry);
+        if (n == 0) return 0;
+        // Round down to a power of 2 so indexing uses a bitwise AND.
+        size_t p = 1;
+        while (p * 2 <= n) p *= 2;
+        return p;
     }
 
     static void release_table(SMPentry * table) {
@@ -401,6 +407,7 @@ private:
         free_table();
         hash_table = allocation.table;
         buckets = allocation.buckets;
+        bucket_mask = buckets - 1;
         size_megabytes = megabytes;
         reset_stats();
         return true;
