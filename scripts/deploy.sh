@@ -9,11 +9,12 @@ ENGINES_DIR="$HOME/assets/engines"
 cd "$REPO_ROOT"
 
 usage() {
-    echo "Usage: $0 [--candidate] [--reference]"
+    echo "Usage: $0 [--candidate] [--reference] [--pgo]"
 }
 
 # Argument parsing
 MODES=()
+PGO=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
@@ -25,6 +26,9 @@ while [[ $# -gt 0 ]]; do
             ;;
         --reference)
             MODES+=("reference")
+            ;;
+        --pgo)
+            PGO=true
             ;;
         *) usage; exit 1 ;;
     esac
@@ -44,25 +48,30 @@ fi
 HASH=$(git rev-parse --short HEAD)
 echo "Target git hash: $HASH"
 
-# Build verification
-BUILD_NEEDED=true
-if [[ -f "build/enyo" ]]; then
-    # Verify if the existing binary matches the current hash
-    # Example output: id Enyo Release v.263e103 built 31/05-26
-    if ./build/enyo <<< "quit" | grep -q "$HASH"; then
-        echo "Existing build matches current hash ($HASH). Skipping build."
-        BUILD_NEEDED=false
-    else
-        echo "Existing build does not match $HASH."
+# Build
+if [[ "$PGO" == "true" ]]; then
+    echo "Building Enyo with PGO (3-stage)..."
+    bash "$SCRIPT_DIR/pgo_build.sh" build
+else
+    BUILD_NEEDED=true
+    if [[ -f "build/enyo" ]]; then
+        # Verify if the existing binary matches the current hash
+        # Example output: id Enyo Release v.263e103 built 31/05-26
+        if ./build/enyo <<< "quit" | grep -q "$HASH"; then
+            echo "Existing build matches current hash ($HASH). Skipping build."
+            BUILD_NEEDED=false
+        else
+            echo "Existing build does not match $HASH."
+        fi
     fi
-fi
 
-if [[ "$BUILD_NEEDED" == "true" ]]; then
-    echo "Building Enyo..."
-    # Follow user specified build steps
-    rm -rf build/*
-    cmake -B build -DCMAKE_BUILD_TYPE=Release
-    cmake --build build
+    if [[ "$BUILD_NEEDED" == "true" ]]; then
+        echo "Building Enyo..."
+        # Follow user specified build steps
+        rm -rf build/*
+        cmake -B build -DCMAKE_BUILD_TYPE=Release
+        cmake --build build
+    fi
 fi
 
 # Deploy
