@@ -9,12 +9,12 @@ ENGINES_DIR="$HOME/assets/engines"
 cd "$REPO_ROOT"
 
 usage() {
-    echo "Usage: $0 [--candidate] [--reference] [--pgo]"
+    echo "Usage: $0 [--candidate] [--reference] [--no-pgo]"
 }
 
 # Argument parsing
 MODES=()
-PGO=false
+PGO=true
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
@@ -27,8 +27,8 @@ while [[ $# -gt 0 ]]; do
         --reference)
             MODES+=("reference")
             ;;
-        --pgo)
-            PGO=true
+        --no-pgo)
+            PGO=false
             ;;
         *) usage; exit 1 ;;
     esac
