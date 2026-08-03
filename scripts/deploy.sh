@@ -1,88 +1,70 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Determine paths
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." > /dev/null && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." > /dev/null && pwd)"
 ENGINES_DIR="$HOME/assets/engines"
+JOBS="$(nproc)"
 
 cd "$REPO_ROOT"
 
-usage() {
-    echo "Usage: $0 [--candidate] [--reference] [--no-pgo]"
-}
+usage() { echo "Usage: $0 [--candidate] [--reference]"; }
 
-# Argument parsing
 MODES=()
-PGO=true
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        --candidate)
-            MODES+=("candidate")
-            ;;
-        --reference)
-            MODES+=("reference")
-            ;;
-        --no-pgo)
-            PGO=false
-            ;;
+        -h|--help) usage; exit 0 ;;
+        --candidate) MODES+=("candidate") ;;
+        --reference) MODES+=("reference") ;;
         *) usage; exit 1 ;;
     esac
     shift
 done
 
-if [[ ${#MODES[@]} -eq 0 ]]; then
-    MODES+=("candidate")
-fi
+[[ ${#MODES[@]} -eq 0 ]] && MODES+=("candidate")
 
-# Git checks
 if ! git diff --quiet || ! git diff --cached --quiet; then
-    echo "Error: Working directory is dirty. Please commit or stash changes."
-    exit 1
+    echo "error: working directory is dirty" >&2; exit 1
 fi
 
 HASH=$(git rev-parse --short HEAD)
-echo "Target git hash: $HASH"
+echo "==> $HASH"
 
-# Build
-if [[ "$PGO" == "true" ]]; then
-    echo "Building Enyo with PGO (3-stage)..."
-    bash "$SCRIPT_DIR/pgo_build.sh" build
-else
-    BUILD_NEEDED=true
-    if [[ -f "build/enyo" ]]; then
-        # Verify if the existing binary matches the current hash
-        # Example output: id Enyo Release v.263e103 built 31/05-26
-        if ./build/enyo <<< "quit" | grep -q "$HASH"; then
-            echo "Existing build matches current hash ($HASH). Skipping build."
-            BUILD_NEEDED=false
-        else
-            echo "Existing build does not match $HASH."
+build_pgo() {
+    build_pgo_phase_1() {
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=generate
+        cmake --build build -j "$JOBS" --target enyo
+    }
+
+    build_pgo_phase_2() {
+        LLVM_PROFILE_FILE="build/pgo-data/enyo-%p.profraw" ./build/enyo bench > /dev/null
+        if ls build/pgo-data/*.profraw &>/dev/null; then
+            local cmd
+            if   [[ -n "${LLVM_PROFDATA:-}" ]];                                          then cmd="$LLVM_PROFDATA"
+            elif command -v llvm-profdata &>/dev/null;                                    then cmd="llvm-profdata"
+            elif command -v xcrun &>/dev/null && xcrun -f llvm-profdata &>/dev/null 2>&1; then cmd="xcrun llvm-profdata"
+            else echo "error: llvm-profdata not found" >&2; exit 1
+            fi
+            $cmd merge -output=build/pgo-data/enyo.profdata build/pgo-data/*.profraw
         fi
-    fi
+    }
 
-    if [[ "$BUILD_NEEDED" == "true" ]]; then
-        echo "Building Enyo..."
-        # Follow user specified build steps
-        rm -rf build/*
-        cmake -B build -DCMAKE_BUILD_TYPE=Release
-        cmake --build build
-    fi
-fi
+    build_pgo_phase_3() {
+        cmake -S . -B build -DENYO_PGO=use
+        cmake --build build -j "$JOBS" --target enyo
+        cmake -S . -B build -DENYO_PGO=off > /dev/null
+    }
 
-# Deploy
+    rm -rf build/pgo-data
+    build_pgo_phase_1
+    build_pgo_phase_2
+    build_pgo_phase_3
+}
+
+build_pgo
+
 mkdir -p "$ENGINES_DIR"
-DEST_EXE="enyo_$HASH"
-
-echo "Copying to $ENGINES_DIR/$DEST_EXE..."
-cp build/enyo "$ENGINES_DIR/$DEST_EXE"
-
+cp build/enyo "$ENGINES_DIR/enyo_$HASH"
 for MODE in "${MODES[@]}"; do
-    echo "Updating $MODE symlink..."
-    ln -sfn "$ENGINES_DIR/$DEST_EXE" "$ENGINES_DIR/$MODE"
+    ln -sfn "$ENGINES_DIR/enyo_$HASH" "$ENGINES_DIR/$MODE"
     ls -l "$ENGINES_DIR/$MODE"
 done
