@@ -44,7 +44,6 @@ echo "==> $HASH"
 
 build_pgo() {
     build_pgo_phase_1() {
-        rm -rf build/CMakeCache.txt build/CMakeFiles
         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=generate "${CMAKE_COMPILER_ARGS[@]}"
         cmake --build build -j "$JOBS" --target enyo
     }
@@ -68,7 +67,7 @@ build_pgo() {
         cmake -S . -B build -DENYO_PGO=off > /dev/null
     }
 
-    rm -rf build/pgo-data
+    rm -rf build
     build_pgo_phase_1
     build_pgo_phase_2
     build_pgo_phase_3
