@@ -112,14 +112,21 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 endif()
 
 # Profile-guided optimization. See scripts/deploy.sh for the automated workflow.
-# Clang uses a 4-stage CS-PGO build; GCC uses a standard 2-stage build.
-set(ENYO_PGO "off" CACHE STRING "PGO stage: off, generate, cs-generate, use")
-set_property(CACHE ENYO_PGO PROPERTY STRINGS off generate cs-generate use)
+set(ENYO_PGO "off" CACHE STRING "PGO stage: off, generate, use")
+set_property(CACHE ENYO_PGO PROPERTY STRINGS off generate use)
 set(ENYO_PGO_DATA_DIR "${CMAKE_BINARY_DIR}/pgo-data" CACHE PATH "Directory holding PGO profile data")
 
 if(NOT ENYO_PGO STREQUAL "off")
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         message(FATAL_ERROR "ENYO_PGO requires GCC or Clang, got ${CMAKE_CXX_COMPILER_ID}")
+    endif()
+
+    # LTO changes the IR between stages (ThinLTO merges modules, altering template
+    # function CFGs), causing profile hash mismatches. Disable it for PGO builds.
+    if(ENYO_LTO_FLAG)
+        string(REPLACE "${ENYO_LTO_FLAG}" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+        string(REPLACE "${ENYO_LTO_FLAG}" "" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
+        message(STATUS "LTO disabled for PGO build")
     endif()
 
     if(ENYO_PGO STREQUAL "generate")
@@ -128,15 +135,6 @@ if(NOT ENYO_PGO STREQUAL "off")
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             set(ENYO_PGO_FLAGS "${ENYO_PGO_FLAGS} -fprofile-update=prefer-atomic")
         endif()
-    elseif(ENYO_PGO STREQUAL "cs-generate")
-        # Context-sensitive PGO: instruments the post-optimization IR so the profile
-        # hashes match the final build, avoiding hash mismatches on template-heavy code.
-        # Clang only — GCC does not support -fcs-profile-generate.
-        if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            message(FATAL_ERROR "ENYO_PGO=cs-generate requires Clang")
-        endif()
-        set(ENYO_PGO_FLAGS
-            "-fcs-profile-generate=${ENYO_PGO_DATA_DIR}/cs -fprofile-use=${ENYO_PGO_DATA_DIR}/enyo.profdata -Wno-profile-instr-out-of-date")
     elseif(ENYO_PGO STREQUAL "use")
         if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             # partial-training stops never-executed code from being optimized for
@@ -144,11 +142,11 @@ if(NOT ENYO_PGO STREQUAL "off")
             set(ENYO_PGO_FLAGS
                 "-fprofile-use=${ENYO_PGO_DATA_DIR} -fprofile-correction -fprofile-partial-training -Wno-missing-profile")
         else()
-            # Clang: use the merged stage-1 + CS profile produced by deploy.sh.
+            # Clang needs the raw counters merged first (llvm-profdata merge).
             set(ENYO_PGO_FLAGS "-fprofile-use=${ENYO_PGO_DATA_DIR}/enyo.profdata -Wno-profile-instr-out-of-date")
         endif()
     else()
-        message(FATAL_ERROR "ENYO_PGO must be one of: off, generate, cs-generate, use (got '${ENYO_PGO}')")
+        message(FATAL_ERROR "ENYO_PGO must be one of: off, generate, use (got '${ENYO_PGO}')")
     endif()
 
     message(STATUS "PGO: ${ENYO_PGO} (${ENYO_PGO_DATA_DIR})")
