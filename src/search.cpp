@@ -523,6 +523,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
         si.nodes++;
 
         apply_move<Us, true, true>(b, move, &si.nnue);
+        tt::ttable.prefetch(b.hash);
         auto score = -qsearch<Them, Node>(b, worker, ss + 1, depth +1, -beta, -alpha);
         revert_move<Us, true, true>(b, &si.nnue);
 
@@ -909,6 +910,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
                     return Value::draw;
 
                 apply_move<Us, true, true>(b, move, &worker.si.nnue);
+                tt::ttable.prefetch(b.hash);
                 Value probcut_value = -qsearch<Them, NodeType::NonPV>(
                     b, worker, ss + 1, 0, -probcut_beta, -probcut_beta + 1);
 
@@ -1177,6 +1179,7 @@ moves_loop:
 
         // make move
         apply_move<Us, true, true>(b, move, &worker.si.nnue);
+        tt::ttable.prefetch(b.hash);
         bool child_pv_valid = false;
 
         // A root move that immediately creates a claimable repetition is a

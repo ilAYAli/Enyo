@@ -223,6 +223,14 @@ public:
         entry.key = poskey ^ data;
     }
 
+    void prefetch(uint64_t poskey) const {
+#if defined(__INTEL_COMPILER) || defined(_MSC_VER)
+        _mm_prefetch(reinterpret_cast<const char*>(&hash_table[poskey % buckets]), _MM_HINT_T0);
+#else
+        __builtin_prefetch(&hash_table[poskey % buckets]);
+#endif
+    }
+
     std::optional<HashEntry> probe(uint64_t poskey) {
         auto index = poskey % buckets;
         auto & entry = hash_table[index];
