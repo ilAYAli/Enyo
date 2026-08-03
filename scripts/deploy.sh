@@ -63,6 +63,18 @@ build_pgo() {
             else echo "error: llvm-profdata not found" >&2; exit 1
             fi
             $cmd merge -output=build/pgo-data/enyo.profdata build/pgo-data/*.profraw
+            # CS-PGO: second pass instruments post-optimization IR so profile hashes
+            # match the final build. Only runs on Clang (profraw implies Clang).
+            cmake -S . -B build -DENYO_PGO=cs-generate
+            cmake --build build -j "$JOBS" --target enyo
+            LLVM_PROFILE_FILE="build/pgo-data/cs-%p.profraw" ./build/enyo bench > /dev/null
+            if ls build/pgo-data/cs-*.profraw &>/dev/null; then
+                $cmd merge -output=build/pgo-data/enyo.profdata \
+                    build/pgo-data/enyo.profdata build/pgo-data/cs-*.profraw
+            elif ls build/pgo-data/cs/*.profraw &>/dev/null; then
+                $cmd merge -output=build/pgo-data/enyo.profdata \
+                    build/pgo-data/enyo.profdata build/pgo-data/cs/*.profraw
+            fi
         fi
     }
 
