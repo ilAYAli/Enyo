@@ -179,7 +179,8 @@ std::string proven_path(const fs::path & path)
 void log_legacy_evaluator(
     const char * source,
     const std::string & path = {},
-    const std::string & sha256 = {})
+    const std::string & sha256 = {},
+    const std::string & realpath_suffix = {})
 {
     if (path.empty()) {
         ucilog(
@@ -189,8 +190,8 @@ void log_legacy_evaluator(
     }
 
     ucilog(
-        "info string evaluator=legacy-default source={} path='{}' sha256={} hidden={} input_buckets={} feature_channels=12\n",
-        source, path, sha256, HIDDEN_SIZE, BUCKETS);
+        "info string evaluator=legacy-default source={} path='{}'{} sha256={} hidden={} input_buckets={} feature_channels=12\n",
+        source, path, realpath_suffix, sha256, HIDDEN_SIZE, BUCKETS);
 }
 
 // Lets failed nnue_file retries skip re-parsing the embedded blob.
@@ -261,6 +262,16 @@ bool load_eval_file(const std::string & value)
     if (!fs::exists(raw_path, ec) || ec)
         return reject_eval_file(path, "not found/readable", false);
 
+    // When the user supplies a symlink, log where it actually points.
+    const auto realpath_suffix = [&]() -> std::string {
+        std::error_code sec;
+        if (fs::is_symlink(raw_path, sec) && !sec) {
+            const auto canon = fs::canonical(raw_path, sec);
+            if (!sec) return std::format(" realpath='{}'", canon.string());
+        }
+        return {};
+    }();
+
     const auto size = fs::file_size(raw_path, ec);
     if (ec)
         return reject_eval_file(path, "size check failed", false);
@@ -275,8 +286,8 @@ bool load_eval_file(const std::string & value)
         NNUE::Stockfish::Disable();
         Network::enabled = true;
         ucilog(
-            "info string evaluator=enyo-nnue path='{}' sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} head_features={} full_threats={} slider_xray_threats={} dense_format=float\n",
-            path, *sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
+            "info string evaluator=enyo-nnue path='{}'{} sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} head_features={} full_threats={} slider_xray_threats={} dense_format=float\n",
+            path, realpath_suffix, *sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
             Network::FEATURE_CHANNELS, Network::OUTPUT_BUCKETS,
             Network::OUTPUT_HEAD_FEATURES, Network::FULL_THREATS_ENABLED,
             Network::SLIDER_XRAY_THREATS_ENABLED);
@@ -290,8 +301,8 @@ bool load_eval_file(const std::string & value)
         embedded_eval_active = false;
         Network::enabled = false;
         ucilog(
-            "info string evaluator=stockfish-nnue path='{}' sha256={} feature_set=HalfKAv2_hm+FullThreats hidden=1024 output_buckets=8 description='{}'\n",
-            path, *sha256, NNUE::Stockfish::Description());
+            "info string evaluator=stockfish-nnue path='{}'{} sha256={} feature_set=HalfKAv2_hm+FullThreats hidden=1024 output_buckets=8 description='{}'\n",
+            path, realpath_suffix, *sha256, NNUE::Stockfish::Description());
         return true;
     }
     if (stockfish.status == NNUE::LoadStatus::invalid)
@@ -303,8 +314,8 @@ bool load_eval_file(const std::string & value)
         NNUE::Stockfish::Disable();
         Network::enabled = true;
         ucilog(
-            "info string evaluator=berserk-nnue path='{}' sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} dense_format=quantized\n",
-            path, *sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
+            "info string evaluator=berserk-nnue path='{}'{} sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} dense_format=quantized\n",
+            path, realpath_suffix, *sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
             Network::FEATURE_CHANNELS, Network::OUTPUT_BUCKETS);
         return true;
     }
@@ -317,7 +328,7 @@ bool load_eval_file(const std::string & value)
         if (!NNUE::Init(path))
             return reject_eval_file(path, "matched legacy network size but failed to load");
         embedded_eval_active = false;
-        log_legacy_evaluator("file", path, *sha256);
+        log_legacy_evaluator("file", path, *sha256, realpath_suffix);
         return true;
     }
 
