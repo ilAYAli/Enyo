@@ -1032,22 +1032,32 @@ moves_loop:
 
         const bool is_quiet = move.dst_piece() == no_piece_type && move.flags() != Move::Flags::promote;
         const bool is_capture = move.dst_piece() != no_piece_type;
-        const bool protect_quiet_check =
-            is_quiet
-            && low_material_check_net<Us>(b)
-            && move_gives_check<Us>(b, &worker.si.nnue, move);
+
+        // Lazy: move_gives_check does a full apply+revert; only pay for it
+        // after all cheaper pruning conditions have already been satisfied.
+        // is_quiet is baked in so captures short-circuit without evaluation.
+        bool pqc_computed = false, pqc_value = false;
+        const auto protect_quiet_check = [&]() -> bool {
+            if (!pqc_computed) {
+                pqc_computed = true;
+                pqc_value = is_quiet
+                    && low_material_check_net<Us>(b)
+                    && move_gives_check<Us>(b, &worker.si.nnue, move);
+            }
+            return pqc_value;
+        };
 
         // Futility pruning: skip quiet moves at shallow depth when static
         // eval plus a depth-scaled margin is still below alpha.
         if (!pv_node
             && !ss->in_check
             && is_quiet
-            && !protect_quiet_check
             && depth <= cfgmgr.futility_depth
             && ss->move_count > 1
             && ss->eval != Value::none
             && ss->eval + cfgmgr.futility_margin * depth <= alpha
-            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY) {
+            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY
+            && !protect_quiet_check()) {
             continue;
         }
 
@@ -1055,12 +1065,12 @@ moves_loop:
         if (!pv_node
             && !ss->in_check
             && is_quiet
-            && !protect_quiet_check
             && depth <= cfgmgr.lmp_depth
             && best_value > -Constexpr::mate_value + MAX_PLY
             && ss->move_count > (improving
                 ? cfgmgr.lmp_improving_base + depth * depth
-                : cfgmgr.lmp_base + depth * depth)) {
+                : cfgmgr.lmp_base + depth * depth)
+            && !protect_quiet_check()) {
             continue;
         }
 
@@ -1070,7 +1080,6 @@ moves_loop:
         if (!pv_node
             && !ss->in_check
             && is_quiet
-            && !protect_quiet_check
             && depth <= 4
             && ss->move_count > 1
             && best_value > -Constexpr::mate_value + MAX_PLY
@@ -1080,7 +1089,7 @@ moves_loop:
                 ch += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
             if (fmh_slice)
                 ch += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-            if (ch < -4000 * depth)
+            if (ch < -4000 * depth && !protect_quiet_check())
                 continue;
         }
 
@@ -1177,6 +1186,10 @@ moves_loop:
         // actually ran.
         const uint64_t root_nodes_before = si.nodes;
 
+        // Ensure protect_quiet_check is evaluated against the pre-move board;
+        // it may be needed in LMR below (after apply_move where b is the child).
+        if (is_quiet) protect_quiet_check();
+
         // make move
         apply_move<Us, true, true>(b, move, &worker.si.nnue);
         tt::ttable.prefetch(b.hash);
@@ -1198,7 +1211,7 @@ moves_loop:
             // LMR: Late Move Reductions
             if (depth >= 3
                 && !ss->in_check
-                && !protect_quiet_check
+                && !protect_quiet_check()
                 && ss->move_count > 3 + 2 * pv_node) {
                 int R = lmr_reductions[depth][ss->move_count];
 
