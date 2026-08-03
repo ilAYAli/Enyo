@@ -11,6 +11,7 @@ alignas(64) extern int8_t l1_weights_transposed[MAX_OUTPUT_BUCKETS * N_L1 * N_L2
 alignas(64) extern int8_t l1_weights_sparse[MAX_OUTPUT_BUCKETS * N_L1 * N_L2];
 alignas(64) extern int32_t l1_biases[MAX_OUTPUT_BUCKETS * N_L2];
 alignas(64) extern float l2_weights[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
+alignas(64) extern float l2_weights_transposed[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
 alignas(64) extern float l2_biases[MAX_OUTPUT_BUCKETS * N_L3];
 alignas(64) extern float l2_squared_weights[N_L2 * N_L3];
 alignas(64) extern float l2_squared_biases[N_L3];

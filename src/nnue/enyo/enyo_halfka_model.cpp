@@ -24,6 +24,7 @@ alignas(64) int8_t l1_weights_transposed[MAX_OUTPUT_BUCKETS * N_L1 * N_L2];
 alignas(64) int8_t l1_weights_sparse[MAX_OUTPUT_BUCKETS * N_L1 * N_L2];
 alignas(64) int32_t l1_biases[MAX_OUTPUT_BUCKETS * N_L2];
 alignas(64) float l2_weights[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
+alignas(64) float l2_weights_transposed[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
 alignas(64) float l2_biases[MAX_OUTPUT_BUCKETS * N_L3];
 alignas(64) float l2_squared_weights[N_L2 * N_L3];
 alignas(64) float l2_squared_biases[N_L3];
@@ -48,6 +49,7 @@ const int8_t* L1_WEIGHTS_SPARSE = nullptr;
 alignas(16) uint16_t LOOKUP_INDICES[256][8];
 const int32_t* L1_BIASES     = nullptr;
 const float*  L2_WEIGHTS     = nullptr;
+const float*  L2_WEIGHTS_T   = nullptr;
 const float*  L2_BIASES      = nullptr;
 const float*  L2_SQUARED_WEIGHTS = nullptr;
 const float*  L2_SQUARED_BIASES = nullptr;
@@ -200,6 +202,7 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
     INPUT_BIASES  = biases;
     L1_WEIGHTS_T  = nullptr;
     L1_WEIGHTS_SPARSE = nullptr;
+    L2_WEIGHTS_T  = nullptr;
     L2_SQUARED_WEIGHTS = nullptr;
     L2_SQUARED_BIASES = nullptr;
     OUTPUT_BIASES = nullptr;
@@ -254,6 +257,7 @@ void EnyoStorage::Clear() {
     std::memset(l1_weights_sparse, 0, sizeof(l1_weights_sparse));
     std::memset(l1_biases, 0, sizeof(l1_biases));
     std::memset(l2_weights, 0, sizeof(l2_weights));
+    std::memset(l2_weights_transposed, 0, sizeof(l2_weights_transposed));
     std::memset(l2_biases, 0, sizeof(l2_biases));
     std::memset(l2_squared_weights, 0, sizeof(l2_squared_weights));
     std::memset(l2_squared_biases, 0, sizeof(l2_squared_biases));
@@ -281,6 +285,12 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
                     l1_weights[base + j * N_L1 + i];
         for (size_t i = 0; i < N_L1 * N_L2; ++i)
             l1_weights_sparse[base + WeightIdxScrambled(i)] = l1_weights[base + i];
+
+        const size_t l2_base = head * N_L2 * N_L3;
+        for (size_t i = 0; i < N_L3; ++i)
+            for (size_t j = 0; j < N_L2; ++j)
+                l2_weights_transposed[l2_base + j * N_L3 + i] =
+                    l2_weights[l2_base + i * N_L2 + j];
     }
 
     INPUT_BUCKETS = layout.input_buckets;
@@ -308,8 +318,9 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     DENSE_LAYER_FORMAT = format;
 
     const bool quantized = format == DenseLayerFormat::Quantized;
-    L2_WEIGHTS = quantized ? nullptr : l2_weights;
-    L2_BIASES = quantized ? nullptr : l2_biases;
+    L2_WEIGHTS   = quantized ? nullptr : l2_weights;
+    L2_WEIGHTS_T = quantized ? nullptr : l2_weights_transposed;
+    L2_BIASES    = quantized ? nullptr : l2_biases;
     L2_SQUARED_WEIGHTS = !quantized && layout.mixed_activation
         ? l2_squared_weights : nullptr;
     L2_SQUARED_BIASES = !quantized && layout.mixed_activation

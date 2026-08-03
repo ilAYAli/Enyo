@@ -429,6 +429,7 @@ extern const int8_t*  L1_WEIGHTS_SPARSE;
 extern uint16_t       LOOKUP_INDICES[256][8];
 extern const int32_t* L1_BIASES;
 extern const float*   L2_WEIGHTS;
+extern const float*   L2_WEIGHTS_T;
 extern const float*   L2_BIASES;
 extern const float*   L2_SQUARED_WEIGHTS;
 extern const float*   L2_SQUARED_BIASES;
@@ -1611,6 +1612,27 @@ inline void L2AffineReLU(float* dest, const float* src, int output_bucket = 0) {
         const float s = L2_BIASES[i]
             + vaddvq_f32(vaddq_f32(vaddq_f32(s0, s1), vaddq_f32(s2, s3)));
         dest[i] = s < 0.0f ? 0.0f : s;
+    }
+#elif defined(__AVX512F__)
+    // Broadcast each of the N_L2=16 inputs across the full output width in two
+    // zmm accumulators (outputs 0..15 and 16..31), one FMA per input per zmm.
+    // Avoids horizontal reductions entirely. Weights are pre-transposed to
+    // [N_L2][N_L3] at load time so each row is a contiguous 64-byte zmm load.
+    static_assert(N_L2 == 16 && N_L3 == 32,
+        "AVX-512 L2 path assumes N_L2=16 and N_L3=32");
+    {
+        const float* const L2_WEIGHTS_T =
+            Network::L2_WEIGHTS_T + head * N_L2 * N_L3;
+        __m512 acc0 = _mm512_loadu_ps(&L2_BIASES[ 0]);
+        __m512 acc1 = _mm512_loadu_ps(&L2_BIASES[16]);
+        for (size_t j = 0; j < N_L2; ++j) {
+            const __m512 s = _mm512_set1_ps(src[j]);
+            acc0 = _mm512_fmadd_ps(s, _mm512_loadu_ps(&L2_WEIGHTS_T[j * N_L3 +  0]), acc0);
+            acc1 = _mm512_fmadd_ps(s, _mm512_loadu_ps(&L2_WEIGHTS_T[j * N_L3 + 16]), acc1);
+        }
+        const __m512 zero = _mm512_setzero_ps();
+        _mm512_storeu_ps(&dest[ 0], _mm512_max_ps(acc0, zero));
+        _mm512_storeu_ps(&dest[16], _mm512_max_ps(acc1, zero));
     }
 #elif defined(__AVX2__)
     constexpr size_t in_width = sizeof(__m256) / sizeof(float);
