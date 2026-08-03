@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Determine paths
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" > /dev/null && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." > /dev/null && pwd)"
 ENGINES_DIR="$HOME/assets/engines"
 
 cd "$REPO_ROOT"
