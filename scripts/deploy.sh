@@ -12,7 +12,12 @@ CMAKE_COMPILER_ARGS=()
 if [[ "$(uname)" == "Darwin" ]]; then
     for prefix in /opt/homebrew/opt/llvm /usr/local/opt/llvm; do
         if [[ -x "$prefix/bin/clang++" ]]; then
-            CMAKE_COMPILER_ARGS=(-DCMAKE_C_COMPILER="$prefix/bin/clang" -DCMAKE_CXX_COMPILER="$prefix/bin/clang++")
+            CMAKE_COMPILER_ARGS=(
+                -DCMAKE_C_COMPILER="$prefix/bin/clang"
+                -DCMAKE_CXX_COMPILER="$prefix/bin/clang++"
+                -DCMAKE_AR="$prefix/bin/llvm-ar"
+                -DCMAKE_RANLIB="$prefix/bin/llvm-ranlib"
+            )
             LLVM_PROFDATA="${LLVM_PROFDATA:-$prefix/bin/llvm-profdata}"
             echo "==> compiler: $prefix/bin/clang++"
             break
