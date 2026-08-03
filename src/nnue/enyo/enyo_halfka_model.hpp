@@ -798,11 +798,22 @@ inline void ApplySubAdd(acc_t* dest, const acc_t* src, int f1, int f2) {
         vst1q_s16(&dest[i], v);
     }
 #elif defined(__AVX512BW__)
-    for (size_t i = 0; i < N_HIDDEN; i += 32) {
-        auto v = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i]));
-        v = _mm512_sub_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i])));
-        v = _mm512_add_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i])));
-        _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i]), v);
+    {
+        constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
+        constexpr size_t TILE = 4;
+        constexpr size_t step = TILE * lanes;
+        static_assert(N_HIDDEN % step == 0);
+        for (size_t i = 0; i < N_HIDDEN; i += step) {
+            __m512i v[TILE];
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
+        }
     }
 #elif defined(__AVX2__)
     for (size_t i = 0; i < N_HIDDEN; i += 16) {
@@ -833,12 +844,24 @@ inline void ApplySubSubAdd(acc_t* dest, const acc_t* src,
         vst1q_s16(&dest[i], v);
     }
 #elif defined(__AVX512BW__)
-    for (size_t i = 0; i < N_HIDDEN; i += 32) {
-        auto v = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i]));
-        v = _mm512_sub_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i])));
-        v = _mm512_sub_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i])));
-        v = _mm512_add_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w3[i])));
-        _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i]), v);
+    {
+        constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
+        constexpr size_t TILE = 4;
+        constexpr size_t step = TILE * lanes;
+        static_assert(N_HIDDEN % step == 0);
+        for (size_t i = 0; i < N_HIDDEN; i += step) {
+            __m512i v[TILE];
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w3[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
+        }
     }
 #elif defined(__AVX2__)
     for (size_t i = 0; i < N_HIDDEN; i += 16) {
@@ -872,13 +895,26 @@ inline void ApplySubSubAddAdd(acc_t* dest, const acc_t* src,
         vst1q_s16(&dest[i], v);
     }
 #elif defined(__AVX512BW__)
-    for (size_t i = 0; i < N_HIDDEN; i += 32) {
-        auto v = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i]));
-        v = _mm512_sub_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i])));
-        v = _mm512_sub_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i])));
-        v = _mm512_add_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w3[i])));
-        v = _mm512_add_epi16(v, _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w4[i])));
-        _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i]), v);
+    {
+        constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
+        constexpr size_t TILE = 4;
+        constexpr size_t step = TILE * lanes;
+        static_assert(N_HIDDEN % step == 0);
+        for (size_t i = 0; i < N_HIDDEN; i += step) {
+            __m512i v[TILE];
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w3[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w4[i + k * lanes])));
+            for (size_t k = 0; k < TILE; ++k)
+                _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
+        }
     }
 #elif defined(__AVX2__)
     for (size_t i = 0; i < N_HIDDEN; i += 16) {
