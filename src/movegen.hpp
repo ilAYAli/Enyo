@@ -1185,11 +1185,14 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
     bitboard_t promotion_moves = 0;
     { // promotion
         const bitboard_t pawns_on_trank_7 = pieces<Us, pawn>(b) & promo_rank;
+        const bitboard_t promo_left  = shift<UpLeft>(pawns_on_trank_7) & enemies;
+        const bitboard_t promo_right = shift<UpRight>(pawns_on_trank_7) & enemies;
+        const bitboard_t promo_push  = shift<Up>(pawns_on_trank_7) & empty_squares;
+        promotion_moves |= promo_left | promo_right | promo_push;
         for (const auto & promotion_piece : { knight, bishop, rook, queen }) {
-            bitboard_t b1 = shift<UpLeft>(pawns_on_trank_7) & enemies;
-            bitboard_t b2 = shift<UpRight>(pawns_on_trank_7) & enemies;
-            bitboard_t b3 = shift<Up>(pieces<Us, pawn>(b) & promo_rank) & empty_squares;
-            promotion_moves |= b1 | b2 | b3;
+            bitboard_t b1 = promo_left;
+            bitboard_t b2 = promo_right;
+            bitboard_t b3 = promo_push;
             while (b1) { // attack promo left:
                 const auto dst = pop_lsb(b1);
                 const auto dst_piece = get_piece_type<Them>(b, dst);
