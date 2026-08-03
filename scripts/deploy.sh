@@ -7,7 +7,8 @@ JOBS="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)"
 
 cd "$REPO_ROOT"
 
-# Prefer Homebrew LLVM on macOS: newer than AppleClang and avoids PGO hash mismatches
+# Prefer Homebrew LLVM on macOS: newer tooling, provides llvm-profdata, and avoids
+# Apple ranlib incompatibilities with newer LLVM object files.
 CMAKE_COMPILER_ARGS=()
 if [[ "$(uname)" == "Darwin" ]]; then
     for prefix in /opt/homebrew/opt/llvm /usr/local/opt/llvm; do
@@ -63,18 +64,6 @@ build_pgo() {
             else echo "error: llvm-profdata not found" >&2; exit 1
             fi
             $cmd merge -output=build/pgo-data/enyo.profdata build/pgo-data/*.profraw
-            # CS-PGO: second pass instruments post-optimization IR so profile hashes
-            # match the final build. Only runs on Clang (profraw implies Clang).
-            cmake -S . -B build -DENYO_PGO=cs-generate
-            cmake --build build -j "$JOBS" --target enyo
-            LLVM_PROFILE_FILE="build/pgo-data/cs-%p.profraw" ./build/enyo bench > /dev/null
-            if ls build/pgo-data/cs-*.profraw &>/dev/null; then
-                $cmd merge -output=build/pgo-data/enyo.profdata \
-                    build/pgo-data/enyo.profdata build/pgo-data/cs-*.profraw
-            elif ls build/pgo-data/cs/*.profraw &>/dev/null; then
-                $cmd merge -output=build/pgo-data/enyo.profdata \
-                    build/pgo-data/enyo.profdata build/pgo-data/cs/*.profraw
-            fi
         fi
     }
 
