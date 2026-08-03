@@ -3,9 +3,22 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." > /dev/null && pwd)"
 ENGINES_DIR="$HOME/assets/engines"
-JOBS="$(nproc)"
+JOBS="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)"
 
 cd "$REPO_ROOT"
+
+# Prefer Homebrew LLVM on macOS: newer than AppleClang and avoids PGO hash mismatches
+CMAKE_COMPILER_ARGS=()
+if [[ "$(uname)" == "Darwin" ]]; then
+    for prefix in /opt/homebrew/opt/llvm /usr/local/opt/llvm; do
+        if [[ -x "$prefix/bin/clang++" ]]; then
+            CMAKE_COMPILER_ARGS=(-DCMAKE_C_COMPILER="$prefix/bin/clang" -DCMAKE_CXX_COMPILER="$prefix/bin/clang++")
+            LLVM_PROFDATA="${LLVM_PROFDATA:-$prefix/bin/llvm-profdata}"
+            echo "==> compiler: $prefix/bin/clang++"
+            break
+        fi
+    done
+fi
 
 usage() { echo "Usage: $0 [--candidate] [--reference]"; }
 
@@ -31,7 +44,8 @@ echo "==> $HASH"
 
 build_pgo() {
     build_pgo_phase_1() {
-        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=generate
+        rm -f build/CMakeCache.txt
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=generate "${CMAKE_COMPILER_ARGS[@]}"
         cmake --build build -j "$JOBS" --target enyo
     }
 
