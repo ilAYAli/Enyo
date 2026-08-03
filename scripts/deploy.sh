@@ -65,10 +65,9 @@ build_pgo() {
             $cmd merge -output=build/pgo-data/enyo.profdata build/pgo-data/*.profraw
             # CS-PGO: second instrumented pass on the post-optimization IR so profile
             # hashes match the final build, avoiding hash mismatches on template code.
-            mkdir -p build/pgo-data/cs
             cmake -S . -B build -DENYO_PGO=cs-generate
             cmake --build build -j "$JOBS" --target enyo
-            LLVM_PROFILE_FILE="build/pgo-data/cs/enyo-%p.profraw" ./build/enyo bench > /dev/null
+            ./build/enyo bench > /dev/null
             $cmd merge -output=build/pgo-data/enyo.profdata \
                 build/pgo-data/enyo.profdata build/pgo-data/cs/*.profraw
         fi
