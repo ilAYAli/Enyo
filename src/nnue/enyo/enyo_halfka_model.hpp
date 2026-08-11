@@ -1611,6 +1611,16 @@ inline __m128 hadd_psx4(__m256* regs) {
     const __m128 hi = _mm256_extractf128_ps(regs[0], 1);
     return _mm_add_ps(lo, hi);
 }
+
+inline __m128i hadd_epi32x4(__m256i* regs) {
+    regs[0] = _mm256_hadd_epi32(regs[0], regs[1]);
+    regs[2] = _mm256_hadd_epi32(regs[2], regs[3]);
+    regs[0] = _mm256_hadd_epi32(regs[0], regs[2]);
+
+    const __m128i lo = _mm256_castsi256_si128(regs[0]);
+    const __m128i hi = _mm256_extracti128_si256(regs[0], 1);
+    return _mm_add_epi32(lo, hi);
+}
 #endif
 
 // L2AffineReLU — dense float matmul + ReLU. dest: float[N_L3],
@@ -1844,6 +1854,43 @@ inline int PropagateQuantizedDense(const Accumulator* acc, int stm)
         l2_input[i] = static_cast<int16_t>(
             static_cast<int32_t>(l1_output[i]) >> QUANT1_BITS);
 
+#if defined(__AVX2__)
+    const __m256i inputs = _mm256_loadu_si256(
+        reinterpret_cast<const __m256i*>(l2_input));
+    for (size_t i = 0; i < N_L3; i += 4) {
+        __m256i products[4];
+        for (size_t k = 0; k < 4; ++k) {
+            const __m256i weights = _mm256_loadu_si256(
+                reinterpret_cast<const __m256i*>(
+                    &QUANTIZED_L2_WEIGHTS[(i + k) * N_L2]));
+            products[k] = _mm256_madd_epi16(inputs, weights);
+        }
+        __m128i values = hadd_epi32x4(products);
+        values = _mm_add_epi32(values, _mm_loadu_si128(
+            reinterpret_cast<const __m128i*>(&QUANTIZED_L2_BIASES[i])));
+        values = _mm_srai_epi32(values, QUANT1_BITS);
+        values = _mm_max_epi32(values, _mm_setzero_si128());
+        alignas(16) int32_t unpacked[4];
+        _mm_store_si128(reinterpret_cast<__m128i*>(unpacked), values);
+        for (size_t k = 0; k < 4; ++k)
+            l3_input[i + k] = static_cast<int16_t>(unpacked[k]);
+    }
+
+    const __m256i output_products = _mm256_madd_epi16(
+        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&l3_input[0])),
+        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&QUANTIZED_OUTPUT_WEIGHTS[0])));
+    const __m256i output_products_hi = _mm256_madd_epi16(
+        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&l3_input[16])),
+        _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&QUANTIZED_OUTPUT_WEIGHTS[16])));
+    __m256i sum = _mm256_add_epi32(output_products, output_products_hi);
+    sum = _mm256_hadd_epi32(sum, sum);
+    sum = _mm256_hadd_epi32(sum, sum);
+    const int32_t value = QUANTIZED_OUTPUT_BIAS
+        + _mm_cvtsi128_si32(_mm_add_epi32(
+            _mm256_castsi256_si128(sum),
+            _mm256_extracti128_si256(sum, 1)));
+    return value >> QUANT2_BITS;
+#else
     for (size_t i = 0; i < N_L3; ++i) {
         int32_t value = QUANTIZED_L2_BIASES[i];
         const size_t offset = i * N_L2;
@@ -1859,6 +1906,7 @@ inline int PropagateQuantizedDense(const Accumulator* acc, int stm)
         value += static_cast<int32_t>(l3_input[i])
             * static_cast<int32_t>(QUANTIZED_OUTPUT_WEIGHTS[i]);
     return value >> QUANT2_BITS;
+#endif
 }
 
 // Full forward pass, scalar only. Returns eval in centipawns (stm-relative).

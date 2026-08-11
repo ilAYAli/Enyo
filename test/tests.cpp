@@ -2331,6 +2331,36 @@ TEST(network_model, loads_quantized_dense_network_blob) {
     Network::Accumulator accumulator{};
     EXPECT_EQ(Network::Propagate(&accumulator, 0), 2);
 
+    for (size_t side = 0; side < 2; ++side)
+        for (size_t i = 0; i < Network::N_HIDDEN; ++i)
+            accumulator.values[side][i] = static_cast<Network::acc_t>(
+                (static_cast<int>(i * 13 + side * 29) % 4096) - 1024);
+
+    alignas(64) int8_t l1_input[Network::N_L1];
+    alignas(64) float l1_output[Network::N_L2];
+    alignas(64) int16_t l2_input[Network::N_L2];
+    alignas(64) int16_t l3_input[Network::N_L3];
+    Network::InputReLU(l1_input, &accumulator, 0);
+    Network::L1AffineReLU(l1_output, l1_input);
+    for (size_t i = 0; i < Network::N_L2; ++i)
+        l2_input[i] = static_cast<int16_t>(
+            static_cast<int32_t>(l1_output[i]) >> Network::QUANT1_BITS);
+    for (size_t i = 0; i < Network::N_L3; ++i) {
+        int32_t value = Network::QUANTIZED_L2_BIASES[i];
+        for (size_t j = 0; j < Network::N_L2; ++j)
+            value += static_cast<int32_t>(l2_input[j])
+                * static_cast<int32_t>(
+                    Network::QUANTIZED_L2_WEIGHTS[i * Network::N_L2 + j]);
+        value >>= Network::QUANT1_BITS;
+        l3_input[i] = static_cast<int16_t>(std::max(value, 0));
+    }
+    int32_t expected = Network::QUANTIZED_OUTPUT_BIAS;
+    for (size_t i = 0; i < Network::N_L3; ++i)
+        expected += static_cast<int32_t>(l3_input[i])
+            * static_cast<int32_t>(Network::QUANTIZED_OUTPUT_WEIGHTS[i]);
+    expected >>= Network::QUANT2_BITS;
+    EXPECT_EQ(Network::Propagate(&accumulator, 0), expected);
+
     fs::remove(path);
     ensure_network_mock_weights();
 }
