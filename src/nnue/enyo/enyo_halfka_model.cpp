@@ -27,6 +27,7 @@ alignas(64) float l2_weights[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
 alignas(64) float l2_weights_transposed[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
 alignas(64) float l2_biases[MAX_OUTPUT_BUCKETS * N_L3];
 alignas(64) float l2_squared_weights[N_L2 * N_L3];
+alignas(64) float l2_squared_weights_transposed[N_L2 * N_L3];
 alignas(64) float l2_squared_biases[N_L3];
 alignas(64) float output_weights[MAX_OUTPUT_BUCKETS * MAX_OUTPUT_WIDTH * N_OUTPUT];
 alignas(64) float output_biases[MAX_OUTPUT_BUCKETS * N_OUTPUT];
@@ -52,6 +53,7 @@ const float*  L2_WEIGHTS     = nullptr;
 const float*  L2_WEIGHTS_T   = nullptr;
 const float*  L2_BIASES      = nullptr;
 const float*  L2_SQUARED_WEIGHTS = nullptr;
+const float*  L2_SQUARED_WEIGHTS_T = nullptr;
 const float*  L2_SQUARED_BIASES = nullptr;
 const float*  OUTPUT_WEIGHTS = nullptr;
 const float*  OUTPUT_BIASES  = nullptr;
@@ -204,6 +206,7 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
     L1_WEIGHTS_SPARSE = nullptr;
     L2_WEIGHTS_T  = nullptr;
     L2_SQUARED_WEIGHTS = nullptr;
+    L2_SQUARED_WEIGHTS_T = nullptr;
     L2_SQUARED_BIASES = nullptr;
     OUTPUT_BIASES = nullptr;
     PSQT_WEIGHTS = nullptr;
@@ -292,6 +295,12 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
                 l2_weights_transposed[l2_base + j * N_L3 + i] =
                     l2_weights[l2_base + i * N_L2 + j];
     }
+    if (layout.mixed_activation) {
+        for (size_t i = 0; i < N_L3; ++i)
+            for (size_t j = 0; j < N_L2; ++j)
+                l2_squared_weights_transposed[j * N_L3 + i] =
+                    l2_squared_weights[i * N_L2 + j];
+    }
 
     INPUT_BUCKETS = layout.input_buckets;
     FEATURE_CHANNELS = layout.feature_channels;
@@ -323,6 +332,8 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     L2_BIASES    = quantized ? nullptr : l2_biases;
     L2_SQUARED_WEIGHTS = !quantized && layout.mixed_activation
         ? l2_squared_weights : nullptr;
+    L2_SQUARED_WEIGHTS_T = !quantized && layout.mixed_activation
+        ? l2_squared_weights_transposed : nullptr;
     L2_SQUARED_BIASES = !quantized && layout.mixed_activation
         ? l2_squared_biases : nullptr;
     OUTPUT_WEIGHTS = quantized ? nullptr : output_weights;

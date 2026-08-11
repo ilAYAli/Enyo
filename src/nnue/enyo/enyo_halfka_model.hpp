@@ -432,6 +432,7 @@ extern const float*   L2_WEIGHTS;
 extern const float*   L2_WEIGHTS_T;
 extern const float*   L2_BIASES;
 extern const float*   L2_SQUARED_WEIGHTS;
+extern const float*   L2_SQUARED_WEIGHTS_T;
 extern const float*   L2_SQUARED_BIASES;
 extern const float*   OUTPUT_WEIGHTS;
 extern const float*   OUTPUT_BIASES;
@@ -1621,6 +1622,54 @@ inline void L2AffineReLU(float* dest, const float* src, int output_bucket = 0) {
     const float* const L2_WEIGHTS = Network::L2_WEIGHTS + head * N_L2 * N_L3;
     const float* const L2_BIASES = Network::L2_BIASES + head * N_L3;
     if (MIXED_ACTIVATION_ENABLED) {
+#if defined(__AVX2__)
+        static_assert(N_L2 == 16 && N_L3 == 32,
+            "AVX2 mixed L2 path assumes N_L2=16 and N_L3=32");
+        const float* const L2_WEIGHTS_T =
+            Network::L2_WEIGHTS_T + head * N_L2 * N_L3;
+        const float* const L2_SQUARED_WEIGHTS_T =
+            Network::L2_SQUARED_WEIGHTS_T;
+        __m256 acc0 = _mm256_add_ps(
+            _mm256_loadu_ps(&L2_BIASES[0]),
+            _mm256_loadu_ps(&L2_SQUARED_BIASES[0]));
+        __m256 acc1 = _mm256_add_ps(
+            _mm256_loadu_ps(&L2_BIASES[8]),
+            _mm256_loadu_ps(&L2_SQUARED_BIASES[8]));
+        __m256 acc2 = _mm256_add_ps(
+            _mm256_loadu_ps(&L2_BIASES[16]),
+            _mm256_loadu_ps(&L2_SQUARED_BIASES[16]));
+        __m256 acc3 = _mm256_add_ps(
+            _mm256_loadu_ps(&L2_BIASES[24]),
+            _mm256_loadu_ps(&L2_SQUARED_BIASES[24]));
+        for (size_t j = 0; j < N_L2; ++j) {
+            const float clipped = std::min(src[j], 127.0f);
+            const float squared = clipped * clipped / 127.0f;
+            const __m256 linear = _mm256_set1_ps(src[j]);
+            const __m256 square = _mm256_set1_ps(squared);
+            const size_t offset = j * N_L3;
+            acc0 = _mm256_fmadd_ps(linear,
+                _mm256_loadu_ps(&L2_WEIGHTS_T[offset]), acc0);
+            acc0 = _mm256_fmadd_ps(square,
+                _mm256_loadu_ps(&L2_SQUARED_WEIGHTS_T[offset]), acc0);
+            acc1 = _mm256_fmadd_ps(linear,
+                _mm256_loadu_ps(&L2_WEIGHTS_T[offset + 8]), acc1);
+            acc1 = _mm256_fmadd_ps(square,
+                _mm256_loadu_ps(&L2_SQUARED_WEIGHTS_T[offset + 8]), acc1);
+            acc2 = _mm256_fmadd_ps(linear,
+                _mm256_loadu_ps(&L2_WEIGHTS_T[offset + 16]), acc2);
+            acc2 = _mm256_fmadd_ps(square,
+                _mm256_loadu_ps(&L2_SQUARED_WEIGHTS_T[offset + 16]), acc2);
+            acc3 = _mm256_fmadd_ps(linear,
+                _mm256_loadu_ps(&L2_WEIGHTS_T[offset + 24]), acc3);
+            acc3 = _mm256_fmadd_ps(square,
+                _mm256_loadu_ps(&L2_SQUARED_WEIGHTS_T[offset + 24]), acc3);
+        }
+        const __m256 zero = _mm256_setzero_ps();
+        _mm256_storeu_ps(&dest[0], _mm256_max_ps(acc0, zero));
+        _mm256_storeu_ps(&dest[8], _mm256_max_ps(acc1, zero));
+        _mm256_storeu_ps(&dest[16], _mm256_max_ps(acc2, zero));
+        _mm256_storeu_ps(&dest[24], _mm256_max_ps(acc3, zero));
+#else
         for (int i = 0; i < N_L3; ++i) {
             const int offset = i * N_L2;
             float s = L2_BIASES[i] + L2_SQUARED_BIASES[i];
@@ -1632,6 +1681,7 @@ inline void L2AffineReLU(float* dest, const float* src, int output_bucket = 0) {
             }
             dest[i] = s < 0.0f ? 0.0f : s;
         }
+#endif
         return;
     }
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)

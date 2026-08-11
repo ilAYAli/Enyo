@@ -2467,6 +2467,25 @@ TEST(network_model, mixed_activation_v4_loads_and_uses_residual) {
     ASSERT_NE(Network::L2_SQUARED_WEIGHTS, nullptr);
     ASSERT_NE(Network::L2_SQUARED_BIASES, nullptr);
 
+    alignas(64) float input[Network::N_L2];
+    alignas(64) float actual[Network::N_L3];
+    alignas(64) float expected[Network::N_L3];
+    for (int j = 0; j < Network::N_L2; ++j)
+        input[j] = static_cast<float>(j * 11);
+    for (int i = 0; i < Network::N_L3; ++i) {
+        float sum = Network::L2_BIASES[i] + Network::L2_SQUARED_BIASES[i];
+        for (int j = 0; j < Network::N_L2; ++j) {
+            const float clipped = std::min(input[j], 127.0f);
+            const float squared = clipped * clipped / 127.0f;
+            sum += input[j] * Network::L2_WEIGHTS[i * Network::N_L2 + j]
+                + squared * Network::L2_SQUARED_WEIGHTS[i * Network::N_L2 + j];
+        }
+        expected[i] = std::max(sum, 0.0f);
+    }
+    Network::L2AffineReLU(actual, input);
+    for (int i = 0; i < Network::N_L3; ++i)
+        EXPECT_FLOAT_EQ(actual[i], expected[i]);
+
     Network::Accumulator accumulator{};
     EXPECT_EQ(Network::Propagate(&accumulator, 0, 0), 1);
 
