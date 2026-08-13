@@ -78,17 +78,22 @@ inline constexpr std::array<uint8_t, 8> NETWORK_V5_HEADER_MAGIC = {
 inline constexpr std::array<uint8_t, 8> NETWORK_V6_HEADER_MAGIC = {
     'E', 'N', 'Y', 'O', 'N', 'N', '6', 0,
 };
+inline constexpr std::array<uint8_t, 8> NETWORK_V8_HEADER_MAGIC = {
+    'E', 'N', 'Y', 'O', 'N', 'N', '8', 0,
+};
 inline constexpr auto NETWORK_HEADER_MAGIC = NETWORK_V2_HEADER_MAGIC;
 inline constexpr uint32_t NETWORK_FORMAT_VERSION = 2;
 inline constexpr uint32_t NETWORK_V3_FORMAT_VERSION = 3;
 inline constexpr uint32_t NETWORK_V4_FORMAT_VERSION = 4;
 inline constexpr uint32_t NETWORK_V5_FORMAT_VERSION = 5;
 inline constexpr uint32_t NETWORK_V6_FORMAT_VERSION = 6;
+inline constexpr uint32_t NETWORK_V8_FORMAT_VERSION = 8;
 inline constexpr uint32_t NETWORK_FLAG_FULL_THREATS = 1u << 0;
 inline constexpr uint32_t NETWORK_FLAG_FULL_HEADS = 1u << 1;
 inline constexpr uint32_t NETWORK_FLAG_MIXED_ACTIVATION = 1u << 2;
 inline constexpr uint32_t NETWORK_FLAG_PSQT_RESIDUAL = 1u << 3;
 inline constexpr uint32_t NETWORK_FLAG_SLIDER_XRAY_THREATS = 1u << 4;
+inline constexpr uint32_t NETWORK_FLAG_L2_OUTPUT_SKIP = 1u << 6;
 inline constexpr size_t NETWORK_HEADER_SIZE = 64;
 
 // ---------------------------------------------------------------------
@@ -434,6 +439,7 @@ extern const float*   L2_BIASES;
 extern const float*   L2_SQUARED_WEIGHTS;
 extern const float*   L2_SQUARED_WEIGHTS_T;
 extern const float*   L2_SQUARED_BIASES;
+extern const float*   L2_OUTPUT_SKIP_WEIGHTS;
 extern const float*   OUTPUT_WEIGHTS;
 extern const float*   OUTPUT_BIASES;
 extern const float*   PSQT_WEIGHTS;
@@ -460,6 +466,7 @@ extern bool           SLIDER_XRAY_THREATS_ENABLED;
 extern bool           FULL_HEADS_ENABLED;
 extern bool           MIXED_ACTIVATION_ENABLED;
 extern bool           PSQT_RESIDUAL_ENABLED;
+extern bool           L2_OUTPUT_SKIP_ENABLED;
 
 // Phase-2 test helper: point the weight externs at externally-allocated
 // arrays.  Caller is responsible for the storage outliving subsequent
@@ -478,7 +485,8 @@ inline constexpr size_t NetworkSize(
     bool full_threats = false,
     bool full_heads = false,
     bool mixed_activation = false,
-    bool psqt_residual = false)
+    bool psqt_residual = false,
+    bool l2_output_skip = false)
 {
     const size_t head_count = full_heads
         ? static_cast<size_t>(output_buckets)
@@ -495,6 +503,7 @@ inline constexpr size_t NetworkSize(
     + sizeof(float)   * static_cast<size_t>(output_buckets)
         * static_cast<size_t>(N_L3 + output_head_features) * N_OUTPUT
     + sizeof(float)   * static_cast<size_t>(output_buckets) * N_OUTPUT
+    + (l2_output_skip ? sizeof(float) * static_cast<size_t>(output_buckets) * N_L2 : 0)
     + (psqt_residual ? sizeof(float)
         * (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats))
             * static_cast<size_t>(output_buckets)
@@ -546,6 +555,7 @@ struct NetworkLayout {
     bool full_heads = false;
     bool mixed_activation = false;
     bool psqt_residual = false;
+    bool l2_output_skip = false;
 };
 
 inline constexpr NetworkLayout DetectNetworkLayout(size_t size) {
@@ -1769,9 +1779,34 @@ inline void L2AffineReLU(float* dest, const float* src, int output_bucket = 0) {
 #endif
 }
 
+inline float L2OutputSkip(const float* src, int output_bucket)
+{
+    if (!L2_OUTPUT_SKIP_ENABLED)
+        return 0.0f;
+    const float* const weights = L2_OUTPUT_SKIP_WEIGHTS
+        + static_cast<size_t>(output_bucket) * N_L2;
+#if defined(__AVX2__)
+    const __m256 lo = _mm256_mul_ps(
+        _mm256_loadu_ps(&src[0]), _mm256_loadu_ps(&weights[0]));
+    const __m256 hi = _mm256_mul_ps(
+        _mm256_loadu_ps(&src[8]), _mm256_loadu_ps(&weights[8]));
+    const __m256 sum8 = _mm256_add_ps(lo, hi);
+    const __m128 sum4 = _mm_add_ps(
+        _mm256_castps256_ps128(sum8), _mm256_extractf128_ps(sum8, 1));
+    const __m128 sum2 = _mm_add_ps(sum4, _mm_movehl_ps(sum4, sum4));
+    return _mm_cvtss_f32(_mm_add_ss(sum2, _mm_shuffle_ps(sum2, sum2, 0x1)));
+#else
+    float sum = 0.0f;
+    for (int i = 0; i < N_L2; ++i)
+        sum += src[i] * weights[i];
+    return sum;
+#endif
+}
+
 // L3Transform returns post-shift units; Propagate divides by 32.
 inline float L3Transform(
     const float* src,
+    const float* l2_src,
     int output_bucket,
     const HeadFeatures* head_features = nullptr)
 {
@@ -1780,6 +1815,7 @@ inline float L3Transform(
     const float output_bias = OUTPUT_BIASES != nullptr
         ? OUTPUT_BIASES[output_bucket]
         : OUTPUT_BIAS;
+    const float l2_skip = L2OutputSkip(l2_src, output_bucket);
     float extra = 0.0f;
     if (head_features != nullptr && OUTPUT_HEAD_FEATURES == N_HEAD_FEATURES) {
         extra += head_features->values[HEAD_PHASE_DELTA] * output_weights[N_L3];
@@ -1792,7 +1828,7 @@ inline float L3Transform(
     float32x4_t acc = vdupq_n_f32(0.0f);
     for (size_t i = 0; i < N_L3; i += 4)
         acc = vfmaq_f32(acc, vld1q_f32(&src[i]), vld1q_f32(&output_weights[i]));
-    return vaddvq_f32(acc) + output_bias + extra;
+    return vaddvq_f32(acc) + output_bias + extra + l2_skip;
 #elif defined(__AVX512F__)
     __m512 acc0 = _mm512_setzero_ps();
     __m512 acc1 = _mm512_setzero_ps();
@@ -1813,7 +1849,7 @@ inline float L3Transform(
         _mm256_extractf128_ps(sum8, 1));
     const __m128 sum2 = _mm_add_ps(sum4, _mm_movehl_ps(sum4, sum4));
     const __m128 sum1 = _mm_add_ss(sum2, _mm_shuffle_ps(sum2, sum2, 0x1));
-    return _mm_cvtss_f32(sum1) + output_bias + extra;
+    return _mm_cvtss_f32(sum1) + output_bias + extra + l2_skip;
 #elif defined(__AVX2__)
     __m256 acc = _mm256_setzero_ps();
     for (size_t i = 0; i < N_L3; i += 8) {
@@ -1827,12 +1863,12 @@ inline float L3Transform(
         _mm256_extractf128_ps(acc, 1));
     const __m128 sum2 = _mm_add_ps(sum4, _mm_movehl_ps(sum4, sum4));
     const __m128 sum1 = _mm_add_ss(sum2, _mm_shuffle_ps(sum2, sum2, 0x1));
-    return _mm_cvtss_f32(sum1) + output_bias + extra;
+    return _mm_cvtss_f32(sum1) + output_bias + extra + l2_skip;
 #else
     float s = output_bias;
     for (int i = 0; i < N_L3; ++i)
         s += src[i] * output_weights[i];
-    return s + extra;
+    return s + extra + l2_skip;
 #endif
 }
 
@@ -1928,7 +1964,7 @@ inline int Propagate(
     alignas(64) float l3_input[N_L3];
     L1AffineReLUFromAccumulator(l2_input, acc, stm, output_bucket);
     L2AffineReLU(l3_input, l2_input, output_bucket);
-    return static_cast<int>((L3Transform(l3_input, output_bucket, head_features) + psqt) / 32.0f);
+    return static_cast<int>((L3Transform(l3_input, l2_input, output_bucket, head_features) + psqt) / 32.0f);
 #else
     alignas(64) int8_t l1_input[N_L1];
     alignas(64) float  l2_input[N_L2];
@@ -1936,7 +1972,7 @@ inline int Propagate(
     InputReLU(l1_input, acc, stm);
     L1AffineReLU(l2_input, l1_input, output_bucket);
     L2AffineReLU(l3_input, l2_input, output_bucket);
-    return static_cast<int>((L3Transform(l3_input, output_bucket, head_features) + psqt) / 32.0f);
+    return static_cast<int>((L3Transform(l3_input, l2_input, output_bucket, head_features) + psqt) / 32.0f);
 #endif
 }
 

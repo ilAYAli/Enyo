@@ -15,6 +15,7 @@ alignas(64) extern float l2_weights_transposed[MAX_OUTPUT_BUCKETS * N_L2 * N_L3]
 alignas(64) extern float l2_biases[MAX_OUTPUT_BUCKETS * N_L3];
 alignas(64) extern float l2_squared_weights[N_L2 * N_L3];
 alignas(64) extern float l2_squared_biases[N_L3];
+alignas(64) extern float l2_output_skip_weights[MAX_OUTPUT_BUCKETS * N_L2];
 alignas(64) extern float output_weights[MAX_OUTPUT_BUCKETS * MAX_OUTPUT_WIDTH * N_OUTPUT];
 alignas(64) extern float output_biases[MAX_OUTPUT_BUCKETS * N_OUTPUT];
 alignas(64) extern float psqt_weights[N_FEATURES * MAX_OUTPUT_BUCKETS];

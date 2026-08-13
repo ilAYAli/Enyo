@@ -29,6 +29,7 @@ alignas(64) float l2_biases[MAX_OUTPUT_BUCKETS * N_L3];
 alignas(64) float l2_squared_weights[N_L2 * N_L3];
 alignas(64) float l2_squared_weights_transposed[N_L2 * N_L3];
 alignas(64) float l2_squared_biases[N_L3];
+alignas(64) float l2_output_skip_weights[MAX_OUTPUT_BUCKETS * N_L2];
 alignas(64) float output_weights[MAX_OUTPUT_BUCKETS * MAX_OUTPUT_WIDTH * N_OUTPUT];
 alignas(64) float output_biases[MAX_OUTPUT_BUCKETS * N_OUTPUT];
 alignas(64) float psqt_weights[N_FEATURES * MAX_OUTPUT_BUCKETS];
@@ -55,6 +56,7 @@ const float*  L2_BIASES      = nullptr;
 const float*  L2_SQUARED_WEIGHTS = nullptr;
 const float*  L2_SQUARED_WEIGHTS_T = nullptr;
 const float*  L2_SQUARED_BIASES = nullptr;
+const float*  L2_OUTPUT_SKIP_WEIGHTS = nullptr;
 const float*  OUTPUT_WEIGHTS = nullptr;
 const float*  OUTPUT_BIASES  = nullptr;
 const float*  PSQT_WEIGHTS   = nullptr;
@@ -78,6 +80,7 @@ bool          SLIDER_XRAY_THREATS_ENABLED = false;
 bool          FULL_HEADS_ENABLED = false;
 bool          MIXED_ACTIVATION_ENABLED = false;
 bool          PSQT_RESIDUAL_ENABLED = false;
+bool          L2_OUTPUT_SKIP_ENABLED = false;
 
 // Phase-6 runtime switch. Engine `evaluate()` checks this + INPUT_WEIGHTS
 // and re-routes to EvaluateFromScratch when both are set.
@@ -200,6 +203,7 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
     FULL_HEADS_ENABLED = false;
     MIXED_ACTIVATION_ENABLED = false;
     PSQT_RESIDUAL_ENABLED = false;
+    L2_OUTPUT_SKIP_ENABLED = false;
     INPUT_WEIGHTS = weights;
     INPUT_BIASES  = biases;
     L1_WEIGHTS_T  = nullptr;
@@ -208,6 +212,7 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
     L2_SQUARED_WEIGHTS = nullptr;
     L2_SQUARED_WEIGHTS_T = nullptr;
     L2_SQUARED_BIASES = nullptr;
+    L2_OUTPUT_SKIP_WEIGHTS = nullptr;
     OUTPUT_BIASES = nullptr;
     PSQT_WEIGHTS = nullptr;
     PSQT_BIASES = nullptr;
@@ -264,6 +269,7 @@ void EnyoStorage::Clear() {
     std::memset(l2_biases, 0, sizeof(l2_biases));
     std::memset(l2_squared_weights, 0, sizeof(l2_squared_weights));
     std::memset(l2_squared_biases, 0, sizeof(l2_squared_biases));
+    std::memset(l2_output_skip_weights, 0, sizeof(l2_output_skip_weights));
     std::memset(output_weights, 0, sizeof(output_weights));
     std::memset(output_biases, 0, sizeof(output_biases));
     std::memset(psqt_biases, 0, sizeof(psqt_biases));
@@ -312,6 +318,7 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     FULL_HEADS_ENABLED = layout.full_heads;
     MIXED_ACTIVATION_ENABLED = layout.mixed_activation;
     PSQT_RESIDUAL_ENABLED = layout.psqt_residual;
+    L2_OUTPUT_SKIP_ENABLED = layout.l2_output_skip;
     OUTPUT_WIDTH = N_L3 + OUTPUT_HEAD_FEATURES;
     ShuffleInputLayout(
         INPUT_BUCKETS,
@@ -336,6 +343,8 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
         ? l2_squared_weights_transposed : nullptr;
     L2_SQUARED_BIASES = !quantized && layout.mixed_activation
         ? l2_squared_biases : nullptr;
+    L2_OUTPUT_SKIP_WEIGHTS = !quantized && layout.l2_output_skip
+        ? l2_output_skip_weights : nullptr;
     OUTPUT_WEIGHTS = quantized ? nullptr : output_weights;
     OUTPUT_BIASES = quantized ? nullptr : output_biases;
     PSQT_WEIGHTS = !quantized && layout.psqt_residual ? psqt_weights : nullptr;
