@@ -1785,11 +1785,14 @@ inline float L2OutputSkip(const float* src, int output_bucket)
         return 0.0f;
     const float* const weights = L2_OUTPUT_SKIP_WEIGHTS
         + static_cast<size_t>(output_bucket) * N_L2;
+    alignas(32) float clipped[N_L2];
+    for (int i = 0; i < N_L2; ++i)
+        clipped[i] = std::min(src[i], 127.0f) / 127.0f;
 #if defined(__AVX2__)
     const __m256 lo = _mm256_mul_ps(
-        _mm256_loadu_ps(&src[0]), _mm256_loadu_ps(&weights[0]));
+        _mm256_loadu_ps(&clipped[0]), _mm256_loadu_ps(&weights[0]));
     const __m256 hi = _mm256_mul_ps(
-        _mm256_loadu_ps(&src[8]), _mm256_loadu_ps(&weights[8]));
+        _mm256_loadu_ps(&clipped[8]), _mm256_loadu_ps(&weights[8]));
     const __m256 sum8 = _mm256_add_ps(lo, hi);
     const __m128 sum4 = _mm_add_ps(
         _mm256_castps256_ps128(sum8), _mm256_extractf128_ps(sum8, 1));
@@ -1798,7 +1801,7 @@ inline float L2OutputSkip(const float* src, int output_bucket)
 #else
     float sum = 0.0f;
     for (int i = 0; i < N_L2; ++i)
-        sum += src[i] * weights[i];
+        sum += clipped[i] * weights[i];
     return sum;
 #endif
 }
