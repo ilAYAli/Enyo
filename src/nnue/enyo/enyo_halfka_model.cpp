@@ -26,9 +26,9 @@ alignas(64) int32_t l1_biases[MAX_OUTPUT_BUCKETS * N_L2];
 alignas(64) float l2_weights[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
 alignas(64) float l2_weights_transposed[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
 alignas(64) float l2_biases[MAX_OUTPUT_BUCKETS * N_L3];
-alignas(64) float l2_squared_weights[N_L2 * N_L3];
-alignas(64) float l2_squared_weights_transposed[N_L2 * N_L3];
-alignas(64) float l2_squared_biases[N_L3];
+alignas(64) float l2_squared_weights[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
+alignas(64) float l2_squared_weights_transposed[MAX_OUTPUT_BUCKETS * N_L2 * N_L3];
+alignas(64) float l2_squared_biases[MAX_OUTPUT_BUCKETS * N_L3];
 alignas(64) float l2_output_skip_weights[MAX_OUTPUT_BUCKETS * N_L2];
 alignas(64) float output_weights[MAX_OUTPUT_BUCKETS * MAX_OUTPUT_WIDTH * N_OUTPUT];
 alignas(64) float output_biases[MAX_OUTPUT_BUCKETS * N_OUTPUT];
@@ -305,10 +305,13 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
                     l2_weights[l2_base + i * N_L2 + j];
     }
     if (layout.mixed_activation) {
-        for (size_t i = 0; i < N_L3; ++i)
-            for (size_t j = 0; j < N_L2; ++j)
-                l2_squared_weights_transposed[j * N_L3 + i] =
-                    l2_squared_weights[i * N_L2 + j];
+        for (size_t head = 0; head < head_count; ++head) {
+            const size_t base = head * N_L2 * N_L3;
+            for (size_t i = 0; i < N_L3; ++i)
+                for (size_t j = 0; j < N_L2; ++j)
+                    l2_squared_weights_transposed[base + j * N_L3 + i] =
+                        l2_squared_weights[base + i * N_L2 + j];
+        }
     }
 
     INPUT_BUCKETS = layout.input_buckets;

@@ -48,8 +48,10 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         magic.data(), NETWORK_V9_HEADER_MAGIC.data(), magic.size()) == 0;
     const bool is_v10_magic = std::memcmp(
         magic.data(), NETWORK_V10_HEADER_MAGIC.data(), magic.size()) == 0;
+    const bool is_v11_magic = std::memcmp(
+        magic.data(), NETWORK_V11_HEADER_MAGIC.data(), magic.size()) == 0;
     if (!is_v2_magic && !is_v3_magic && !is_v4_magic && !is_v5_magic && !is_v6_magic
-        && !is_v8_magic && !is_v9_magic && !is_v10_magic) {
+        && !is_v8_magic && !is_v9_magic && !is_v10_magic && !is_v11_magic) {
         layout = DetectNetworkLayout(reader.size());
         if (layout.input_buckets == 0)
             return {NNUE::LoadStatus::not_recognized, {}};
@@ -91,6 +93,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         || (is_v8_magic && version != NETWORK_V8_FORMAT_VERSION)
         || (is_v9_magic && version != NETWORK_V9_FORMAT_VERSION)
         || (is_v10_magic && version != NETWORK_V10_FORMAT_VERSION)
+        || (is_v11_magic && version != NETWORK_V11_FORMAT_VERSION)
         || header_size != NETWORK_HEADER_SIZE
         || runtime_hidden != N_HIDDEN
         || l2_size != N_L2
@@ -117,23 +120,23 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
     const bool l2_output_skip = (flags & NETWORK_FLAG_L2_OUTPUT_SKIP) != 0;
     if (full_threats && slider_xray_threats)
         return {NNUE::LoadStatus::invalid, "multiple threat feature modes"};
-    if (full_heads != (is_v3_magic || is_v6_magic)
+    if (full_heads != (is_v3_magic || is_v6_magic || is_v11_magic)
         || (full_heads && (output_buckets <= 1 || output_head_features != 0))
         || (is_v3_magic && threat_features)
         || (is_v6_magic && !threat_features))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo full-head network header"};
     if (pawn_pairs && threat_features)
         return {NNUE::LoadStatus::invalid, "multiple extended input modes"};
-    if (mixed_activation != (is_v4_magic || is_v8_magic || is_v9_magic || is_v10_magic)
-        || (mixed_activation && (full_heads || (threat_features && !is_v9_magic) || output_buckets != 8
+    if (mixed_activation != (is_v4_magic || is_v8_magic || is_v9_magic || is_v10_magic || is_v11_magic)
+        || (mixed_activation && ((full_heads && !is_v11_magic) || (threat_features && !is_v9_magic) || output_buckets != 8
                                  || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo mixed-activation header"};
     if (psqt_residual != is_v5_magic
         || (psqt_residual && (full_heads || threat_features || mixed_activation
                              || output_buckets != 8 || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo PSQT-residual header"};
-    if (l2_output_skip != (is_v8_magic || is_v9_magic || is_v10_magic)
-        || (l2_output_skip && (!mixed_activation || full_heads || (threat_features && !is_v9_magic)
+    if (l2_output_skip != (is_v8_magic || is_v9_magic || is_v10_magic || is_v11_magic)
+        || (l2_output_skip && (!mixed_activation || (full_heads && !is_v11_magic) || (threat_features && !is_v9_magic)
                                || output_buckets != 8 || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo L2-output-skip header"};
     if (is_v9_magic
@@ -145,6 +148,10 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         && (!pawn_pairs || full_heads || !mixed_activation || !l2_output_skip
             || output_buckets != 8 || output_head_features != 0))
         return {NNUE::LoadStatus::invalid, "invalid Enyo v10 feature layout"};
+    if (is_v11_magic
+        && (!full_heads || threat_features || pawn_pairs || !mixed_activation || !l2_output_skip
+            || output_buckets != 8 || output_head_features != 0))
+        return {NNUE::LoadStatus::invalid, "invalid Enyo v11 feature layout"};
     const size_t expected_payload = NetworkSize(
         static_cast<int>(input_buckets),
         static_cast<int>(output_buckets),
@@ -206,9 +213,9 @@ static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
     const size_t l2_weight_bytes = head_count * N_L2 * N_L3 * sizeof(float);
     const size_t l2_bias_bytes = head_count * N_L3 * sizeof(float);
     const size_t l2_squared_weight_bytes = layout.mixed_activation
-        ? N_L2 * N_L3 * sizeof(float) : 0;
+        ? head_count * N_L2 * N_L3 * sizeof(float) : 0;
     const size_t l2_squared_bias_bytes = layout.mixed_activation
-        ? N_L3 * sizeof(float) : 0;
+        ? head_count * N_L3 * sizeof(float) : 0;
     const size_t output_weight_bytes = sizeof(float)
         * static_cast<size_t>(layout.output_buckets)
         * static_cast<size_t>(output_width) * N_OUTPUT;

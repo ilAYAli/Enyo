@@ -88,6 +88,9 @@ inline constexpr std::array<uint8_t, 8> NETWORK_V9_HEADER_MAGIC = {
 inline constexpr std::array<uint8_t, 8> NETWORK_V10_HEADER_MAGIC = {
     'E', 'N', 'Y', 'O', 'N', '1', '0', 0,
 };
+inline constexpr std::array<uint8_t, 8> NETWORK_V11_HEADER_MAGIC = {
+    'E', 'N', 'Y', 'O', 'N', '1', '1', 0,
+};
 inline constexpr auto NETWORK_HEADER_MAGIC = NETWORK_V2_HEADER_MAGIC;
 inline constexpr uint32_t NETWORK_FORMAT_VERSION = 2;
 inline constexpr uint32_t NETWORK_V3_FORMAT_VERSION = 3;
@@ -97,6 +100,7 @@ inline constexpr uint32_t NETWORK_V6_FORMAT_VERSION = 6;
 inline constexpr uint32_t NETWORK_V8_FORMAT_VERSION = 8;
 inline constexpr uint32_t NETWORK_V9_FORMAT_VERSION = 9;
 inline constexpr uint32_t NETWORK_V10_FORMAT_VERSION = 10;
+inline constexpr uint32_t NETWORK_V11_FORMAT_VERSION = 11;
 inline constexpr uint32_t NETWORK_FLAG_FULL_THREATS = 1u << 0;
 inline constexpr uint32_t NETWORK_FLAG_FULL_HEADS = 1u << 1;
 inline constexpr uint32_t NETWORK_FLAG_MIXED_ACTIVATION = 1u << 2;
@@ -518,7 +522,7 @@ inline constexpr size_t NetworkSize(
     + head_count * sizeof(int32_t) * N_L2        // L1 biases
     + head_count * sizeof(float)   * N_L2 * N_L3 // L2 weights
     + head_count * sizeof(float)   * N_L3        // L2 biases
-    + (mixed_activation ? sizeof(float) * (N_L2 * N_L3 + N_L3) : 0)
+    + (mixed_activation ? head_count * sizeof(float) * (N_L2 * N_L3 + N_L3) : 0)
     + sizeof(float)   * static_cast<size_t>(output_buckets)
         * static_cast<size_t>(N_L3 + output_head_features) * N_OUTPUT
     + sizeof(float)   * static_cast<size_t>(output_buckets) * N_OUTPUT
@@ -551,7 +555,9 @@ inline constexpr size_t MAX_FULL_HEAD_NETWORK_SIZE = NetworkSize(
         DEFAULT_FEATURE_CHANNELS,
         false,
         true,
-        false);
+        true,
+        false,
+        true);
 inline constexpr size_t MAX_THREAT_NETWORK_SIZE = NetworkSize(
         MAX_INPUT_BUCKETS,
         MAX_OUTPUT_BUCKETS,
@@ -1664,13 +1670,15 @@ inline void L2AffineReLU(float* dest, const float* src, int output_bucket = 0) {
     const float* const L2_WEIGHTS = Network::L2_WEIGHTS + head * N_L2 * N_L3;
     const float* const L2_BIASES = Network::L2_BIASES + head * N_L3;
     if (MIXED_ACTIVATION_ENABLED) {
+        const float* const L2_SQUARED_BIASES =
+            Network::L2_SQUARED_BIASES + head * N_L3;
 #if defined(__AVX2__)
         static_assert(N_L2 == 16 && N_L3 == 32,
             "AVX2 mixed L2 path assumes N_L2=16 and N_L3=32");
         const float* const L2_WEIGHTS_T =
             Network::L2_WEIGHTS_T + head * N_L2 * N_L3;
         const float* const L2_SQUARED_WEIGHTS_T =
-            Network::L2_SQUARED_WEIGHTS_T;
+            Network::L2_SQUARED_WEIGHTS_T + head * N_L2 * N_L3;
         __m256 acc0 = _mm256_add_ps(
             _mm256_loadu_ps(&L2_BIASES[0]),
             _mm256_loadu_ps(&L2_SQUARED_BIASES[0]));
@@ -1712,6 +1720,8 @@ inline void L2AffineReLU(float* dest, const float* src, int output_bucket = 0) {
         _mm256_storeu_ps(&dest[16], _mm256_max_ps(acc2, zero));
         _mm256_storeu_ps(&dest[24], _mm256_max_ps(acc3, zero));
 #else
+        const float* const L2_SQUARED_WEIGHTS =
+            Network::L2_SQUARED_WEIGHTS + head * N_L2 * N_L3;
         for (int i = 0; i < N_L3; ++i) {
             const int offset = i * N_L2;
             float s = L2_BIASES[i] + L2_SQUARED_BIASES[i];
