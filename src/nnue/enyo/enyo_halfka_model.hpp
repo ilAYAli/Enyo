@@ -36,6 +36,7 @@ inline constexpr int MAX_INPUT_CHANNELS = LEGACY_FEATURE_CHANNELS;
 inline constexpr int N_SQUARES      = 64;
 inline constexpr int N_BASE_FEATURES = N_KING_BUCKETS * MAX_INPUT_CHANNELS * N_SQUARES;
 inline constexpr int N_THREAT_FEATURES = NNUE::Stockfish::FullThreats::dimensions;
+inline constexpr int N_PAWN_PAIR_FEATURES = 4560;
 inline constexpr int N_FEATURES = N_BASE_FEATURES + N_THREAT_FEATURES;
 inline constexpr int N_HIDDEN       = 1024;
 inline constexpr std::array<int, 3> SUPPORTED_TRAINED_HIDDEN = {512, 768, 1024};
@@ -84,6 +85,9 @@ inline constexpr std::array<uint8_t, 8> NETWORK_V8_HEADER_MAGIC = {
 inline constexpr std::array<uint8_t, 8> NETWORK_V9_HEADER_MAGIC = {
     'E', 'N', 'Y', 'O', 'N', 'N', '9', 0,
 };
+inline constexpr std::array<uint8_t, 8> NETWORK_V10_HEADER_MAGIC = {
+    'E', 'N', 'Y', 'O', 'N', '1', '0', 0,
+};
 inline constexpr auto NETWORK_HEADER_MAGIC = NETWORK_V2_HEADER_MAGIC;
 inline constexpr uint32_t NETWORK_FORMAT_VERSION = 2;
 inline constexpr uint32_t NETWORK_V3_FORMAT_VERSION = 3;
@@ -92,12 +96,14 @@ inline constexpr uint32_t NETWORK_V5_FORMAT_VERSION = 5;
 inline constexpr uint32_t NETWORK_V6_FORMAT_VERSION = 6;
 inline constexpr uint32_t NETWORK_V8_FORMAT_VERSION = 8;
 inline constexpr uint32_t NETWORK_V9_FORMAT_VERSION = 9;
+inline constexpr uint32_t NETWORK_V10_FORMAT_VERSION = 10;
 inline constexpr uint32_t NETWORK_FLAG_FULL_THREATS = 1u << 0;
 inline constexpr uint32_t NETWORK_FLAG_FULL_HEADS = 1u << 1;
 inline constexpr uint32_t NETWORK_FLAG_MIXED_ACTIVATION = 1u << 2;
 inline constexpr uint32_t NETWORK_FLAG_PSQT_RESIDUAL = 1u << 3;
 inline constexpr uint32_t NETWORK_FLAG_SLIDER_XRAY_THREATS = 1u << 4;
 inline constexpr uint32_t NETWORK_FLAG_L2_OUTPUT_SKIP = 1u << 6;
+inline constexpr uint32_t NETWORK_FLAG_PAWN_PAIRS = 1u << 5;
 inline constexpr size_t NETWORK_HEADER_SIZE = 64;
 
 // ---------------------------------------------------------------------
@@ -150,13 +156,19 @@ inline constexpr int FeatureCount(
 inline constexpr int InputFeatureCount(
     int input_buckets,
     int feature_channels = DEFAULT_FEATURE_CHANNELS,
-    bool full_threats = false)
+    bool full_threats = false,
+    bool pawn_pairs = false)
 {
     return FeatureCount(input_buckets, feature_channels)
-        + (full_threats ? N_THREAT_FEATURES : 0);
+        + (full_threats ? N_THREAT_FEATURES : 0)
+        + (pawn_pairs ? N_PAWN_PAIR_FEATURES : 0);
 }
 
 inline int ThreatFeatureIdx(NNUE::Stockfish::FeatureIndex index) {
+    return FeatureCount(INPUT_BUCKETS, FEATURE_CHANNELS) + static_cast<int>(index);
+}
+
+inline int PawnPairFeatureIdx(NNUE::Stockfish::FeatureIndex index) {
     return FeatureCount(INPUT_BUCKETS, FEATURE_CHANNELS) + static_cast<int>(index);
 }
 
@@ -410,6 +422,7 @@ struct alignas(64) AccumulatorKingState {
     float    psqt[MAX_OUTPUT_BUCKETS];
     uint64_t pcs[12]; // per-piece bitboard snapshot (for diff-based refresh)
     NNUE::Stockfish::FullThreats::ActiveFeatures threats;
+    NNUE::Stockfish::FeatureList<64> pawn_pairs;
 };
 
 // ---------------------------------------------------------------------
@@ -467,6 +480,7 @@ extern int            OUTPUT_WIDTH;
 extern int            OUTPUT_HEAD_FEATURES;
 extern bool           FULL_THREATS_ENABLED;
 extern bool           SLIDER_XRAY_THREATS_ENABLED;
+extern bool           PAWN_PAIRS_ENABLED;
 extern bool           FULL_HEADS_ENABLED;
 extern bool           MIXED_ACTIVATION_ENABLED;
 extern bool           PSQT_RESIDUAL_ENABLED;
@@ -490,13 +504,14 @@ inline constexpr size_t NetworkSize(
     bool full_heads = false,
     bool mixed_activation = false,
     bool psqt_residual = false,
-    bool l2_output_skip = false)
+    bool l2_output_skip = false,
+    bool pawn_pairs = false)
 {
     const size_t head_count = full_heads
         ? static_cast<size_t>(output_buckets)
         : 1u;
     return sizeof(int16_t)
-        * static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats))
+        * static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats, pawn_pairs))
         * static_cast<size_t>(N_HIDDEN)
     + sizeof(int16_t) * N_HIDDEN               // input biases
     + head_count * sizeof(int8_t)  * N_L1 * N_L2 // L1 weights
@@ -509,7 +524,7 @@ inline constexpr size_t NetworkSize(
     + sizeof(float)   * static_cast<size_t>(output_buckets) * N_OUTPUT
     + (l2_output_skip ? sizeof(float) * static_cast<size_t>(output_buckets) * N_L2 : 0)
     + (psqt_residual ? sizeof(float)
-        * (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats))
+        * (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats, pawn_pairs))
             * static_cast<size_t>(output_buckets)
             + static_cast<size_t>(output_buckets)) : 0);
 }
@@ -556,6 +571,7 @@ struct NetworkLayout {
     size_t header_size = 0;
     bool full_threats = false;
     bool slider_xray_threats = false;
+    bool pawn_pairs = false;
     bool full_heads = false;
     bool mixed_activation = false;
     bool psqt_residual = false;
@@ -958,6 +974,7 @@ inline void ResetRefreshTable(AccumulatorKingState* refreshTable) {
             std::memcpy(state->psqt, PSQT_BIASES, sizeof(float) * OUTPUT_BUCKETS);
         std::memset(state->pcs, 0, sizeof(state->pcs));
         state->threats.size = 0;
+        state->pawn_pairs.size = 0;
     }
 }
 
@@ -1008,6 +1025,7 @@ inline void ResetAccumulator(Accumulator* dest, enyo::Color view,
 // Writes up to 32 entries to `out`, returns the number written.
 // ---------------------------------------------------------------------
 size_t enumerate_pieces(const enyo::Board& b, PieceEntry* out);
+std::array<NNUE::Stockfish::FeatureList<64>, 2> PawnPairActiveFeatures(const enyo::Board& b);
 struct MaterialSummary {
     int phase = 0;
     int piece_count = 0;

@@ -30,6 +30,71 @@ size_t enumerate_pieces(const enyo::Board& b, PieceEntry* out) {
     return n;
 }
 
+std::array<NNUE::Stockfish::FeatureList<64>, 2>
+PawnPairActiveFeatures(const enyo::Board& b) {
+    std::array<NNUE::Stockfish::FeatureList<64>, 2> result;
+    const auto pawn_mask = [](int square) {
+        const int file = square & 7;
+        uint64_t mask = 0;
+        for (int pair_file = std::max(0, file - 1); pair_file <= std::min(7, file + 1); ++pair_file)
+            for (int rank = 1; rank <= 6; ++rank)
+                mask |= uint64_t{1} << (rank * 8 + pair_file);
+        return mask & ~(uint64_t{1} << square);
+    };
+    const auto pair_index = [](int a, int b) {
+        const int lo = std::min(a, b);
+        const int hi = std::max(a, b);
+        return static_cast<NNUE::Stockfish::FeatureIndex>(hi * (hi - 1) / 2 + lo);
+    };
+    const uint64_t white = b.pt_bb[enyo::white][enyo::pawn];
+    const uint64_t black = b.pt_bb[enyo::black][enyo::pawn];
+    for (auto view : {enyo::white, enyo::black}) {
+        const int king = NNUE::Stockfish::ToStockfishSquare(
+            static_cast<enyo::square_t>(enyo::lsb(b.pt_bb[view][enyo::king])));
+        const int orient = (king & 7) < 4 ? 0 : 7;
+        const int rank_orient = orient ^ (56 * static_cast<int>(view));
+        const auto id = [rank_orient](enyo::Color color, int square) {
+            const int oriented = square ^ rank_orient;
+            assert(oriented >= 8 && oriented < 56);
+            return 48 * static_cast<int>(color) + oriented - 8;
+        };
+        const auto append = [&](enyo::Color lhs_color, int lhs, enyo::Color rhs_color, int rhs) {
+            result[view].push(pair_index(id(lhs_color, lhs), id(rhs_color, rhs)));
+        };
+        uint64_t outer = white;
+        while (outer) {
+            const int lhs = enyo::lsb(outer);
+            outer &= outer - 1;
+            uint64_t inner = outer & pawn_mask(lhs);
+            while (inner) {
+                const int rhs = enyo::lsb(inner);
+                inner &= inner - 1;
+                append(enyo::white, lhs, enyo::white, rhs);
+            }
+            inner = black & pawn_mask(lhs);
+            while (inner) {
+                const int rhs = enyo::lsb(inner);
+                inner &= inner - 1;
+                append(enyo::white, lhs, enyo::black, rhs);
+            }
+        }
+        outer = black;
+        while (outer) {
+            const int lhs = enyo::lsb(outer);
+            outer &= outer - 1;
+            uint64_t inner = outer & pawn_mask(lhs);
+            while (inner) {
+                const int rhs = enyo::lsb(inner);
+                inner &= inner - 1;
+                append(enyo::black, lhs, enyo::black, rhs);
+            }
+        }
+        result[view].sort();
+    }
+    assert(result[enyo::white].size == result[enyo::black].size);
+    return result;
+}
+
 MaterialSummary SummarizeMaterial(const enyo::Board& b) {
     const auto pawns =
         b.pt_bb[enyo::white][enyo::pawn]
@@ -112,14 +177,21 @@ int EvaluateFromScratch(const enyo::Board& b) {
     std::memset(&acc, 0, sizeof(acc));
     ResetAccumulator(&acc, enyo::white, wk_sq, pieces, n);
     ResetAccumulator(&acc, enyo::black, bk_sq, pieces, n);
-    if (FULL_THREATS_ENABLED || SLIDER_XRAY_THREATS_ENABLED) {
+    if (FULL_THREATS_ENABLED || SLIDER_XRAY_THREATS_ENABLED || PAWN_PAIRS_ENABLED) {
         const auto threats = SLIDER_XRAY_THREATS_ENABLED
             ? NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(b)
             : NNUE::Stockfish::FullThreats::GetActiveFeatures(b);
+        const auto pairs = PAWN_PAIRS_ENABLED ? PawnPairActiveFeatures(b)
+                                               : std::array<NNUE::Stockfish::FeatureList<64>, 2>{};
         for (auto side : {enyo::white, enyo::black}) {
             Delta delta;
-            for (size_t i = 0; i < threats[side].size; ++i)
-                delta.add[delta.a++] = ThreatFeatureIdx(threats[side].values[i]);
+            if (PAWN_PAIRS_ENABLED) {
+                for (size_t i = 0; i < pairs[side].size; ++i)
+                    delta.add[delta.a++] = PawnPairFeatureIdx(pairs[side].values[i]);
+            } else {
+                for (size_t i = 0; i < threats[side].size; ++i)
+                    delta.add[delta.a++] = ThreatFeatureIdx(threats[side].values[i]);
+            }
             ApplyDelta(acc.values[side], acc.values[side], &delta);
             ApplyPsqtDelta(acc.psqt[side], acc.psqt[side], &delta);
         }

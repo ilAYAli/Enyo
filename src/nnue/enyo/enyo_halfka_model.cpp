@@ -77,6 +77,7 @@ int           OUTPUT_WIDTH = N_L3;
 int           OUTPUT_HEAD_FEATURES = DEFAULT_OUTPUT_HEAD_FEATURES;
 bool          FULL_THREATS_ENABLED = false;
 bool          SLIDER_XRAY_THREATS_ENABLED = false;
+bool          PAWN_PAIRS_ENABLED = false;
 bool          FULL_HEADS_ENABLED = false;
 bool          MIXED_ACTIVATION_ENABLED = false;
 bool          PSQT_RESIDUAL_ENABLED = false;
@@ -98,16 +99,17 @@ void InitLookupIndices() {
     }
 }
 
-void ShuffleInputLayout(int input_buckets, int feature_channels, bool full_threats) {
+void ShuffleInputLayout(int input_buckets, int feature_channels, bool full_threats, bool pawn_pairs) {
 #if !defined(__AVX512BW__) && !defined(__AVX2__)
     (void)input_buckets;
     (void)feature_channels;
     (void)full_threats;
+    (void)pawn_pairs;
 #endif
 #if defined(__AVX512BW__)
     constexpr size_t width = sizeof(__m512i) / sizeof(int16_t);
     const size_t weight_chunks =
-        (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats))
+        (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats, pawn_pairs))
             * N_HIDDEN) / width;
     constexpr size_t bias_chunks = N_HIDDEN / width;
 
@@ -157,7 +159,7 @@ void ShuffleInputLayout(int input_buckets, int feature_channels, bool full_threa
 #elif defined(__AVX2__)
     constexpr size_t width = sizeof(__m256i) / sizeof(int16_t);
     const size_t weight_chunks =
-        (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats))
+        (static_cast<size_t>(InputFeatureCount(input_buckets, feature_channels, full_threats, pawn_pairs))
             * N_HIDDEN) / width;
     constexpr size_t bias_chunks = N_HIDDEN / width;
 
@@ -200,6 +202,7 @@ void SetWeights(const acc_t* weights, const acc_t* biases) {
     OUTPUT_HEAD_FEATURES = DEFAULT_OUTPUT_HEAD_FEATURES;
     FULL_THREATS_ENABLED = false;
     SLIDER_XRAY_THREATS_ENABLED = false;
+    PAWN_PAIRS_ENABLED = false;
     FULL_HEADS_ENABLED = false;
     MIXED_ACTIVATION_ENABLED = false;
     PSQT_RESIDUAL_ENABLED = false;
@@ -315,6 +318,7 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     OUTPUT_HEAD_FEATURES = layout.output_head_features;
     FULL_THREATS_ENABLED = layout.full_threats;
     SLIDER_XRAY_THREATS_ENABLED = layout.slider_xray_threats;
+    PAWN_PAIRS_ENABLED = layout.pawn_pairs;
     FULL_HEADS_ENABLED = layout.full_heads;
     MIXED_ACTIVATION_ENABLED = layout.mixed_activation;
     PSQT_RESIDUAL_ENABLED = layout.psqt_residual;
@@ -323,7 +327,8 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     ShuffleInputLayout(
         INPUT_BUCKETS,
         FEATURE_CHANNELS,
-        FULL_THREATS_ENABLED || SLIDER_XRAY_THREATS_ENABLED);
+        FULL_THREATS_ENABLED || SLIDER_XRAY_THREATS_ENABLED,
+        PAWN_PAIRS_ENABLED);
 
     INPUT_WEIGHTS = input_weights;
     INPUT_BIASES = input_biases;

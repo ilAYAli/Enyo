@@ -165,6 +165,11 @@ void refresh_network_from_table(NNUE::Net & net,
         append_feature_difference(delta, state.threats, threats[side]);
         state.threats = threats[side];
     }
+    if (Network::PAWN_PAIRS_ENABLED) {
+        const auto pairs = Network::PawnPairActiveFeatures(board);
+        append_feature_difference(delta, state.pawn_pairs, pairs[side]);
+        state.pawn_pairs = pairs[side];
+    }
 
     Network::ApplyDelta(state.values, state.values, &delta);
     Network::ApplyPsqtDelta(state.psqt, state.psqt, &delta);
@@ -814,7 +819,8 @@ void Net::ensure_network(enyo::Board &board)
     if (!use_network())
         return;
 
-    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
+    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED
+        || Network::PAWN_PAIRS_ENABLED) {
         refresh_network(board);
         return;
     }
