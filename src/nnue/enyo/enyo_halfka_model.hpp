@@ -81,6 +81,9 @@ inline constexpr std::array<uint8_t, 8> NETWORK_V6_HEADER_MAGIC = {
 inline constexpr std::array<uint8_t, 8> NETWORK_V8_HEADER_MAGIC = {
     'E', 'N', 'Y', 'O', 'N', 'N', '8', 0,
 };
+inline constexpr std::array<uint8_t, 8> NETWORK_V9_HEADER_MAGIC = {
+    'E', 'N', 'Y', 'O', 'N', 'N', '9', 0,
+};
 inline constexpr auto NETWORK_HEADER_MAGIC = NETWORK_V2_HEADER_MAGIC;
 inline constexpr uint32_t NETWORK_FORMAT_VERSION = 2;
 inline constexpr uint32_t NETWORK_V3_FORMAT_VERSION = 3;
@@ -88,6 +91,7 @@ inline constexpr uint32_t NETWORK_V4_FORMAT_VERSION = 4;
 inline constexpr uint32_t NETWORK_V5_FORMAT_VERSION = 5;
 inline constexpr uint32_t NETWORK_V6_FORMAT_VERSION = 6;
 inline constexpr uint32_t NETWORK_V8_FORMAT_VERSION = 8;
+inline constexpr uint32_t NETWORK_V9_FORMAT_VERSION = 9;
 inline constexpr uint32_t NETWORK_FLAG_FULL_THREATS = 1u << 0;
 inline constexpr uint32_t NETWORK_FLAG_FULL_HEADS = 1u << 1;
 inline constexpr uint32_t NETWORK_FLAG_MIXED_ACTIVATION = 1u << 2;

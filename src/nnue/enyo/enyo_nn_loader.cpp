@@ -44,8 +44,10 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         magic.data(), NETWORK_V6_HEADER_MAGIC.data(), magic.size()) == 0;
     const bool is_v8_magic = std::memcmp(
         magic.data(), NETWORK_V8_HEADER_MAGIC.data(), magic.size()) == 0;
+    const bool is_v9_magic = std::memcmp(
+        magic.data(), NETWORK_V9_HEADER_MAGIC.data(), magic.size()) == 0;
     if (!is_v2_magic && !is_v3_magic && !is_v4_magic && !is_v5_magic && !is_v6_magic
-        && !is_v8_magic) {
+        && !is_v8_magic && !is_v9_magic) {
         layout = DetectNetworkLayout(reader.size());
         if (layout.input_buckets == 0)
             return {NNUE::LoadStatus::not_recognized, {}};
@@ -85,6 +87,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         || (is_v5_magic && version != NETWORK_V5_FORMAT_VERSION)
         || (is_v6_magic && version != NETWORK_V6_FORMAT_VERSION)
         || (is_v8_magic && version != NETWORK_V8_FORMAT_VERSION)
+        || (is_v9_magic && version != NETWORK_V9_FORMAT_VERSION)
         || header_size != NETWORK_HEADER_SIZE
         || runtime_hidden != N_HIDDEN
         || l2_size != N_L2
@@ -114,18 +117,23 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         || (is_v3_magic && threat_features)
         || (is_v6_magic && !threat_features))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo full-head network header"};
-    if (mixed_activation != (is_v4_magic || is_v8_magic)
-        || (mixed_activation && (full_heads || threat_features || output_buckets != 8
+    if (mixed_activation != (is_v4_magic || is_v8_magic || is_v9_magic)
+        || (mixed_activation && (full_heads || (threat_features && !is_v9_magic) || output_buckets != 8
                                  || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo mixed-activation header"};
     if (psqt_residual != is_v5_magic
         || (psqt_residual && (full_heads || threat_features || mixed_activation
                              || output_buckets != 8 || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo PSQT-residual header"};
-    if (l2_output_skip != is_v8_magic
-        || (l2_output_skip && (!mixed_activation || full_heads || threat_features
+    if (l2_output_skip != (is_v8_magic || is_v9_magic)
+        || (l2_output_skip && (!mixed_activation || full_heads || (threat_features && !is_v9_magic)
                                || output_buckets != 8 || output_head_features != 0)))
         return {NNUE::LoadStatus::invalid, "unsupported Enyo L2-output-skip header"};
+    if (is_v9_magic
+        && (!threat_features || full_heads || !mixed_activation
+            || !l2_output_skip || output_buckets != 8
+            || output_head_features != 0))
+        return {NNUE::LoadStatus::invalid, "invalid Enyo v9 feature layout"};
     const size_t expected_payload = NetworkSize(
         static_cast<int>(input_buckets),
         static_cast<int>(output_buckets),
