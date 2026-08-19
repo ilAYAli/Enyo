@@ -105,12 +105,13 @@ int main(int argc, char **argv)
     Board b{"startpos"};
     Uci uci(b);
 
-    const char* const short_opts = "hb:d:f:p:t:c:l:W:B:";
+    const char* const short_opts = "hb:d:f:n:p:t:c:l:W:B:";
     const option long_opts[] = {
         { "help",    no_argument,        nullptr, 'h' },
         { "perft",   no_argument,        nullptr, 'b' },
         { "depth",   required_argument,  nullptr, 'd' },
         { "fen",     required_argument,  nullptr, 'f' },
+        { "net",     required_argument,  nullptr, 'n' },
         { "threads", required_argument,  nullptr, 't' },
         { "config",  required_argument,  nullptr, 'c' },
         { "logfile", required_argument,  nullptr, 'l' },
@@ -123,6 +124,7 @@ int main(int argc, char **argv)
     int opt = 0;
     int depth = 0;
     std::string fen;
+    std::string net_file;
     std::string pgnfile;
     bool print_help = false;
     bool perft = false;
@@ -142,6 +144,9 @@ int main(int argc, char **argv)
                 break;
             case 'f':
                 fen = optarg;
+                break;
+            case 'n':
+                net_file = optarg;
                 break;
             case 'p':
                 pgnfile = optarg;
@@ -194,6 +199,7 @@ int main(int argc, char **argv)
         std::print("  -b, --perft           Run perft test\n");
         std::print("  -d, --depth=VALUE     Set search/perft depth\n");
         std::print("  -f, --fen=VALUE       Set position from FEN string\n");
+        std::print("  -n, --net=VALUE       Load NNUE network file (overrides config)\n");
         std::print("  -t, --threads=VALUE   Set number of threads\n");
         std::print("  -c, --config=VALUE    Path to settings.json config file\n");
         std::print("  -l, --logfile=VALUE   Set log file path\n");
@@ -264,6 +270,8 @@ int main(int argc, char **argv)
                 uci(std::format("setoption name {} value {}", name, value));
             }
         }
+        if (!net_file.empty())
+            uci(std::format("setoption name nnue_file value {}", net_file));
 
         cfgmgr.num_threads = 1;
         cfgmgr.hash_size = benchmark_hash_size_mb;
@@ -305,6 +313,8 @@ int main(int argc, char **argv)
         uci(std::format("setoption name move_policy_file value {}", cfgmgr.move_policy_file));
 
     apply_configured_uci_options(uci);
+    if (!net_file.empty())
+        uci(std::format("setoption name nnue_file value {}", net_file));
 
     init_search();
 
