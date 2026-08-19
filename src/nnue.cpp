@@ -1,5 +1,6 @@
 #include <type_traits>
 #include "nnue.hpp"
+#include "nnue/enyo/reckless_nn_loader.hpp"
 #include "movelist.hpp"
 #include "movegen.hpp"
 //#include "bench.h"
@@ -1053,6 +1054,17 @@ int32_t Net::Evaluate(enyo::Color side) {
 
 int32_t Net::Evaluate2(enyo::Board &board, enyo::Color side) {
     assert(side == board.side && "Network eval cache is side-to-move keyed");
+    if (Network::Reckless::Loaded()) {
+        ensure_eval_cache_current();
+        auto& entry = network_eval_cache[board.hash & (network_eval_cache_size - 1)];
+        if (entry.hash == board.hash && entry.valid)
+            return entry.eval;
+        const int32_t eval = Network::Reckless::Evaluate(board);
+        entry.hash = board.hash;
+        entry.eval = eval;
+        entry.valid = 1;
+        return eval;
+    }
     Network::Accumulator & accumulator = network_accumulator_stack[currentAccumulator];
     if (accumulator.eval_correct[side])
         return accumulator.eval[side];

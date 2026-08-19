@@ -11,6 +11,7 @@
 #include "nnue.hpp"
 #include "nnue/enyo/enyo_halfka_model.hpp"
 #include "precalc/knight_attacks.hpp"
+#include "nnue/enyo/reckless_nn_loader.hpp"
 #include "probe.hpp"
 #include "types.hpp"
 #include "uci.hpp"
@@ -246,7 +247,7 @@ Value scale_by_halfmove_clock(const Board & b, Value score)
 template <Color Us>
 Value evaluate(Board & b, NNUE::Net * nnue)
 {
-    if (Network::enabled && Network::INPUT_WEIGHTS != nullptr) {
+    if (Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded())) {
         auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
         if constexpr (Constexpr::debug_eval)
             std::print("<{}> move: {}, score2: {}\n", Us, b.history[b.histply -1].move, score);

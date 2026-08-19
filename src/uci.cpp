@@ -35,6 +35,7 @@
 #include "nnue/enyo/berserk_nn_loader.hpp"
 #include "nnue/enyo/enyo_halfka_model.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
+#include "nnue/enyo/reckless_nn_loader.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
 #include "move_policy.hpp"
 #include "pgn.hpp"
@@ -203,6 +204,7 @@ void load_embedded_default_eval()
     const auto enyo = Network::LoadEnyoNetwork(
         NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize());
     if (enyo.status == NNUE::LoadStatus::loaded) {
+        Network::Reckless::Clear();
         NNUE::Stockfish::Disable();
         Network::enabled = true;
         const auto * data = NNUE::EmbeddedNetworkData();
@@ -282,6 +284,7 @@ bool load_eval_file(const std::string & value)
 
     const auto enyo = Network::LoadEnyoNetwork(path.c_str());
     if (enyo.status == NNUE::LoadStatus::loaded) {
+        Network::Reckless::Clear();
         embedded_eval_active = false;
         NNUE::Stockfish::Disable();
         Network::enabled = true;
@@ -298,6 +301,7 @@ bool load_eval_file(const std::string & value)
 
     const auto stockfish = NNUE::Stockfish::LoadNetwork(path.c_str());
     if (stockfish.status == NNUE::LoadStatus::loaded) {
+        Network::Reckless::Clear();
         embedded_eval_active = false;
         Network::enabled = false;
         ucilog(
@@ -310,6 +314,7 @@ bool load_eval_file(const std::string & value)
 
     const auto berserk = Network::LoadBerserkNetwork(path.c_str());
     if (berserk.status == NNUE::LoadStatus::loaded) {
+        Network::Reckless::Clear();
         embedded_eval_active = false;
         NNUE::Stockfish::Disable();
         Network::enabled = true;
@@ -322,7 +327,21 @@ bool load_eval_file(const std::string & value)
     if (berserk.status == NNUE::LoadStatus::invalid)
         return reject_eval_file(path, berserk.error);
 
+    const auto reckless = Network::Reckless::LoadNetwork(path.c_str());
+    if (reckless.status == NNUE::LoadStatus::loaded) {
+        embedded_eval_active = false;
+        NNUE::Stockfish::Disable();
+        Network::enabled = true;
+        ucilog(
+            "info string evaluator=reckless-nnue path='{}'{} sha256={} input_buckets=10 hidden=768 output_buckets=8 feature_set=threats dense_activation=crelu-pairwise\n",
+            path, realpath_suffix, *sha256);
+        return true;
+    }
+    if (reckless.status == NNUE::LoadStatus::invalid)
+        return reject_eval_file(path, reckless.error);
+
     if (NNUE::IsSupportedLegacyNetworkSize(size)) {
+        Network::Reckless::Clear();
         Network::enabled = false;
         NNUE::Stockfish::Disable();
         if (!NNUE::Init(path))
@@ -742,10 +761,13 @@ int Uci::operator()(const std::string& command)
                 if (ok)
                     Network::enabled = true;
                 if (ok) {
-                    std::print(
-                        "evalnet load ok {} ({} input buckets, {} feature channels, {} output buckets, {} head features; search routed through network)\n",
-                        resolved, Network::INPUT_BUCKETS, Network::FEATURE_CHANNELS,
-                        Network::OUTPUT_BUCKETS, Network::OUTPUT_HEAD_FEATURES);
+                    if (Network::Reckless::Loaded())
+                        std::print("evalnet load ok {} (Reckless v60, 10 input buckets, 768 hidden, 8 output buckets; search routed through network)\n", resolved);
+                    else
+                        std::print(
+                            "evalnet load ok {} ({} input buckets, {} feature channels, {} output buckets, {} head features; search routed through network)\n",
+                            resolved, Network::INPUT_BUCKETS, Network::FEATURE_CHANNELS,
+                            Network::OUTPUT_BUCKETS, Network::OUTPUT_HEAD_FEATURES);
                 } else {
                     std::print("evalnet load fail {}\n", resolved);
                 }
@@ -765,12 +787,14 @@ int Uci::operator()(const std::string& command)
                 std::print("evalnet disable ok (reverted to embedded net)\n");
                 return 0;
             }
-            if (Network::INPUT_WEIGHTS == nullptr) {
+            if (Network::INPUT_WEIGHTS == nullptr && !Network::Reckless::Loaded()) {
                 std::print("evalnet error: no network loaded; try "
                            "'evalnet load <path>' first\n");
                 return 0;
             }
-            const int cp = Network::EvaluateFromScratch(b);
+            const int cp = Network::Reckless::Loaded()
+                ? Network::Reckless::Evaluate(b)
+                : Network::EvaluateFromScratch(b);
             std::print("evalnet {} cp (stm={})\n", cp,
                        b.side == white ? "white" : "black");
         } else if (token == "movepolicy") {

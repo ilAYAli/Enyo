@@ -15,6 +15,7 @@
 #include "precalc/bishop_attacks.hpp"
 #include "precalc/rook_attacks.hpp"
 #include "precalc/king_attacks.hpp"
+#include "nnue/enyo/reckless_nn_loader.hpp"
 #endif
 
 #include "config.hpp"
@@ -688,7 +689,7 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
         b_ksq = lsb(b.pt_bb[black][king]);
     }
     if constexpr (UpdateNNUE) {
-        if (Network::enabled && Network::INPUT_WEIGHTS != nullptr) {
+        if (Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded())) {
             clr_piece<Us, UpdateZobrist, false>(b, src_piece, src, nnue, w_ksq, b_ksq);
             if (dst_piece != no_piece_type)
                 clr_piece<Them, UpdateZobrist, false>(b, dst_piece, dst, nnue, w_ksq, b_ksq);
@@ -825,7 +826,7 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
     bool stockfish_network_active = false;
     if constexpr (UpdateNNUE) {
         assert(nnue && "apply_move: nnue is null");
-        network_active = Network::enabled && Network::INPUT_WEIGHTS != nullptr;
+        network_active = Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded());
         stockfish_network_active = NNUE::Stockfish::Enabled();
         nnue->push(b, !network_active);
     }
