@@ -405,6 +405,17 @@ inline bool MoveRequiresRefresh(enyo::PieceType pt,
 
 using acc_t = int16_t;
 
+// Trivially-constructible parallel to FeatureList<N> for use inside Accumulator.
+// Same memory layout (values[] + size) but no default member initializers so that
+// Accumulator stays trivially default constructible.
+template<size_t Capacity>
+struct TrivialFeatureList {
+    NNUE::Stockfish::FeatureIndex values[Capacity];
+    size_t size;
+};
+static_assert(std::is_trivially_default_constructible_v<TrivialFeatureList<128>>);
+static_assert(std::is_trivially_default_constructible_v<TrivialFeatureList<64>>);
+
 struct alignas(64) Accumulator {
     uint8_t  correct[2];          // [perspective] — set when `values[p]` is live
     uint8_t  eval_correct[2];
@@ -412,6 +423,8 @@ struct alignas(64) Accumulator {
     uint8_t  lazy_refresh[2];
     uint8_t  lazy_rem_count[2];
     uint8_t  lazy_add_count[2];
+    uint8_t  threats_valid[2];    // set when threats[p] matches what's baked into values[p]
+    uint8_t  pawn_pairs_valid[2]; // set when pawn_pairs[p] matches what's baked into values[p]
     uint16_t captured;            // piece captured by the move that produced this acc
     uint16_t lazy_rem[2][2];
     uint16_t lazy_add[2][2];
@@ -419,6 +432,8 @@ struct alignas(64) Accumulator {
     int32_t  eval[2];
     float    psqt[2][MAX_OUTPUT_BUCKETS];
     alignas(64) acc_t values[2][N_HIDDEN]; // [perspective][hidden_idx]
+    TrivialFeatureList<128> threats[2];
+    TrivialFeatureList<64>  pawn_pairs[2];
 };
 
 struct alignas(64) AccumulatorKingState {

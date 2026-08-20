@@ -92,11 +92,11 @@ void reset_network_refresh_table_if_needed(NNUE::Net & net)
     net.network_refresh_generation = Network::NETWORK_GENERATION;
 }
 
-template<size_t Capacity>
+template<typename PrevList, typename CurrList>
 void append_feature_difference(
     Network::Delta & delta,
-    const NNUE::Stockfish::FeatureList<Capacity> & previous,
-    const NNUE::Stockfish::FeatureList<Capacity> & current)
+    const PrevList & previous,
+    const CurrList & current)
 {
     size_t old_index = 0;
     size_t new_index = 0;
@@ -112,6 +112,53 @@ void append_feature_difference(
             ++old_index;
             ++new_index;
         }
+    }
+}
+
+enyo::PieceType packed_network_capture_piece(uint16_t packed);
+enyo::square_t  packed_network_capture_square(uint16_t packed);
+
+void append_move_delta_for_side(
+    Network::Delta & delta,
+    const Network::Accumulator & acc,
+    const enyo::Board & board,
+    enyo::Color side)
+{
+    const enyo::Move move{acc.move};
+    const enyo::Color mover = move.src_color();
+    const bool own_king = (mover == side && move.src_piece() == enyo::king);
+    const auto to_piece = (move.flags() == enyo::Move::Flags::promote)
+        ? move.promo_piece() : move.src_piece();
+    const auto captured_piece = packed_network_capture_piece(acc.captured);
+    const auto captured_sq = packed_network_capture_square(acc.captured);
+
+    const auto cur_king_sq = static_cast<enyo::square_t>(
+        enyo::lsb(board.pt_bb[side][enyo::king]));
+    const auto king_sq_before = own_king ? move.src_sq() : cur_king_sq;
+    const auto king_sq_after  = own_king ? move.dst_sq() : cur_king_sq;
+
+    delta.rem[delta.r++] = Network::FeatureIdx(
+        move.src_piece(), mover, move.src_sq(), king_sq_before, side);
+    delta.add[delta.a++] = Network::FeatureIdx(
+        to_piece, mover, move.dst_sq(), king_sq_after, side);
+
+    if (move.flags() == enyo::Move::Flags::castle) {
+        const bool kingside = move.dst_sq() < move.src_sq();
+        const enyo::square_t rook_from = (mover == enyo::white)
+            ? (kingside ? enyo::h1 : enyo::a1)
+            : (kingside ? enyo::h8 : enyo::a8);
+        const enyo::square_t rook_to = (mover == enyo::white)
+            ? (kingside ? enyo::f1 : enyo::d1)
+            : (kingside ? enyo::f8 : enyo::d8);
+        delta.rem[delta.r++] = Network::FeatureIdx(
+            enyo::rook, mover, rook_from, king_sq_before, side);
+        delta.add[delta.a++] = Network::FeatureIdx(
+            enyo::rook, mover, rook_to, king_sq_after, side);
+    }
+
+    if (captured_piece != enyo::no_piece_type) {
+        delta.rem[delta.r++] = Network::FeatureIdx(
+            captured_piece, ~mover, captured_sq, king_sq_before, side);
     }
 }
 
@@ -165,11 +212,21 @@ void refresh_network_from_table(NNUE::Net & net,
             : NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
         append_feature_difference(delta, state.threats, threats[side]);
         state.threats = threats[side];
+        accumulator.threats[side].size = threats[side].size;
+        std::memcpy(accumulator.threats[side].values,
+                    threats[side].values.data(),
+                    threats[side].size * sizeof(NNUE::Stockfish::FeatureIndex));
+        accumulator.threats_valid[side] = 1;
     }
     if (Network::PAWN_PAIRS_ENABLED) {
         const auto pairs = Network::PawnPairActiveFeatures(board);
         append_feature_difference(delta, state.pawn_pairs, pairs[side]);
         state.pawn_pairs = pairs[side];
+        accumulator.pawn_pairs[side].size = pairs[side].size;
+        std::memcpy(accumulator.pawn_pairs[side].values,
+                    pairs[side].values.data(),
+                    pairs[side].size * sizeof(NNUE::Stockfish::FeatureIndex));
+        accumulator.pawn_pairs_valid[side] = 1;
     }
 
     Network::ApplyDelta(state.values, state.values, &delta);
@@ -737,6 +794,9 @@ bool Net::try_network_eager_move(enyo::Move move,
 {
     if (!use_network() || currentAccumulator == 0)
         return false;
+    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED
+        || Network::PAWN_PAIRS_ENABLED)
+        return false;
     if (move.src_piece() == enyo::king
      && Network::MoveRequiresRefresh(
             enyo::king,
@@ -822,6 +882,79 @@ void Net::ensure_network(enyo::Board &board)
 
     if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED
         || Network::PAWN_PAIRS_ENABLED) {
+        Network::Accumulator & current = network_accumulator_stack[currentAccumulator];
+
+        if (current.correct[enyo::white] && current.correct[enyo::black])
+            return;
+
+        if (currentAccumulator > 0) {
+            const Network::Accumulator & parent =
+                network_accumulator_stack[currentAccumulator - 1];
+            const bool parent_ok =
+                parent.correct[enyo::white] && parent.correct[enyo::black]
+                && (!( Network::FULL_THREATS_ENABLED
+                    || Network::SLIDER_XRAY_THREATS_ENABLED)
+                    || (parent.threats_valid[enyo::white]
+                     && parent.threats_valid[enyo::black]))
+                && (!Network::PAWN_PAIRS_ENABLED
+                    || (parent.pawn_pairs_valid[enyo::white]
+                     && parent.pawn_pairs_valid[enyo::black]));
+
+            const enyo::Move move{current.move};
+            if (parent_ok && move) {
+                // Compute extra features once for both sides.
+                using AF = NNUE::Stockfish::FullThreats::ActiveFeatures;
+                std::array<AF, 2> cur_threats{};
+                if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
+                    cur_threats = Network::SLIDER_XRAY_THREATS_ENABLED
+                        ? NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board)
+                        : NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
+                }
+                std::array<NNUE::Stockfish::FeatureList<64>, 2> cur_pairs{};
+                if (Network::PAWN_PAIRS_ENABLED)
+                    cur_pairs = Network::PawnPairActiveFeatures(board);
+
+                for (auto side : {enyo::white, enyo::black}) {
+                    if (current.correct[side])
+                        continue;
+
+                    if (Network::MoveRequiresRefresh(
+                            move.src_piece(), move.src_sq(), move.dst_sq(), side)) {
+                        refresh_network(board, side);
+                        continue;
+                    }
+
+                    Network::Delta delta;
+                    append_move_delta_for_side(delta, current, board, side);
+
+                    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
+                        append_feature_difference(delta, parent.threats[side], cur_threats[side]);
+                        current.threats[side].size = cur_threats[side].size;
+                        std::memcpy(current.threats[side].values,
+                                    cur_threats[side].values.data(),
+                                    cur_threats[side].size * sizeof(NNUE::Stockfish::FeatureIndex));
+                        current.threats_valid[side] = 1;
+                    }
+                    if (Network::PAWN_PAIRS_ENABLED) {
+                        append_feature_difference(delta, parent.pawn_pairs[side], cur_pairs[side]);
+                        current.pawn_pairs[side].size = cur_pairs[side].size;
+                        std::memcpy(current.pawn_pairs[side].values,
+                                    cur_pairs[side].values.data(),
+                                    cur_pairs[side].size * sizeof(NNUE::Stockfish::FeatureIndex));
+                        current.pawn_pairs_valid[side] = 1;
+                    }
+
+                    Network::ApplyDelta(
+                        current.values[side], parent.values[side], &delta);
+                    Network::ApplyPsqtDelta(
+                        current.psqt[side], parent.psqt[side], &delta);
+                    current.correct[side] = 1;
+                }
+                invalidate_network_eval(current);
+                return;
+            }
+        }
+
         refresh_network(board);
         return;
     }
