@@ -53,6 +53,15 @@ TEST(nnue, slider_xray_feature_indices_match_trainer) {
     }
 }
 
+TEST(nnue, full_threats_match_stockfish_pawn_contract) {
+    Board board{"4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 1"};
+    const auto features = NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
+
+    EXPECT_EQ(NNUE::Stockfish::FullThreats::dimensions, 59'808);
+    EXPECT_EQ(features[white].size, 0);
+    EXPECT_EQ(features[black].size, 0);
+}
+
 template<Color Us>
 bool full_threat_delta_matches_refresh(Board board, Move move) {
     using namespace NNUE::Stockfish;

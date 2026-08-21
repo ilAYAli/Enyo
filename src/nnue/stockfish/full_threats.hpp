@@ -10,9 +10,9 @@ class Board;
 
 namespace NNUE::Stockfish::FullThreats {
 
-inline constexpr uint32_t hash_value = 0x8f234cb8u;
-inline constexpr FeatureIndex dimensions = 60720;
-inline constexpr size_t max_active_features = 128;
+inline constexpr uint32_t hash_value = 0x2e6b9d04u;
+inline constexpr FeatureIndex dimensions = 59808;
+inline constexpr size_t max_active_features = 256;
 using ActiveFeatures = FeatureList<max_active_features>;
 
 // The changed subset of a sorted active-feature list.  This is deliberately

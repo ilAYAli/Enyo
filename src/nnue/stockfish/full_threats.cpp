@@ -17,12 +17,12 @@ namespace NNUE::Stockfish::FullThreats {
 namespace {
 
 constexpr std::array<int, piece_count> valid_targets = {
-    0, 6, 10, 8, 8, 10, 0, 0,
-    0, 6, 10, 8, 8, 10, 0, 0,
+    0, 4, 10, 8, 8, 10, 0, 0,
+    0, 4, 10, 8, 8, 10, 0, 0,
 };
 
 constexpr int target_map[6][6] = {
-    { 0,  1, -1,  2, -1, -1},
+    {-1,  0, -1,  1, -1, -1},
     { 0,  1,  2,  3,  4, -1},
     { 0,  1,  2,  3, -1, -1},
     { 0,  1,  2,  3, -1, -1},
@@ -96,12 +96,12 @@ uint64_t SliderAttacks(int piece_type, int square, uint64_t occupied) {
     return attacks;
 }
 
-uint64_t PawnPushOrAttacks(int color, int square) {
+uint64_t PawnAttacks(int color, int square) {
     const int file = square % 8;
     const int rank = square / 8;
     const int rank_delta = color == enyo::white ? 1 : -1;
     uint64_t attacks = 0;
-    for (const int file_delta : {-1, 0, 1}) {
+    for (const int file_delta : {-1, 1}) {
         const int target_file = file + file_delta;
         const int target_rank = rank + rank_delta;
         if (on_board(target_file, target_rank))
@@ -113,7 +113,7 @@ uint64_t PawnPushOrAttacks(int color, int square) {
 uint64_t PseudoAttacks(uint8_t piece, int square) {
     const int piece_type = PieceType(piece);
     if (piece_type == enyo::pawn)
-        return PawnPushOrAttacks(PieceColor(piece), square);
+        return PawnAttacks(PieceColor(piece), square);
     if (piece_type == enyo::knight || piece_type == enyo::king)
         return LeaperAttacks(piece_type, square);
     return SliderAttacks(piece_type, square, 0);
@@ -208,14 +208,11 @@ struct IncrementalFeatures {
     }
 };
 
-bool IsThreatTarget(enyo::PieceType attacker, enyo::PieceType attacked,
-                    bool pawn_push) {
+bool IsThreatTarget(enyo::PieceType attacker, enyo::PieceType attacked) {
     if (attacked == enyo::king || attacked == enyo::no_piece_type)
         return false;
     if (attacker == enyo::pawn)
-        return pawn_push ? attacked == enyo::pawn
-                         : (attacked == enyo::pawn || attacked == enyo::knight
-                            || attacked == enyo::rook);
+        return attacked == enyo::knight || attacked == enyo::rook;
     if (attacker == enyo::bishop || attacker == enyo::rook)
         return attacked != enyo::queen;
     return true; // knight and queen attack every non-king target.
@@ -258,9 +255,9 @@ std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
     const auto both = [&](enyo::PieceType piece) {
         return board.pt_bb[enyo::white][piece] | board.pt_bb[enyo::black][piece];
     };
-    const uint64_t pawn_targets =
-        both(enyo::pawn) | both(enyo::knight) | both(enyo::rook);
-    const uint64_t minor_slider_targets = pawn_targets | both(enyo::bishop);
+    const uint64_t pawn_targets = both(enyo::knight) | both(enyo::rook);
+    const uint64_t minor_slider_targets =
+        both(enyo::pawn) | pawn_targets | both(enyo::bishop);
     const uint64_t queen_targets = minor_slider_targets | both(enyo::queen);
 
     const int king_square[2] = {
@@ -302,12 +299,6 @@ std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
                     continue;
                 const int to = target_rank * 8 + target_file;
                 if (pawn_targets & (uint64_t{1} << to))
-                    emit(pawn, from, to);
-            }
-
-            if (on_board(file, target_rank)) {
-                const int to = target_rank * 8 + file;
-                if (board.pt_mb[to] == enyo::pawn)
                     emit(pawn, from, to);
             }
         }
@@ -497,9 +488,9 @@ void UpdateActiveFeaturesIncrementally(
             return;
         if (!slider_can_change(from, attacker.type))
             return;
-        const auto emit = [&](enyo::square_t to, bool pawn_push = false) {
+        const auto emit = [&](enyo::square_t to) {
             const PieceOnSquare attacked = before ? before_piece_at(to) : after_piece_at(to);
-            if (!attacked || !IsThreatTarget(attacker.type, attacked.type, pawn_push))
+            if (!attacked || !IsThreatTarget(attacker.type, attacked.type))
                 return;
             const uint8_t attacker_sf = ToStockfishPiece(attacker.color, attacker.type);
             const uint8_t attacked_sf = ToStockfishPiece(attacked.color, attacked.type);
@@ -522,7 +513,6 @@ void UpdateActiveFeaturesIncrementally(
                 if (target_file >= 0 && target_file < 8)
                     emit(static_cast<enyo::square_t>(rank * 8 + target_file));
             }
-            emit(static_cast<enyo::square_t>(rank * 8 + file), true);
             return;
         }
 
