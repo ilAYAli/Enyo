@@ -53,6 +53,87 @@ TEST(nnue, slider_xray_feature_indices_match_trainer) {
     }
 }
 
+template<Color Us>
+bool full_threat_delta_matches_refresh(Board board, Move move) {
+    using namespace NNUE::Stockfish;
+    using namespace NNUE::Stockfish::FullThreats;
+
+    const auto before = GetActiveFeatures(board);
+    std::array<std::array<FeatureIndex, max_active_features>, 2> values{};
+    std::array<size_t, 2> sizes{};
+    for (int side = white; side <= black; ++side) {
+        sizes[side] = before[side].size;
+        std::memcpy(values[side].data(), before[side].values.data(),
+                    before[side].size * sizeof(FeatureIndex));
+    }
+
+    enyo::PieceType captured = move.dst_piece();
+    square_t captured_square = move.dst_sq();
+    if (move.flags() == Move::Flags::enpassant) {
+        captured = pawn;
+        captured_square = static_cast<square_t>(move.dst_sq() + (Us == white ? -8 : 8));
+    }
+    apply_move<Us, true, false>(board, move, nullptr);
+
+    std::array<IncrementalDelta, 2> deltas;
+    UpdateActiveFeaturesIncrementally(
+        board, move, captured, captured_square,
+        {values[white].data(), values[black].data()},
+        {&sizes[white], &sizes[black]}, deltas);
+    const auto expected = GetActiveFeatures(board);
+    for (int side = white; side <= black; ++side) {
+        if (sizes[side] != expected[side].size)
+            return false;
+        for (size_t i = 0; i < sizes[side]; ++i)
+            if (values[side][i] != expected[side].values[i])
+                return false;
+    }
+    return true;
+}
+
+TEST(nnue, full_threat_incremental_delta_matches_refresh) {
+    {
+        Board board{"startpos"};
+        EXPECT_TRUE(full_threat_delta_matches_refresh<white>(
+            board, resolve_move<white>(board, pawn, e2, e4)));
+    }
+    {
+        Board board{"rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"};
+        EXPECT_TRUE(full_threat_delta_matches_refresh<white>(
+            board, resolve_move<white>(board, pawn, e4, d5)));
+    }
+    {
+        Board board{"rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"};
+        Move ep{};
+        for (const auto move : generate_legal_moves<white>(board))
+            if (move.flags() == Move::Flags::enpassant)
+                ep = move;
+        ASSERT_TRUE(ep);
+        EXPECT_TRUE(full_threat_delta_matches_refresh<white>(board, ep));
+    }
+    {
+        Board board{"1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1"};
+        Move promotion{};
+        for (const auto move : generate_legal_moves<white>(board)) {
+            if (move.flags() == Move::Flags::promote && move.dst_sq() == b8
+                && move.promo_piece() == queen)
+                promotion = move;
+        }
+        ASSERT_TRUE(promotion);
+        EXPECT_TRUE(full_threat_delta_matches_refresh<white>(board, promotion));
+    }
+    {
+        Board board{"r3k2r/pppqppbp/2np1np1/8/8/2NP1NP1/PPPQPPBP/R3K2R w KQkq - 0 1"};
+        Move castle{};
+        for (const auto move : generate_legal_moves<white>(board)) {
+            if (move.flags() == Move::Flags::castle && move.dst_sq() < move.src_sq())
+                castle = move;
+        }
+        ASSERT_TRUE(castle);
+        EXPECT_TRUE(full_threat_delta_matches_refresh<white>(board, castle));
+    }
+}
+
 std::string get_default_config_file_path() {
     const char * home_directory = getenv("HOME");
     if (home_directory) {

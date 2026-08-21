@@ -10,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 
 namespace NNUE::Stockfish::FullThreats {
@@ -184,6 +185,42 @@ const IndexTables & Tables() {
     return tables;
 }
 
+struct PieceOnSquare {
+    enyo::Color color = enyo::white;
+    enyo::PieceType type = enyo::no_piece_type;
+
+    explicit operator bool() const { return type != enyo::no_piece_type; }
+};
+
+// Unlike FeatureList, local deltas do not need their backing arrays cleared.
+// Keeping this trivial avoids zeroing 2 KB on every accumulator update.
+struct IncrementalFeatures {
+    FeatureIndex values[max_active_features];
+    size_t size;
+
+    void push(FeatureIndex index) {
+        assert(size < max_active_features);
+        values[size++] = index;
+    }
+
+    void sort() {
+        std::sort(values, values + size);
+    }
+};
+
+bool IsThreatTarget(enyo::PieceType attacker, enyo::PieceType attacked,
+                    bool pawn_push) {
+    if (attacked == enyo::king || attacked == enyo::no_piece_type)
+        return false;
+    if (attacker == enyo::pawn)
+        return pawn_push ? attacked == enyo::pawn
+                         : (attacked == enyo::pawn || attacked == enyo::knight
+                            || attacked == enyo::rook);
+    if (attacker == enyo::bishop || attacker == enyo::rook)
+        return attacked != enyo::queen;
+    return true; // knight and queen attack every non-king target.
+}
+
 } // namespace
 
 FeatureIndex MakeIndex(
@@ -312,6 +349,236 @@ std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
     features[enyo::white].sort();
     features[enyo::black].sort();
     return features;
+}
+
+void UpdateActiveFeaturesIncrementally(
+    const enyo::Board & board,
+    enyo::Move move,
+    enyo::PieceType captured_piece,
+    enyo::square_t captured_square,
+    const std::array<FeatureIndex *, 2> current_values,
+    const std::array<size_t *, 2> current_sizes,
+    std::array<IncrementalDelta, 2> & deltas)
+{
+    for (auto & delta : deltas) {
+        delta.removed_size = 0;
+        delta.added_size = 0;
+    }
+    const enyo::Color mover = move.src_color();
+    const enyo::square_t src = move.src_sq();
+    const enyo::square_t dst = move.dst_sq();
+    const bool capture = captured_piece != enyo::no_piece_type;
+    const auto src_bb = uint64_t{1} << src;
+    const auto dst_bb = uint64_t{1} << dst;
+    const uint64_t occ_after = board.color_bb[enyo::white] | board.color_bb[enyo::black];
+    uint64_t occ_before = (occ_after | src_bb) & ~dst_bb;
+    if (capture)
+        occ_before |= uint64_t{1} << captured_square;
+
+    enyo::square_t rook_from = enyo::nosquare;
+    enyo::square_t rook_to = enyo::nosquare;
+    if (move.flags() == enyo::Move::Flags::castle) {
+        const bool kingside = dst < src;
+        rook_from = mover == enyo::white
+            ? (kingside ? enyo::h1 : enyo::a1)
+            : (kingside ? enyo::h8 : enyo::a8);
+        rook_to = mover == enyo::white
+            ? (kingside ? enyo::f1 : enyo::d1)
+            : (kingside ? enyo::f8 : enyo::d8);
+        occ_before = (occ_before | (uint64_t{1} << rook_from))
+            & ~(uint64_t{1} << rook_to);
+    }
+
+    const auto after_piece_at = [&](enyo::square_t sq) {
+        if ((board.color_bb[enyo::white] >> sq) & 1)
+            return PieceOnSquare{enyo::white, board.pt_mb[sq]};
+        if ((board.color_bb[enyo::black] >> sq) & 1)
+            return PieceOnSquare{enyo::black, board.pt_mb[sq]};
+        return PieceOnSquare{};
+    };
+    const auto before_piece_at = [&](enyo::square_t sq) {
+        if (sq == src)
+            return PieceOnSquare{mover, move.src_piece()};
+        if (capture && sq == captured_square)
+            return PieceOnSquare{~mover, captured_piece};
+        if (rook_from != enyo::nosquare && sq == rook_from)
+            return PieceOnSquare{mover, enyo::rook};
+        if (sq == dst || (rook_to != enyo::nosquare && sq == rook_to))
+            return PieceOnSquare{};
+        return after_piece_at(sq);
+    };
+
+    const auto king_square = [&](enyo::Color side, bool before) {
+        if (before && mover == side && move.src_piece() == enyo::king)
+            return ToStockfishSquare(src);
+        return ToStockfishSquare(static_cast<enyo::square_t>(
+            enyo::lsb(board.pt_bb[side][enyo::king])));
+    };
+    const std::array<int, 2> king_before = {
+        king_square(enyo::white, true), king_square(enyo::black, true)};
+    const std::array<int, 2> king_after = {
+        king_square(enyo::white, false), king_square(enyo::black, false)};
+
+    // Only attackers that are on a changed target square or can attack one of
+    // those squares can have a different feature contribution.
+    uint64_t candidates = src_bb | dst_bb;
+    if (capture)
+        candidates |= uint64_t{1} << captured_square;
+    if (rook_from != enyo::nosquare)
+        candidates |= (uint64_t{1} << rook_from) | (uint64_t{1} << rook_to);
+
+    const uint64_t knights = board.pt_bb[enyo::white][enyo::knight]
+        | board.pt_bb[enyo::black][enyo::knight];
+    const uint64_t bishops_queens = (board.pt_bb[enyo::white][enyo::bishop]
+        | board.pt_bb[enyo::black][enyo::bishop]
+        | board.pt_bb[enyo::white][enyo::queen]
+        | board.pt_bb[enyo::black][enyo::queen]);
+    const uint64_t rooks_queens = (board.pt_bb[enyo::white][enyo::rook]
+        | board.pt_bb[enyo::black][enyo::rook]
+        | board.pt_bb[enyo::white][enyo::queen]
+        | board.pt_bb[enyo::black][enyo::queen]);
+
+    std::array<enyo::square_t, 5> changed = {src, dst, captured_square, rook_from, rook_to};
+    const size_t changed_count = rook_from == enyo::nosquare ? (capture ? 3u : 2u) : 5u;
+    for (size_t i = 0; i < changed_count; ++i) {
+        const auto square = changed[i];
+        const int file = square % 8;
+        const int rank = square / 8;
+        candidates |= enyo::knight_attack_table[square] & knights;
+        for (const auto color : {enyo::white, enyo::black}) {
+            const int from_rank = rank - (color == enyo::white ? 1 : -1);
+            if (from_rank < 0 || from_rank >= 8)
+                continue;
+            for (const int file_delta : {-1, 0, 1}) {
+                const int from_file = file + file_delta;
+                if (from_file >= 0 && from_file < 8) {
+                    const auto from = static_cast<enyo::square_t>(from_rank * 8 + from_file);
+                    if ((board.pt_bb[color][enyo::pawn] >> from) & 1)
+                        candidates |= uint64_t{1} << from;
+                }
+            }
+        }
+        candidates |= enyo::get_bishop_attacks(square, 0) & bishops_queens;
+        candidates |= enyo::get_rook_attacks(square, 0) & rooks_queens;
+    }
+
+    const auto slider_can_change = [&](enyo::square_t from, enyo::PieceType type) {
+        if (type != enyo::bishop && type != enyo::rook && type != enyo::queen)
+            return true;
+        for (size_t i = 0; i < changed_count; ++i) {
+            const auto through = changed[i];
+            if (from == through)
+                return true;
+            const uint64_t line = board.line_bb[from][through];
+            if (!line)
+                continue;
+            const uint64_t between = board.between_bb[from][through];
+            const bool diagonal = (enyo::get_bishop_attacks(from, 0) >> through) & 1;
+            if ((diagonal && type == enyo::rook) || (!diagonal && type == enyo::bishop))
+                continue;
+            if (!(between & occ_before) || !(between & occ_after))
+                return true;
+        }
+        return false;
+    };
+
+    std::array<IncrementalFeatures, 2> previous;
+    std::array<IncrementalFeatures, 2> next;
+    for (int side = enyo::white; side <= enyo::black; ++side) {
+        previous[side].size = 0;
+        next[side].size = 0;
+    }
+    const auto add_contribution = [&](PieceOnSquare attacker,
+                                      enyo::square_t from,
+                                      uint64_t occupied,
+                                      bool before,
+                                      std::array<IncrementalFeatures, 2> & features) {
+        if (!attacker || attacker.type == enyo::king)
+            return;
+        if (!slider_can_change(from, attacker.type))
+            return;
+        const auto emit = [&](enyo::square_t to, bool pawn_push = false) {
+            const PieceOnSquare attacked = before ? before_piece_at(to) : after_piece_at(to);
+            if (!attacked || !IsThreatTarget(attacker.type, attacked.type, pawn_push))
+                return;
+            const uint8_t attacker_sf = ToStockfishPiece(attacker.color, attacker.type);
+            const uint8_t attacked_sf = ToStockfishPiece(attacked.color, attacked.type);
+            for (int side = enyo::white; side <= enyo::black; ++side) {
+                const FeatureIndex index = MakeIndex(
+                    static_cast<enyo::Color>(side), attacker_sf, from ^ 7, to ^ 7,
+                    attacked_sf, before ? king_before[side] : king_after[side]);
+                if (index < dimensions)
+                    features[side].push(index);
+            }
+        };
+
+        if (attacker.type == enyo::pawn) {
+            const int file = from % 8;
+            const int rank = from / 8 + (attacker.color == enyo::white ? 1 : -1);
+            if (rank < 0 || rank >= 8)
+                return;
+            for (const int file_delta : {-1, 1}) {
+                const int target_file = file + file_delta;
+                if (target_file >= 0 && target_file < 8)
+                    emit(static_cast<enyo::square_t>(rank * 8 + target_file));
+            }
+            emit(static_cast<enyo::square_t>(rank * 8 + file), true);
+            return;
+        }
+
+        uint64_t attacks = 0;
+        if (attacker.type == enyo::knight)
+            attacks = enyo::knight_attack_table[from];
+        else if (attacker.type == enyo::bishop)
+            attacks = enyo::get_bishop_attacks(from, occupied);
+        else if (attacker.type == enyo::rook)
+            attacks = enyo::get_rook_attacks(from, occupied);
+        else
+            attacks = enyo::get_bishop_attacks(from, occupied)
+                | enyo::get_rook_attacks(from, occupied);
+        while (attacks)
+            emit(static_cast<enyo::square_t>(enyo::pop_lsb(attacks)));
+    };
+
+    uint64_t pending = candidates;
+    while (pending) {
+        const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(pending));
+        add_contribution(before_piece_at(from), from, occ_before, true, previous);
+        add_contribution(after_piece_at(from), from, occ_after, false, next);
+    }
+
+    for (int side = enyo::white; side <= enyo::black; ++side) {
+        previous[side].sort();
+        next[side].sort();
+        auto * values = current_values[side];
+        size_t & size = *current_sizes[side];
+        size_t old_index = 0;
+        size_t new_index = 0;
+        while (old_index < previous[side].size || new_index < next[side].size) {
+            if (new_index == next[side].size
+                || (old_index < previous[side].size
+                    && previous[side].values[old_index] < next[side].values[new_index])) {
+                const FeatureIndex index = previous[side].values[old_index++];
+                const auto it = std::lower_bound(values, values + size, index);
+                assert(it != values + size && *it == index);
+                std::memmove(it, it + 1, (values + size - it - 1) * sizeof(*values));
+                --size;
+                deltas[side].removed[deltas[side].removed_size++] = index;
+            } else if (old_index == previous[side].size
+                       || next[side].values[new_index] < previous[side].values[old_index]) {
+                const FeatureIndex index = next[side].values[new_index++];
+                const auto it = std::lower_bound(values, values + size, index);
+                assert(size < max_active_features);
+                std::memmove(it + 1, it, (values + size - it) * sizeof(*values));
+                *it = index;
+                ++size;
+                deltas[side].added[deltas[side].added_size++] = index;
+            } else {
+                ++old_index;
+                ++new_index;
+            }
+        }
+    }
 }
 
 std::array<ActiveFeatures, 2> GetSliderXrayActiveFeatures(const enyo::Board & board) {

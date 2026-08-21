@@ -902,14 +902,31 @@ void Net::ensure_network(enyo::Board &board)
 
             const enyo::Move move{current.move};
             if (parent_ok && move) {
-                // Compute extra features once for both sides.
-                using AF = NNUE::Stockfish::FullThreats::ActiveFeatures;
-                std::array<AF, 2> cur_threats{};
-                if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
-                    cur_threats = Network::SLIDER_XRAY_THREATS_ENABLED
-                        ? NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board)
-                        : NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
+                std::array<NNUE::Stockfish::FullThreats::IncrementalDelta, 2>
+                    full_threat_deltas;
+                if (Network::FULL_THREATS_ENABLED) {
+                    for (auto side : {enyo::white, enyo::black}) {
+                        current.threats[side].size = parent.threats[side].size;
+                        std::memcpy(current.threats[side].values,
+                                    parent.threats[side].values,
+                                    parent.threats[side].size
+                                        * sizeof(NNUE::Stockfish::FeatureIndex));
+                    }
+                    NNUE::Stockfish::FullThreats::UpdateActiveFeaturesIncrementally(
+                        board,
+                        move,
+                        packed_network_capture_piece(current.captured),
+                        packed_network_capture_square(current.captured),
+                        {current.threats[enyo::white].values,
+                         current.threats[enyo::black].values},
+                        {&current.threats[enyo::white].size,
+                         &current.threats[enyo::black].size},
+                        full_threat_deltas);
                 }
+                using AF = NNUE::Stockfish::FullThreats::ActiveFeatures;
+                std::array<AF, 2> cur_xray_threats{};
+                if (Network::SLIDER_XRAY_THREATS_ENABLED)
+                    cur_xray_threats = NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board);
                 std::array<NNUE::Stockfish::FeatureList<64>, 2> cur_pairs{};
                 if (Network::PAWN_PAIRS_ENABLED)
                     cur_pairs = Network::PawnPairActiveFeatures(board);
@@ -927,12 +944,20 @@ void Net::ensure_network(enyo::Board &board)
                     Network::Delta delta;
                     append_move_delta_for_side(delta, current, board, side);
 
-                    if (Network::FULL_THREATS_ENABLED || Network::SLIDER_XRAY_THREATS_ENABLED) {
-                        append_feature_difference(delta, parent.threats[side], cur_threats[side]);
-                        current.threats[side].size = cur_threats[side].size;
+                    if (Network::FULL_THREATS_ENABLED) {
+                        for (size_t i = 0; i < full_threat_deltas[side].removed_size; ++i)
+                            delta.rem[delta.r++] = Network::ThreatFeatureIdx(
+                                full_threat_deltas[side].removed[i]);
+                        for (size_t i = 0; i < full_threat_deltas[side].added_size; ++i)
+                            delta.add[delta.a++] = Network::ThreatFeatureIdx(
+                                full_threat_deltas[side].added[i]);
+                        current.threats_valid[side] = 1;
+                    } else if (Network::SLIDER_XRAY_THREATS_ENABLED) {
+                        append_feature_difference(delta, parent.threats[side], cur_xray_threats[side]);
+                        current.threats[side].size = cur_xray_threats[side].size;
                         std::memcpy(current.threats[side].values,
-                                    cur_threats[side].values.data(),
-                                    cur_threats[side].size * sizeof(NNUE::Stockfish::FeatureIndex));
+                                    cur_xray_threats[side].values.data(),
+                                    cur_xray_threats[side].size * sizeof(NNUE::Stockfish::FeatureIndex));
                         current.threats_valid[side] = 1;
                     }
                     if (Network::PAWN_PAIRS_ENABLED) {
