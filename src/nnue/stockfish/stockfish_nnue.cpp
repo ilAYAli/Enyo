@@ -22,7 +22,7 @@ uint64_t model_generation = 0;
 
 struct PerspectiveFeatures {
     HalfKAv2Hm::ActiveFeatures halfka;
-    FullThreats::ActiveFeatures threats;
+    ThreatFeatures threats;
 };
 
 struct PlyState {
@@ -61,7 +61,8 @@ void ApplyFeatureDifference(
 void GetFeatures(
     const enyo::Board & board, std::array<PerspectiveFeatures, 2> & features)
 {
-    auto threats = FullThreats::GetActiveFeatures(board);
+    std::array<ThreatFeatures, 2> threats;
+    active_model->GetThreatFeatures(board, threats);
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
         const auto color = static_cast<enyo::Color>(perspective);
         features[color].halfka = HalfKAv2Hm::GetActiveFeatures(board, color);
@@ -148,6 +149,10 @@ void Disable() {
 
 bool Enabled() {
     return active_model != nullptr;
+}
+
+bool UsesPawnPairs() {
+    return active_model && active_model->uses_pawn_pairs();
 }
 
 uint64_t Generation() {

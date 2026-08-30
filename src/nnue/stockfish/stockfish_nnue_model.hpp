@@ -2,7 +2,9 @@
 
 #include "full_threats.hpp"
 #include "halfka_v2_hm.hpp"
+#include "legacy_full_threats.hpp"
 #include "nnue/load_result.hpp"
+#include "pawn_pairs.hpp"
 #include "stockfish_types.hpp"
 
 #include <array>
@@ -11,6 +13,8 @@
 #include <vector>
 
 namespace NNUE::Stockfish {
+
+using ThreatFeatures = FeatureList<FullThreats::max_active_features>;
 
 struct PerspectiveAccumulator {
     alignas(64) std::array<int16_t, hidden_size> values{};
@@ -39,8 +43,8 @@ enum class ArchitectureVariant {
 
 // One node's accumulator changes for one feature family.
 struct FeatureDeltaList {
-    std::array<FeatureIndex, 128> added{};
-    std::array<FeatureIndex, 128> removed{};
+    std::array<FeatureIndex, FullThreats::max_active_features> added{};
+    std::array<FeatureIndex, FullThreats::max_active_features> removed{};
     size_t added_size = 0;
     size_t removed_size = 0;
 
@@ -51,6 +55,12 @@ struct FeatureDeltaList {
 class Model {
 public:
     LoadResult Load(const char * path);
+
+    void GetThreatFeatures(
+        const enyo::Board & board,
+        std::array<ThreatFeatures, 2> & features) const;
+
+    bool uses_pawn_pairs() const;
 
     void Reset(PerspectiveAccumulator & accumulator) const;
     void UpdateHalfKa(
@@ -72,6 +82,12 @@ public:
     const std::string & description() const { return description_; }
 
 private:
+    enum class FeatureVariant {
+        current,
+        legacy,
+        current_with_pairs,
+    };
+
     std::array<int16_t, hidden_size> biases_{};
     std::vector<int16_t> halfka_weights_;
     std::vector<int8_t> threat_weights_;
@@ -79,12 +95,17 @@ private:
     std::vector<int32_t> threat_psqt_weights_;
     std::array<LayerStack, output_buckets> layers_{};
     ArchitectureVariant architecture_ = ArchitectureVariant::sfnnv15;
+    FeatureVariant feature_variant_ = FeatureVariant::current;
     std::string description_;
 };
 
 inline constexpr uint32_t format_version = 0x6A448AFAu;
 uint32_t FeatureTransformerHash();
+uint32_t LegacyFeatureTransformerHash();
 uint32_t ArchitectureHash();
 uint32_t NetworkHash();
+uint32_t LegacyNetworkHash();
+uint32_t PawnPairFeatureTransformerHash();
+uint32_t PawnPairNetworkHash();
 
 } // namespace NNUE::Stockfish

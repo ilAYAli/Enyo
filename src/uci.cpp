@@ -195,12 +195,8 @@ void log_legacy_evaluator(
         source, path, realpath_suffix, sha256, HIDDEN_SIZE, BUCKETS);
 }
 
-// Lets failed nnue_file retries skip re-parsing the embedded blob.
-bool embedded_eval_active = false;
-
 void load_embedded_default_eval()
 {
-    embedded_eval_active = true;
     const auto enyo = Network::LoadEnyoNetwork(
         NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize());
     if (enyo.status == NNUE::LoadStatus::loaded) {
@@ -234,21 +230,16 @@ void load_embedded_default_eval()
     std::exit(EXIT_FAILURE);
 }
 
-// Never exit() on a bad nnue_file: supervisors turn that into a crash loop.
-// Falls back to the embedded net and returns false so each search retries.
-// eval_state_dirty: the failing loader clobbered evaluator state first.
-bool reject_eval_file(
-    const std::string & path, std::string_view reason, bool eval_state_dirty = true)
+[[noreturn]] bool reject_eval_file(
+    const std::string & path, std::string_view reason)
 {
     const auto msg = std::format(
-        "info string ERROR: nnue_file '{}' {}; falling back to embedded default.nn\n",
+        "info string ERROR: nnue_file '{}' {}; terminating\n",
         path, reason);
     std::print("{}", msg);
     std::fflush(stdout);
     eventlog::log<eventlog::Log::error>("{}", msg);
-    if (eval_state_dirty || !embedded_eval_active)
-        load_embedded_default_eval();
-    return false;
+    std::exit(EXIT_FAILURE);
 }
 
 bool load_eval_file(const std::string & value)
@@ -262,7 +253,7 @@ bool load_eval_file(const std::string & value)
     const auto path = proven_path(raw_path);
     std::error_code ec;
     if (!fs::exists(raw_path, ec) || ec)
-        return reject_eval_file(path, "not found/readable", false);
+        return reject_eval_file(path, "not found/readable");
 
     // When the user supplies a symlink, log where it actually points.
     const auto realpath_suffix = [&]() -> std::string {
@@ -276,16 +267,15 @@ bool load_eval_file(const std::string & value)
 
     const auto size = fs::file_size(raw_path, ec);
     if (ec)
-        return reject_eval_file(path, "size check failed", false);
+        return reject_eval_file(path, "size check failed");
 
     const auto sha256 = sha256_file(raw_path);
     if (!sha256)
-        return reject_eval_file(path, "sha256 read failed", false);
+        return reject_eval_file(path, "sha256 read failed");
 
     const auto enyo = Network::LoadEnyoNetwork(path.c_str());
     if (enyo.status == NNUE::LoadStatus::loaded) {
         Network::Reckless::Clear();
-        embedded_eval_active = false;
         NNUE::Stockfish::Disable();
         Network::enabled = true;
         ucilog(
@@ -302,11 +292,12 @@ bool load_eval_file(const std::string & value)
     const auto stockfish = NNUE::Stockfish::LoadNetwork(path.c_str());
     if (stockfish.status == NNUE::LoadStatus::loaded) {
         Network::Reckless::Clear();
-        embedded_eval_active = false;
         Network::enabled = false;
         ucilog(
-            "info string evaluator=stockfish-nnue path='{}'{} sha256={} feature_set=HalfKAv2_hm+FullThreats hidden=1024 output_buckets=8 description='{}'\n",
-            path, realpath_suffix, *sha256, NNUE::Stockfish::Description());
+            "info string evaluator=stockfish-nnue path='{}'{} sha256={} feature_set=HalfKAv2_hm+FullThreats{} hidden=1024 output_buckets=8 description='{}'\n",
+            path, realpath_suffix, *sha256,
+            NNUE::Stockfish::UsesPawnPairs() ? "+PP_3Wide" : "",
+            NNUE::Stockfish::Description());
         return true;
     }
     if (stockfish.status == NNUE::LoadStatus::invalid)
@@ -315,7 +306,6 @@ bool load_eval_file(const std::string & value)
     const auto berserk = Network::LoadBerserkNetwork(path.c_str());
     if (berserk.status == NNUE::LoadStatus::loaded) {
         Network::Reckless::Clear();
-        embedded_eval_active = false;
         NNUE::Stockfish::Disable();
         Network::enabled = true;
         ucilog(
@@ -329,7 +319,6 @@ bool load_eval_file(const std::string & value)
 
     const auto reckless = Network::Reckless::LoadNetwork(path.c_str());
     if (reckless.status == NNUE::LoadStatus::loaded) {
-        embedded_eval_active = false;
         NNUE::Stockfish::Disable();
         Network::enabled = true;
         ucilog(
@@ -346,12 +335,11 @@ bool load_eval_file(const std::string & value)
         NNUE::Stockfish::Disable();
         if (!NNUE::Init(path))
             return reject_eval_file(path, "matched legacy network size but failed to load");
-        embedded_eval_active = false;
         log_legacy_evaluator("file", path, *sha256, realpath_suffix);
         return true;
     }
 
-    return reject_eval_file(path, std::format("has invalid size {} bytes", size), false);
+    return reject_eval_file(path, std::format("has invalid size {} bytes", size));
 }
 
 bool load_move_policy_file(const std::string & value)

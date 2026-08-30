@@ -2676,9 +2676,13 @@ TEST(network_model, material_head_features_are_normalized) {
 }
 
 TEST(stockfish_nnue, current_architecture_hash) {
-    EXPECT_EQ(NNUE::Stockfish::FeatureTransformerHash(), 0x6165ddc9U);
+    EXPECT_EQ(NNUE::Stockfish::FeatureTransformerHash(), 0x23f47eb0U);
     EXPECT_EQ(NNUE::Stockfish::ArchitectureHash(), 0x63337116U);
-    EXPECT_EQ(NNUE::Stockfish::NetworkHash(), 0x0256acdfU);
+    EXPECT_EQ(NNUE::Stockfish::NetworkHash(), 0x40c70fa6U);
+    EXPECT_EQ(NNUE::Stockfish::LegacyFeatureTransformerHash(), 0x6165ddc9U);
+    EXPECT_EQ(NNUE::Stockfish::LegacyNetworkHash(), 0x0256acdfU);
+    EXPECT_EQ(NNUE::Stockfish::PawnPairFeatureTransformerHash(), 0xcb685313U);
+    EXPECT_EQ(NNUE::Stockfish::PawnPairNetworkHash(), 0xa85b2205U);
 }
 
 TEST(stockfish_nnue, format_probe_distinguishes_invalid_from_unknown) {
@@ -2748,6 +2752,31 @@ TEST(stockfish_nnue, current_net_matches_reference_evaluations) {
         {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -461},
         {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 83},
         {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -204},
+    };
+
+    for (const auto & [fen, expected] : cases) {
+        Board board(fen);
+        NNUE::Stockfish::State state;
+        EXPECT_EQ(state.Evaluate(board, 0), expected) << fen;
+    }
+    NNUE::Stockfish::Disable();
+}
+
+TEST(stockfish_nnue, sfnnv16_net_matches_reference_evaluations) {
+    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_V16_TEST_FILE");
+    if (!path || !fs::exists(path))
+        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_V16_TEST_FILE is not available";
+
+    const auto loaded = NNUE::Stockfish::LoadNetwork(path);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    ASSERT_TRUE(NNUE::Stockfish::UsesPawnPairs());
+    Network::enabled = false;
+
+    constexpr std::pair<const char *, int> cases[] = {
+        {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0},
+        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -710},
+        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 57},
+        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -299},
     };
 
     for (const auto & [fen, expected] : cases) {

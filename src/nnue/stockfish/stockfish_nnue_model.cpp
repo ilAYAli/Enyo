@@ -358,6 +358,11 @@ uint32_t FeatureTransformerHash() {
     return hash ^ (hidden_size * 2);
 }
 
+uint32_t LegacyFeatureTransformerHash() {
+    uint32_t hash = RotateLeft(LegacyFullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
+    return hash ^ (hidden_size * 2);
+}
+
 uint32_t ArchitectureHash() {
     uint32_t hash = 0xEC42E90Du ^ (hidden_size * 2);
     hash = AffineHash(hash, 32);
@@ -369,6 +374,74 @@ uint32_t ArchitectureHash() {
 
 uint32_t NetworkHash() {
     return FeatureTransformerHash() ^ ArchitectureHash();
+}
+
+uint32_t LegacyNetworkHash() {
+    return LegacyFeatureTransformerHash() ^ ArchitectureHash();
+}
+
+uint32_t PawnPairFeatureTransformerHash() {
+    auto rotate_left = [](uint32_t value) {
+        return (value << 1) | (value >> 31);
+    };
+    uint32_t hash = 0;
+    hash = rotate_left(hash) ^ FullThreats::hash_value;
+    hash = rotate_left(hash) ^ PawnPairs::hash_value;
+    hash = rotate_left(hash) ^ HalfKAv2Hm::hash_value;
+    return hash ^ (hidden_size * 2);
+}
+
+uint32_t PawnPairNetworkHash() {
+    return PawnPairFeatureTransformerHash() ^ ArchitectureHash();
+}
+
+void Model::GetThreatFeatures(
+    const enyo::Board & board,
+    std::array<ThreatFeatures, 2> & features) const
+{
+    if (feature_variant_ == FeatureVariant::current) {
+        const auto current = FullThreats::GetActiveFeatures(board);
+        for (size_t perspective = 0; perspective < features.size(); ++perspective) {
+            features[perspective].size = current[perspective].size;
+            std::copy(
+                current[perspective].values.begin(),
+                current[perspective].values.begin()
+                    + static_cast<std::ptrdiff_t>(current[perspective].size),
+                features[perspective].values.begin());
+        }
+        return;
+    }
+
+    if (feature_variant_ == FeatureVariant::current_with_pairs) {
+        const auto current = FullThreats::GetActiveFeatures(board);
+        const auto pairs = PawnPairs::GetActiveFeatures(board);
+        for (size_t perspective = 0; perspective < features.size(); ++perspective) {
+            features[perspective].size = current[perspective].size;
+            std::copy(
+                current[perspective].values.begin(),
+                current[perspective].values.begin()
+                    + static_cast<std::ptrdiff_t>(current[perspective].size),
+                features[perspective].values.begin());
+            for (size_t i = 0; i < pairs[perspective].size; ++i)
+                features[perspective].push(pairs[perspective].values[i]);
+            features[perspective].sort();
+        }
+        return;
+    }
+
+    const auto legacy = LegacyFullThreats::GetActiveFeatures(board);
+    for (size_t perspective = 0; perspective < features.size(); ++perspective) {
+        features[perspective].size = legacy[perspective].size;
+        std::copy(
+            legacy[perspective].values.begin(),
+            legacy[perspective].values.begin()
+                + static_cast<std::ptrdiff_t>(legacy[perspective].size),
+            features[perspective].values.begin());
+    }
+}
+
+bool Model::uses_pawn_pairs() const {
+    return feature_variant_ == FeatureVariant::current_with_pairs;
 }
 
 LoadResult Model::Load(const char * path) {
@@ -386,7 +459,13 @@ LoadResult Model::Load(const char * path) {
     if (!reader.read_little_endian(network_hash, "Stockfish network hash")
         || !reader.read_little_endian(description_size, "Stockfish description size"))
         return {LoadStatus::invalid, reader.error()};
-    if (network_hash != NetworkHash())
+    if (network_hash == NetworkHash())
+        feature_variant_ = FeatureVariant::current;
+    else if (network_hash == LegacyNetworkHash())
+        feature_variant_ = FeatureVariant::legacy;
+    else if (network_hash == PawnPairNetworkHash())
+        feature_variant_ = FeatureVariant::current_with_pairs;
+    else
         return {LoadStatus::invalid, "unsupported Stockfish NNUE architecture hash"};
     if (description_size > 1 << 20)
         return {LoadStatus::invalid, "Stockfish NNUE description is too large"};
@@ -396,19 +475,54 @@ LoadResult Model::Load(const char * path) {
         return {LoadStatus::invalid, reader.error()};
 
     std::string error;
-    if (!ReadSectionHash(reader, FeatureTransformerHash(), "feature transformer hash", error))
+    const uint32_t feature_hash = feature_variant_ == FeatureVariant::current
+        ? FeatureTransformerHash()
+        : feature_variant_ == FeatureVariant::legacy
+            ? LegacyFeatureTransformerHash() : PawnPairFeatureTransformerHash();
+    const size_t threat_dimensions = feature_variant_ == FeatureVariant::current
+        ? FullThreats::dimensions
+        : feature_variant_ == FeatureVariant::legacy
+            ? LegacyFullThreats::dimensions
+            : FullThreats::dimensions + PawnPairs::dimensions;
+    if (!ReadSectionHash(reader, feature_hash, "feature transformer hash", error))
         return {LoadStatus::invalid, error};
 
     halfka_weights_.resize(static_cast<size_t>(HalfKAv2Hm::dimensions) * hidden_size);
-    threat_weights_.resize(static_cast<size_t>(FullThreats::dimensions) * hidden_size);
+    threat_weights_.resize(threat_dimensions * hidden_size);
     halfka_psqt_weights_.resize(static_cast<size_t>(HalfKAv2Hm::dimensions) * output_buckets);
-    threat_psqt_weights_.resize(static_cast<size_t>(FullThreats::dimensions) * output_buckets);
+    threat_psqt_weights_.resize(threat_dimensions * output_buckets);
 
-    if (!ReadLeb128<int16_t>(reader, biases_, error)
-        || !reader.read(threat_weights_.data(), threat_weights_.size(), "threat weights")
-        || !ReadLeb128<int32_t>(reader, threat_psqt_weights_, error)
-        || !ReadLeb128<int16_t>(reader, halfka_weights_, error)
-        || !ReadLeb128<int32_t>(reader, halfka_psqt_weights_, error))
+    if (!ReadLeb128<int16_t>(reader, biases_, error))
+        return {LoadStatus::invalid, error};
+
+    if (feature_variant_ == FeatureVariant::current_with_pairs) {
+        const size_t threat_size = FullThreats::dimensions * hidden_size;
+        const size_t pair_size = PawnPairs::dimensions * hidden_size;
+        if (!reader.read(threat_weights_.data(), threat_size, "threat weights"))
+            return {LoadStatus::invalid, reader.error()};
+        if (!ReadLeb128<int32_t>(
+                reader,
+                std::span<int32_t>{
+                    threat_psqt_weights_.data(), FullThreats::dimensions * output_buckets},
+                error))
+            return {LoadStatus::invalid, "threat PSQT weights: " + error};
+        if (!reader.read(threat_weights_.data() + threat_size, pair_size, "pawn-pair weights"))
+            return {LoadStatus::invalid, reader.error()};
+        if (!ReadLeb128<int32_t>(
+                reader,
+                std::span<int32_t>{
+                    threat_psqt_weights_.data() + FullThreats::dimensions * output_buckets,
+                    PawnPairs::dimensions * output_buckets},
+                error))
+            return {LoadStatus::invalid, "pawn-pair PSQT weights: " + error};
+        if (!ReadLeb128<int16_t>(reader, halfka_weights_, error))
+            return {LoadStatus::invalid, "halfka weights: " + error};
+        if (!ReadLeb128<int32_t>(reader, halfka_psqt_weights_, error))
+            return {LoadStatus::invalid, "halfka PSQT weights: " + error};
+    } else if (!reader.read(threat_weights_.data(), threat_weights_.size(), "threat weights")
+               || !ReadLeb128<int32_t>(reader, threat_psqt_weights_, error)
+               || !ReadLeb128<int16_t>(reader, halfka_weights_, error)
+               || !ReadLeb128<int32_t>(reader, halfka_psqt_weights_, error))
         return {LoadStatus::invalid, error.empty() ? reader.error() : error};
 
     constexpr size_t sfnnv14_layer_bytes = 35112;
