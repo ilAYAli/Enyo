@@ -7,23 +7,17 @@ JOBS="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)"
 
 cd "$REPO_ROOT"
 
-# Prefer Homebrew LLVM on macOS: newer tooling, provides llvm-profdata, and avoids
-# Apple ranlib incompatibilities with newer LLVM object files.
+# Use Apple clang on macOS. Homebrew LLVM 22.1.8 miscompiles the NNUE
+# accumulator updates at -O2 and above (wrong search trees on every net);
+# Apple clang + PGO is as fast as the last good LLVM build.
 CMAKE_COMPILER_ARGS=()
 if [[ "$(uname)" == "Darwin" ]]; then
-    for prefix in /opt/homebrew/opt/llvm /usr/local/opt/llvm; do
-        if [[ -x "$prefix/bin/clang++" ]]; then
-            CMAKE_COMPILER_ARGS=(
-                -DCMAKE_C_COMPILER="$prefix/bin/clang"
-                -DCMAKE_CXX_COMPILER="$prefix/bin/clang++"
-                -DCMAKE_AR="$prefix/bin/llvm-ar"
-                -DCMAKE_RANLIB="$prefix/bin/llvm-ranlib"
-            )
-            LLVM_PROFDATA="${LLVM_PROFDATA:-$prefix/bin/llvm-profdata}"
-            echo "==> compiler: $prefix/bin/clang++"
-            break
-        fi
-    done
+    CMAKE_COMPILER_ARGS=(
+        -DCMAKE_C_COMPILER=/usr/bin/clang
+        -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+    )
+    LLVM_PROFDATA="${LLVM_PROFDATA:-xcrun llvm-profdata}"
+    echo "==> compiler: $(/usr/bin/clang++ --version | head -1)"
 fi
 
 usage() { echo "Usage: $0 [--candidate] [--reference]"; }
