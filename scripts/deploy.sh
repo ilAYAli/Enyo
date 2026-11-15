@@ -7,17 +7,34 @@ JOBS="$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)"
 
 cd "$REPO_ROOT"
 
-# Use Apple clang on macOS. Homebrew LLVM 22.1.8 miscompiles the NNUE
-# accumulator updates at -O2 and above (wrong search trees on every net);
-# Apple clang + PGO is as fast as the last good LLVM build.
+# Homebrew LLVM 22.1.8 miscompiles the NNUE accumulator updates at -O2 and
+# above (wrong search trees on every net), so never pick up the unversioned
+# Homebrew llvm. Prefer llvm@21, which is correct and about 2% faster than
+# Apple clang with PGO; fall back to Apple clang. verify_nodes below checks
+# whichever compiler is used.
 CMAKE_COMPILER_ARGS=()
 if [[ "$(uname)" == "Darwin" ]]; then
-    CMAKE_COMPILER_ARGS=(
-        -DCMAKE_C_COMPILER=/usr/bin/clang
-        -DCMAKE_CXX_COMPILER=/usr/bin/clang++
-    )
-    LLVM_PROFDATA="${LLVM_PROFDATA:-xcrun llvm-profdata}"
-    echo "==> compiler: $(/usr/bin/clang++ --version | head -1)"
+    for prefix in /opt/homebrew/opt/llvm@21 /usr/local/opt/llvm@21; do
+        if [[ -x "$prefix/bin/clang++" ]]; then
+            CMAKE_COMPILER_ARGS=(
+                -DCMAKE_C_COMPILER="$prefix/bin/clang"
+                -DCMAKE_CXX_COMPILER="$prefix/bin/clang++"
+                -DCMAKE_AR="$prefix/bin/llvm-ar"
+                -DCMAKE_RANLIB="$prefix/bin/llvm-ranlib"
+            )
+            LLVM_PROFDATA="${LLVM_PROFDATA:-$prefix/bin/llvm-profdata}"
+            echo "==> compiler: $("$prefix/bin/clang++" --version | head -1)"
+            break
+        fi
+    done
+    if [[ ${#CMAKE_COMPILER_ARGS[@]} -eq 0 ]]; then
+        CMAKE_COMPILER_ARGS=(
+            -DCMAKE_C_COMPILER=/usr/bin/clang
+            -DCMAKE_CXX_COMPILER=/usr/bin/clang++
+        )
+        LLVM_PROFDATA="${LLVM_PROFDATA:-xcrun llvm-profdata}"
+        echo "==> compiler: $(/usr/bin/clang++ --version | head -1)"
+    fi
 fi
 
 usage() { echo "Usage: $0 [--candidate] [--reference]"; }
