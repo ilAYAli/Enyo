@@ -195,6 +195,20 @@ void log_legacy_evaluator(
         source, path, realpath_suffix, sha256, HIDDEN_SIZE, BUCKETS);
 }
 
+// Static evaluation for the side to move through whichever evaluator the
+// search is using: an Enyo/Berserk/Reckless network, a Stockfish network, or
+// the legacy 512-hidden net. The diagnostic commands used to call the legacy
+// evaluator unconditionally, which returns 0 once a network is loaded.
+Value active_static_eval(Board & b, NNUE::Net & nnue)
+{
+    if (Network::enabled
+        && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded()))
+        return static_cast<Value>(nnue.Evaluate2(b, b.side));
+    if (NNUE::Stockfish::Enabled())
+        return static_cast<Value>(nnue.EvaluateStockfish(b));
+    return static_cast<Value>(nnue.Evaluate(b.side));
+}
+
 void load_embedded_default_eval()
 {
     const auto enyo = Network::LoadEnyoNetwork(
@@ -687,9 +701,10 @@ int Uci::operator()(const std::string& command)
             // accept a side argument. This matches how NNUE is
             // actually called during search.
             if (side_token == "dump") {
+                ensure_eval_loaded();
                 SearchInfo si(b, 1);
                 const auto side = b.side;
-                const auto score = static_cast<Value>(si.nnue.Evaluate(side));
+                const auto score = active_static_eval(b, si.nnue);
 
                 std::vector<int> w_feats, bl_feats;
                 NNUE::feature_indices(b, white, w_feats);
@@ -718,21 +733,22 @@ int Uci::operator()(const std::string& command)
                 return 0;
             }
 
+            ensure_eval_loaded();
             SearchInfo si(b, 1);
             const auto side = side_token == "white"
                 ? white
                 : side_token == "black"
                     ? black
                     : b.side;
-            const auto score = static_cast<Value>(NNUE::Stockfish::Enabled()
-                ? si.nnue.EvaluateStockfish(b)
-                : si.nnue.Evaluate(side));
+            const auto stm_score = active_static_eval(b, si.nnue);
+            const auto score = side == b.side ? stm_score : static_cast<Value>(-stm_score);
             std::print("eval {}\n", score);
         } else if (token == "nnuecheck") {
+            ensure_eval_loaded();
             SearchInfo si(b, 1);
-            const auto inc = static_cast<Value>(si.nnue.Evaluate(b.side));
+            const auto inc = active_static_eval(b, si.nnue);
             si.nnue.refresh(si.board);
-            const auto full = static_cast<Value>(si.nnue.Evaluate(b.side));
+            const auto full = active_static_eval(b, si.nnue);
             std::print("nnue inc {} full {}\n", inc, full);
         } else if (token == "evalnet") {
             // Phase 4 (arch port): evaluate the current board through
