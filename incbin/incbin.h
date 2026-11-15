@@ -175,6 +175,10 @@
 #  define INCBIN_MANGLE          "_"
 #  define INCBIN_BYTE            ".byte "
 #  define INCBIN_TYPE(...)
+/* Mach-O splits a section into atoms at every global label, and the linker
+ * may reorder atoms. Mark the END and SIZE labels as alternate entries into
+ * the DATA atom so all three stay contiguous and `END - DATA` stays valid. */
+#  define INCBIN_ALT_ENTRY(NAME) ".alt_entry " INCBIN_MANGLE INCBIN_STRINGIZE(INCBIN_PREFIX) #NAME "\n"
 #else
 #  define INCBIN_SECTION         ".section " INCBIN_OUTPUT_SECTION "\n"
 #  define INCBIN_GLOBAL(NAME)    ".global " INCBIN_STRINGIZE(INCBIN_PREFIX) #NAME "\n"
@@ -269,6 +273,20 @@
 #define INCBIN_STYLE_STRING(TYPE) \
     INCBIN_STRINGIZE( \
         INCBIN_STYLE_IDENT(TYPE)) \
+
+#if !defined(INCBIN_ALT_ENTRY)
+#  define INCBIN_ALT_ENTRY(NAME)
+#endif
+
+/* Generate the alternate-entry directive for a label (Mach-O only). */
+#define INCBIN_ALT_ENTRY_LABEL(NAME, TYPE) \
+    INCBIN_INVOKE( \
+        INCBIN_ALT_ENTRY, \
+        INCBIN_CONCATENATE( \
+            NAME, \
+            INCBIN_INVOKE( \
+                INCBIN_STYLE_IDENT, \
+                TYPE)))
 
 /* Generate the global labels by indirectly invoking the macro with our style
  * type and concatenating the name against them. */
@@ -423,10 +441,12 @@
             INCBIN_MACRO " \"" FILENAME "\"\n" \
                 TERMINATOR \
             INCBIN_GLOBAL_LABELS(NAME, END) \
+            INCBIN_ALT_ENTRY_LABEL(NAME, END) \
             INCBIN_ALIGN_BYTE \
             INCBIN_MANGLE INCBIN_STRINGIZE(INCBIN_PREFIX) #NAME INCBIN_STYLE_STRING(END) ":\n" \
                 INCBIN_BYTE "1\n" \
             INCBIN_GLOBAL_LABELS(NAME, SIZE) \
+            INCBIN_ALT_ENTRY_LABEL(NAME, SIZE) \
             INCBIN_ALIGN_HOST \
             INCBIN_MANGLE INCBIN_STRINGIZE(INCBIN_PREFIX) #NAME INCBIN_STYLE_STRING(SIZE) ":\n" \
                 INCBIN_INT INCBIN_MANGLE INCBIN_STRINGIZE(INCBIN_PREFIX) #NAME INCBIN_STYLE_STRING(END) " - " \
