@@ -44,8 +44,8 @@ TEST(nnue, slider_xray_feature_indices_match_trainer) {
     Board board{"r3k2r/8/n7/p7/P7/8/8/R3K2R w KQkq - 0 1"};
     const auto features = NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board);
     const std::array<std::array<NNUE::Stockfish::FeatureIndex, 4>, 2> expected{{
-        {{11'418, 12'324, 43'462, 46'153}},
-        {{8'739, 11'418, 39'877, 46'153}},
+        {{10'962, 11'868, 42'550, 45'241}},
+        {{8'283, 10'962, 38'965, 45'241}},
     }};
     for (int perspective = white; perspective <= black; ++perspective) {
         ASSERT_EQ(features[perspective].size, expected[perspective].size());
