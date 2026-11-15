@@ -833,11 +833,25 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
         }
     }
 
+    // Reverse futility pruning: the static eval is so far above beta that a
+    // shallow search is not expected to bring it back down.
+    //   - Not in PV nodes, where the exact value matters.
+    //   - Not inside a singular verification search: that search asks
+    //     whether any move other than the TT move reaches singular_beta, and
+    //     a static cutoff would answer for the excluded move itself.
+    //   - Not when eval or beta is a mate or tablebase score; those are not
+    //     static evaluations.
+    // Fail-soft like the rest of negamax: return a value between eval and
+    // beta instead of beta itself.
     if constexpr (Constexpr::use_rfp) {
-        if (std::abs(beta) <  Constexpr::mate_value - 2 * MAX_PLY)
-            if (depth < cfgmgr.rfp_depth
-                && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
-                return beta;
+        constexpr int rfp_score_limit = static_cast<int>(Value::tb_win_in_max_ply) - MAX_PLY;
+        if (!pv_node
+            && ss->excluded_move == Move{}
+            && depth < cfgmgr.rfp_depth
+            && std::abs(static_cast<int>(beta)) < rfp_score_limit
+            && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
+            && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
+            return static_cast<Value>((static_cast<int>(ss->eval) + static_cast<int>(beta)) / 2);
     }
 
     // todo: futility pruning

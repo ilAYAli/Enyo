@@ -50,7 +50,7 @@ namespace Constexpr {
     // testing:
     static constexpr bool use_iir                    = true; //
     // looses elo:
-    static constexpr bool use_rfp                    = false; //
+    static constexpr bool use_rfp                    = true;
     //static constexpr bool use_pvs                    = false; //
 
     // constants:

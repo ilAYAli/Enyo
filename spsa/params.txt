@@ -2,7 +2,9 @@
 #   c_end: final perturbation size (knob units)
 #   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
 # Defaults must match the engine's UCI defaults in ../src/config.hpp.
-# rfp_* knobs are excluded: Constexpr::use_rfp is false, the code is dead.
+rfp_depth,               7,    1,   20,    1,   0.03
+rfp_margin,             64,    1,  300,   10,   0.03
+rfp_improving,          71,    0,  300,   10,   0.03
 razor_depth,             3,    1,   10,    1,   0.03
 razor_margin,           53,    1,  500,   15,   0.03
 razor_depth_factor,    194,    1, 1000,   30,   0.03
