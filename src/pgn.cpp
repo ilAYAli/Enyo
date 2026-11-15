@@ -134,11 +134,11 @@ struct PgnMove {
     std::string piece;
     PieceType pt = PieceType::no_piece_type;
     uint64_t src_file {};
-    uint64_t src_rank;
+    uint64_t src_rank {};
     bool capture = false;
     std::string target_square;
     square_t dst = 0;
-    PieceType promotion;
+    PieceType promotion = PieceType::no_piece_type;
     bool check = false;
     bool checkmate = false;
     bool castle = false;
@@ -170,7 +170,7 @@ struct formatter<PgnMove> {
             "  move: {}\n"
             "}}",
             pm.token,
-            pm.side ? "white" : "black", // TODO
+            pm.side == white ? "white" : "black",
             piece_type_to_string(pm.pt),
             pm.src_file, pm.src_rank,
             pm.capture,
@@ -240,6 +240,9 @@ PgnMove parsePgnToken(const std::string& token)
 template <Color Us>
 bool pgntokenToMove(Board & b, PgnMove & pm, int half_move = 0)
 {
+    if (pm.token == "1-0" || pm.token == "0-1" || pm.token == "1/2-1/2" || pm.token == "*")
+        return false;
+
     const Movelist moves = Us == white
         ? generate_legal_moves<white, false, false>(b)
         : generate_legal_moves<black, false, false>(b);
@@ -249,9 +252,6 @@ bool pgntokenToMove(Board & b, PgnMove & pm, int half_move = 0)
     }
 
     pm.side = Us;
-    if (pm.token == "0-1") return false;
-    if (pm.token == "1-0") return false;
-    if (pm.token == "1-1") return false;
     if (pm.token == "O-O") {
         pm.move = Us == white
             ? resolve_move<white>(b, king, e1, g1)
@@ -263,7 +263,7 @@ bool pgntokenToMove(Board & b, PgnMove & pm, int half_move = 0)
     } else if (pm.promotion != enyo::no_piece_type) {
         for (auto const move : moves) {
             const auto src_mask = 1ULL << move.src_sq();
-            if (move.src_piece() == pm.pt)
+            if (move.src_piece() != pm.pt)
                 continue;
             if (!(src_mask & pm.src_file))
                 continue;
