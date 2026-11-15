@@ -36,6 +36,7 @@ private:
         decltype(enyo::Worker::countermove) countermove;
         decltype(enyo::Worker::cmh) cmh;
         decltype(enyo::Worker::fmh) fmh;
+        decltype(enyo::Worker::pawn_corr_history) pawn_corr_history;
         decltype(enyo::Worker::nonpawn_corr_history) nonpawn_corr_history;
     };
 

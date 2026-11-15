@@ -176,11 +176,14 @@ struct Worker {
     // Follow-up move history: like cmh but keyed by our own move two
     // plies back ((ss-2)->move) instead of the opponent's reply.
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> fmh{};
-    // static-eval correction, indexed by side to move and pawn-structure key
+    // Static-eval correction history, all indexed by side to move first.
     static constexpr size_t corr_size = 16384;
-    // Non-pawn sibling, keyed by the piece (non-pawn) bitboards; read at
-    // half the pawn table's weight.
-    std::array<std::array<int16_t, corr_size>, color_nb> nonpawn_corr_history{};
+    // Keyed by the pawn structure of both sides.
+    std::array<std::array<int16_t, corr_size>, color_nb> pawn_corr_history{};
+    // Keyed by one colour's pieces (knights to king), one table per piece
+    // colour, so a configuration on one wing is recognised whatever the
+    // other side's pieces are doing.
+    std::array<std::array<std::array<int16_t, corr_size>, color_nb>, color_nb> nonpawn_corr_history{};
     int id { };
 };
 

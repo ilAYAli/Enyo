@@ -106,6 +106,10 @@ public:
     // at clock 0 and is roughly halved as the 50-move rule closes in. Raising
     // it weakens the decay; at 10000 it is effectively off.
     int rule50_eval_scale = 200;
+    // Divisor of the static-eval correction: (2 * pawn + white non-pawn +
+    // black non-pawn) / corr_hist_div. At 512 the pawn table reads at 1/256
+    // and each non-pawn table at 1/512.
+    int corr_hist_div = 512;
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
     int tm_volatility_threshold = 106;
@@ -231,6 +235,7 @@ public:
             concat("Hash",          "spin", hash_size, int(1), int(33554432)) +
             concat("root_repetition_contempt", "spin", root_repetition_contempt, int(0), int(1000)) +
             concat("rule50_eval_scale", "spin", rule50_eval_scale, int(101), int(10000)) +
+            concat("corr_hist_div", "spin", corr_hist_div, int(64), int(8192)) +
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
@@ -288,6 +293,8 @@ public:
             root_repetition_contempt = std::max(0, std::stoi(value));
         else if (lc == "rule50_eval_scale")
             rule50_eval_scale = std::max(101, std::stoi(value));
+        else if (lc == "corr_hist_div")
+            corr_hist_div = std::clamp(std::stoi(value), 64, 8192);
         else if (lc == "tm_volatility_threshold")
             tm_volatility_threshold = std::max(1, std::stoi(value));
         else if (lc == "lmr_base") {
