@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <vector>
 #include <sstream>
@@ -3631,6 +3632,94 @@ TEST(network_audit, special_moves_match_refresh) {
         auto move = resolve_move<white>(b, king, e1, e2);
         expect_network_matches_refresh("king_move_non_castle", b, move, white);
     }
+}
+
+namespace {
+
+void expect_live_network_matches_refresh(Board & b, NNUE::Net & live, const std::string & context) {
+    materialize_network(b, live);
+    NNUE::Net fresh;
+    fresh.refresh(b);
+    EXPECT_TRUE(network_accumulators_match(
+        live.network_accumulator_stack[live.currentAccumulator],
+        fresh.network_accumulator_stack[fresh.currentAccumulator]))
+        << context << "; fen after: " << b.fen();
+}
+
+// Plays seeded random games through the live incremental path and checks
+// every ply against a full refresh. Long games walk the kings through
+// several buckets, so refresh-table entries get reused after many pieces
+// have moved: the case a short tree audit never reaches.
+void expect_random_games_match_refresh(int games, int plies, uint32_t seed) {
+    std::mt19937 rng(seed);
+    for (int game = 0; game < games; ++game) {
+        Board b{"startpos"};
+        NNUE::Net live;
+        live.refresh(b);
+        for (int ply = 0; ply < plies; ++ply) {
+            const auto moves = b.side == white
+                ? generate_legal_moves<white>(b)
+                : generate_legal_moves<black>(b);
+            if (moves.empty())
+                break;
+            const Move move = *std::next(moves.begin(), rng() % moves.size());
+            if (b.side == white) apply_move<white, true, true>(b, move, &live);
+            else                 apply_move<black, true, true>(b, move, &live);
+            expect_live_network_matches_refresh(
+                b, live, std::format("game {} ply {} ({})", game, ply, move));
+            if (::testing::Test::HasFailure())
+                return;
+        }
+    }
+}
+
+} // anon ns
+
+// Black's king leaves d8 and returns after four other pieces moved, so the
+// d8 refresh-table entry is updated with a mixed 4-remove/4-add delta.
+// Homebrew LLVM 22.1.8 miscompiled exactly this update at -O2.
+TEST(network_audit, refresh_table_stale_entry_matches_refresh) {
+    Board b{"rn1k2r1/2p2ppp/p3p3/1bPp2bR/N2P4/1P2PP1N/2K2qB1/R1B5 w - - 0 25"};
+    ensure_network_mock_weights();
+    ScopedNetworkEnabled scoped;
+
+    NNUE::Net live;
+    live.refresh(b);
+
+    struct Step { Color us; PieceType pt; square_t from; square_t to; };
+    const Step seq[] = {
+        { white, king,   c2, b1 },
+        { black, bishop, g5, f6 },
+        { white, rook,   h5, f5 },
+        { black, king,   d8, d7 },
+        { white, knight, a4, b6 },
+        { black, king,   d7, d8 },
+    };
+    for (auto const & s : seq) {
+        const Move m = s.us == white
+            ? resolve_move<white>(b, s.pt, s.from, s.to)
+            : resolve_move<black>(b, s.pt, s.from, s.to);
+        if (s.us == white) apply_move<white, true, true>(b, m, &live);
+        else               apply_move<black, true, true>(b, m, &live);
+        expect_live_network_matches_refresh(b, live, std::format("after {}", m));
+    }
+}
+
+TEST(network_audit, random_games_match_refresh) {
+    ensure_network_mock_weights();
+    ScopedNetworkEnabled scoped;
+    expect_random_games_match_refresh(50, 60, 42);
+}
+
+TEST(network_audit, real_net_random_games_match_refresh) {
+    const char * path = std::getenv("ENYO_NNUE_TEST_FILE");
+    if (!path || !fs::exists(path))
+        GTEST_SKIP() << "ENYO_NNUE_TEST_FILE is not available";
+
+    const auto loaded = Network::LoadEnyoNetwork(path);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    ScopedNetworkEnabled scoped;
+    expect_random_games_match_refresh(50, 60, 42);
 }
 
 // Syzygy probing expects bitboards in A1=0 layout: a1=bit0, h1=bit7, a8=bit56.
