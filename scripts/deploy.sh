@@ -42,6 +42,10 @@ fi
 HASH=$(git rev-parse --short HEAD)
 echo "==> $HASH"
 
+bench_nodes() {
+    "$@" bench | awk '/^Nodes searched:/ { print $3 }'
+}
+
 build_pgo() {
     build_pgo_phase_1() {
         cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=generate "${CMAKE_COMPILER_ARGS[@]}"
@@ -49,7 +53,7 @@ build_pgo() {
     }
 
     build_pgo_phase_2() {
-        LLVM_PROFILE_FILE="build/pgo-data/enyo-%p.profraw" ./build/enyo bench > /dev/null
+        TRAIN_NODES=$(LLVM_PROFILE_FILE="build/pgo-data/enyo-%p.profraw" bench_nodes ./build/enyo)
         if ls build/pgo-data/*.profraw &>/dev/null; then
             local cmd
             if   [[ -n "${LLVM_PROFDATA:-}" ]];                                          then cmd="$LLVM_PROFDATA"
@@ -73,7 +77,26 @@ build_pgo() {
     build_pgo_phase_3
 }
 
+# A miscompile shows up as a different bench search tree. Compare the PGO
+# training binary, the final binary and an -O1 build, which no optimizer bug
+# seen so far has affected, and refuse to install on any mismatch.
+verify_nodes() {
+    rm -rf build-verify
+    cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_FLAGS="-O1 -DNDEBUG" \
+        "${CMAKE_COMPILER_ARGS[@]}" > /dev/null
+    cmake --build build-verify -j "$JOBS" --target enyo > /dev/null
+    local final verify
+    final=$(bench_nodes ./build/enyo)
+    verify=$(bench_nodes ./build-verify/enyo)
+    echo "==> bench nodes: train=$TRAIN_NODES final=$final -O1=$verify"
+    if [[ -z "$final" || "$TRAIN_NODES" != "$final" || "$final" != "$verify" ]]; then
+        echo "error: bench node counts differ; miscompiled build, not deploying" >&2
+        exit 1
+    fi
+}
+
 build_pgo
+verify_nodes
 
 mkdir -p "$ENGINES_DIR"
 cp build/enyo "$ENGINES_DIR/enyo_$HASH"

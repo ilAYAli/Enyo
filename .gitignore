@@ -5,6 +5,7 @@ Makefile
 cmake_install.cmake
 compile_commands.json
 build/
+build-verify/
 utils/
 deploy/
 create_value_tables/build/
