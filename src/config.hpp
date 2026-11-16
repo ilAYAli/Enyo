@@ -136,6 +136,9 @@ public:
     int probcut_margin = 142;
     int futility_depth = 6;
     int futility_margin = 134;
+    int corr_bonus_div = 8;
+    int hist_prune_mult = 4000;
+    int probcut_reduction = 4;
     int see_prune_depth = 5;
     int see_prune_margin = 98;
     int lmp_depth = 5;
@@ -251,6 +254,9 @@ public:
             concat("probcut_margin", "spin", probcut_margin, int(50), int(500)) +
             concat("futility_depth", "spin", futility_depth, int(1), int(15)) +
             concat("futility_margin", "spin", futility_margin, int(20), int(500)) +
+            concat("corr_bonus_div", "spin", corr_bonus_div, int(1), int(64)) +
+            concat("hist_prune_mult", "spin", hist_prune_mult, int(500), int(12000)) +
+            concat("probcut_reduction", "spin", probcut_reduction, int(1), int(8)) +
             concat("see_prune_depth", "spin", see_prune_depth, int(1), int(12)) +
             concat("see_prune_margin", "spin", see_prune_margin, int(20), int(400)) +
             concat("lmp_depth", "spin", lmp_depth, int(1), int(15)) +
@@ -329,6 +335,12 @@ public:
             futility_depth = std::max(1, std::stoi(value));
         else if (lc == "futility_margin")
             futility_margin = std::max(20, std::stoi(value));
+        else if (lc == "corr_bonus_div")
+            corr_bonus_div = std::clamp(std::stoi(value), 1, 64);
+        else if (lc == "hist_prune_mult")
+            hist_prune_mult = std::clamp(std::stoi(value), 500, 12000);
+        else if (lc == "probcut_reduction")
+            probcut_reduction = std::clamp(std::stoi(value), 1, 8);
         else if (lc == "see_prune_depth")
             see_prune_depth = std::max(1, std::stoi(value));
         else if (lc == "see_prune_margin")

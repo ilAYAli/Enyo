@@ -921,7 +921,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
 
     if constexpr (Constexpr::use_probcut) {
         const Value probcut_margin = static_cast<Value>(cfgmgr.probcut_margin);
-        constexpr int probcut_reduction = 4;
+        const int probcut_reduction = cfgmgr.probcut_reduction;
         const Value probcut_beta = beta + probcut_margin;
 
         if (NT == NodeType::NonPV
@@ -1044,7 +1044,7 @@ moves_loop:
         if (!best_move && best >= ss->static_eval)
             return;
         const int bonus = std::clamp(
-            (static_cast<int>(best) - static_cast<int>(ss->static_eval)) * depth / 8,
+            (static_cast<int>(best) - static_cast<int>(ss->static_eval)) * depth / cfgmgr.corr_bonus_div,
             -256, 256);
         update_history_score(worker.pawn_corr_history[Us][corr_idx.pawn], bonus);
         for (const Color c : {white, black})
@@ -1125,7 +1125,7 @@ moves_loop:
                 ch += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
             if (fmh_slice)
                 ch += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-            if (ch < -4000 * depth && !protect_quiet_check())
+            if (ch < -cfgmgr.hist_prune_mult * depth && !protect_quiet_check())
                 continue;
         }
 

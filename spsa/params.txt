@@ -34,3 +34,6 @@ lmr_base,              140,    1,  500,   15,   0.03
 lmr_divisor,           148,   50, 1000,   25,   0.03
 tm_volatility_threshold,100,   1, 10000,  25,   0.03
 corr_hist_div,         509,   64, 8192,   60,   0.03
+corr_bonus_div,            8,    1,    64,    2,  0.03
+hist_prune_mult,        4000,  500, 12000,  600,  0.03
+probcut_reduction,         4,    1,     8,    1,  0.03
