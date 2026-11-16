@@ -176,10 +176,13 @@ static inline void prioritize_moves(
             // Losing captures (SEE < 0) go below killers, counters and
             // quiets: searching QxP-defended before good quiet moves
             // wastes nodes at every ABSEARCH node. MVV-LVA orders within
+            const int capture_hist = worker.capture_history[Us]
+                [static_cast<size_t>(move.src_piece())][move.dst_sq()]
+                [static_cast<size_t>(move.dst_piece())] / 8;
             if (ST == ABSEARCH && !see_ge<Us>(board, move))
-                score = NEGATIVE_SCORE + mvvlva(move);
+                score = NEGATIVE_SCORE + mvvlva(move) + capture_hist;
             else
-                score = CAPTURE_SCORE + mvvlva(move);
+                score = CAPTURE_SCORE + mvvlva(move) + capture_hist;
         } else if (move.flags() & Move::Flags::promote) {
             score = (move.promo_piece() == queen) ? PROMOTE_SCORE : DRAW_SCORE;
         } else if constexpr (ST == QSEARCH) {
