@@ -1020,7 +1020,6 @@ moves_loop:
 #endif
 
     bool do_fullsearch = false;
-    bool lmr_searched = false;
     ss->move_count = 0;
 
     // Learn the eval's systematic error for this pawn structure from the
@@ -1245,7 +1244,6 @@ moves_loop:
             worker.pvline.setlen(ss->ply + 1);
             value = static_cast<Value>(-cfgmgr.root_repetition_contempt);
         } else {
-            lmr_searched = false;
             // LMR: Late Move Reductions
             if (depth >= 3
                 && !ss->in_check
@@ -1292,7 +1290,6 @@ moves_loop:
                 value = -negamax<Them, NodeType::NonPV>(R, worker, ss + 1, -alpha -1, -alpha);
 
                 do_fullsearch = value > alpha && R < new_depth;
-                lmr_searched = true;
             } else {
                 do_fullsearch = !pv_node || ss->move_count > 1;
             }
@@ -1303,18 +1300,7 @@ moves_loop:
                     return Value::draw;
                 }
 
-                // The reduced search beat alpha: if it did so by a wide
-                // margin the move is probably better than its depth
-                // suggests, so verify one ply deeper; if it barely did,
-                // verify one ply shallower. Only after an LMR search.
-                int research_depth = new_depth;
-                if (lmr_searched) {
-                    if (value > best_value + 43 + 2 * new_depth)
-                        ++research_depth;
-                    else if (value < best_value + new_depth)
-                        --research_depth;
-                }
-                value = -negamax<Them, NodeType::NonPV>(research_depth, worker, ss + 1, -alpha -1, -alpha);
+                value = -negamax<Them, NodeType::NonPV>(new_depth, worker, ss + 1, -alpha -1, -alpha);
             }
 
             // PVS: Principal Variation Search
