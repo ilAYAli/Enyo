@@ -176,9 +176,6 @@ struct Worker {
     // Follow-up move history: like cmh but keyed by our own move two
     // plies back ((ss-2)->move) instead of the opponent's reply.
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> fmh{};
-    // Capture history: how well a capture has done before, keyed by the
-    // moving piece, the destination square and the captured piece type.
-    std::array<std::array<std::array<std::array<int16_t, piece_type_nb>, square_nb>, piece_type_nb>, color_nb> capture_history{};
     // Static-eval correction history, all indexed by side to move first.
     static constexpr size_t corr_size = 16384;
     // Keyed by the pawn structure of both sides.
