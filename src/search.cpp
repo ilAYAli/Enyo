@@ -1262,6 +1262,10 @@ moves_loop:
                 // stored with the was_pv bit set, the probe surfaces it
                 // into ss->ttPv, and we lighten LMR by one ply here.
                 R -= ss->ttPv;
+                // A capturing TT move says the position is tactical and the
+                // TT move is probably best: the other quiets can be
+                // reduced harder.
+                R += is_quiet && tt_move != Move{} && tt_move.dst_piece() != no_piece_type;
                 if (is_quiet) {
                     // Full quiet-stat sum (butterfly + cmh + fmh), the same
                     // signals move ordering uses; divisor doubled since the
