@@ -109,16 +109,16 @@ public:
     // Divisor of the static-eval correction: (2 * pawn + white non-pawn +
     // black non-pawn) / corr_hist_div. At 512 the pawn table reads at 1/256
     // and each non-pawn table at 1/512.
-    int corr_hist_div = 513;
+    int corr_hist_div = 509;
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
-    int tm_volatility_threshold = 102;
+    int tm_volatility_threshold = 100;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
     // forces a rebuild of the table via init_search().
-    int lmr_base = 139;
-    int lmr_divisor = 131;
+    int lmr_base = 140;
+    int lmr_divisor = 148;
     // Set when either lmr_* knob is touched at runtime; consumers must
     // re-run init_search() and clear it. Kept out of setopt's return so
     // callers don't have to special-case the recompute.
@@ -128,14 +128,14 @@ public:
     int razor_margin = 56;
     int razor_depth_factor = 198;
     int rfp_depth = 7;
-    int rfp_margin = 68;
-    int rfp_improving = 70;
+    int rfp_margin = 71;
+    int rfp_improving = 68;
     int nmp_base = 7;
     int nmp_depth_div = 4;
-    int nmp_eval_div = 197;
+    int nmp_eval_div = 195;
     int probcut_margin = 142;
     int futility_depth = 6;
-    int futility_margin = 135;
+    int futility_margin = 134;
     int see_prune_depth = 5;
     int see_prune_margin = 98;
     int lmp_depth = 5;
@@ -144,11 +144,11 @@ public:
     int se_depth = 11;
     int se_margin_mult = 4;
     int se_entry_slack = 2;
-    int se_double_margin = 31;
+    int se_double_margin = 32;
     int se_double_cap = 4;
     int lmr_cutoff_cnt = 4;
-    int lmr_hist_div = 6896;
-    int hist_bonus_cap = 1729;
+    int lmr_hist_div = 6811;
+    int hist_bonus_cap = 1714;
     int hist_bonus_scale = 32;
     int asp_delta = 16;
     int asp_depth = 5;

@@ -3,17 +3,17 @@
 #   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
 # Defaults must match the engine's UCI defaults in ../src/config.hpp.
 rfp_depth,               7,    1,   20,    1,   0.03
-rfp_margin,             68,    1,  300,   10,   0.03
-rfp_improving,          70,    0,  300,   10,   0.03
+rfp_margin,             71,    1,  300,   10,   0.03
+rfp_improving,          68,    0,  300,   10,   0.03
 razor_depth,             3,    1,   10,    1,   0.03
 razor_margin,           56,    1,  500,   15,   0.03
 razor_depth_factor,    198,    1, 1000,   30,   0.03
 nmp_base,                7,    1,   10,    1,   0.03
 nmp_depth_div,           4,    1,   20,    2,   0.03
-nmp_eval_div,          197,   50, 1000,   40,   0.03
+nmp_eval_div,          195,   50, 1000,   40,   0.03
 probcut_margin,        142,   50,  500,   25,   0.03
 futility_depth,          6,    1,   15,    1,   0.03
-futility_margin,       135,   20,  500,   25,   0.03
+futility_margin,       134,   20,  500,   25,   0.03
 see_prune_depth,         5,    1,   12,    1,   0.03
 see_prune_margin,       98,   20,  400,   15,   0.03
 lmp_depth,               5,    1,   15,    1,   0.03
@@ -22,15 +22,15 @@ lmp_improving_base,      8,    0,   20,    1,   0.03
 se_depth,               11,    4,   16,    1,   0.03
 se_margin_mult,          4,    1,   10,    1,   0.03
 se_entry_slack,          2,    0,   10,    1,   0.03
-se_double_margin,       31,    5,  300,   10,   0.03
+se_double_margin,       32,    5,  300,   10,   0.03
 se_double_cap,           4,    0,   16,    1,   0.03
 lmr_cutoff_cnt,          4,    1,   10,    1,   0.03
-lmr_hist_div,         6896, 1024, 65536, 1500,  0.03
-hist_bonus_cap,       1729,  256, 8192,  300,   0.03
+lmr_hist_div,         6811, 1024, 65536, 1500,  0.03
+hist_bonus_cap,       1714,  256, 8192,  300,   0.03
 hist_bonus_scale,       32,    4,  128,    8,   0.03
 asp_delta,              16,    4,  100,    4,   0.03
 asp_depth,               5,    1,   12,    1,   0.03
-lmr_base,              139,    1,  500,   15,   0.03
-lmr_divisor,           131,   50, 1000,   25,   0.03
-tm_volatility_threshold,102,   1, 10000,  25,   0.03
-corr_hist_div,         513,   64, 8192,   60,   0.03
+lmr_base,              140,    1,  500,   15,   0.03
+lmr_divisor,           148,   50, 1000,   25,   0.03
+tm_volatility_threshold,100,   1, 10000,  25,   0.03
+corr_hist_div,         509,   64, 8192,   60,   0.03
