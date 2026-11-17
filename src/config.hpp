@@ -109,7 +109,7 @@ public:
     // Divisor of the static-eval correction: (2 * pawn + white non-pawn +
     // black non-pawn) / corr_hist_div. At 512 the pawn table reads at 1/256
     // and each non-pawn table at 1/512.
-    int corr_hist_div = 507;
+    int corr_hist_div = 511;
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
     int tm_volatility_threshold = 98;
@@ -118,29 +118,29 @@ public:
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
     // forces a rebuild of the table via init_search().
     int lmr_base = 138;
-    int lmr_divisor = 167;
+    int lmr_divisor = 159;
     // Set when either lmr_* knob is touched at runtime; consumers must
     // re-run init_search() and clear it. Kept out of setopt's return so
     // callers don't have to special-case the recompute.
     bool lmr_dirty = false;
     // Search defaults promoted from SPSA; UCI options may override them.
     int razor_depth = 3;
-    int razor_margin = 57;
+    int razor_margin = 56;
     int razor_depth_factor = 200;
     int rfp_depth = 7;
-    int rfp_margin = 76;
-    int rfp_improving = 64;
+    int rfp_margin = 74;
+    int rfp_improving = 65;
     int nmp_base = 7;
     int nmp_depth_div = 4;
-    int nmp_eval_div = 187;
-    int probcut_margin = 142;
+    int nmp_eval_div = 189;
+    int probcut_margin = 141;
     int futility_depth = 6;
-    int futility_margin = 132;
+    int futility_margin = 134;
     int corr_bonus_div = 8;
-    int hist_prune_mult = 4005;
+    int hist_prune_mult = 4000;
     int probcut_reduction = 4;
     int see_prune_depth = 5;
-    int see_prune_margin = 100;
+    int see_prune_margin = 98;
     int lmp_depth = 5;
     int lmp_base = 5;
     int lmp_improving_base = 8;
@@ -150,10 +150,10 @@ public:
     int se_double_margin = 32;
     int se_double_cap = 4;
     int lmr_cutoff_cnt = 4;
-    int lmr_hist_div = 6779;
-    int hist_bonus_cap = 1691;
-    int hist_bonus_scale = 34;
-    int asp_delta = 17;
+    int lmr_hist_div = 6970;
+    int hist_bonus_cap = 1712;
+    int hist_bonus_scale = 33;
+    int asp_delta = 16;
     int asp_depth = 5;
     // Node-fraction time management: once an iteration reaches
     // node_tm_depth_gate, the next iteration's soft deadline is rescaled by
