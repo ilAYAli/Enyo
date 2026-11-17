@@ -895,7 +895,6 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
             && (ss-1)->move != Move{}
             && ss->excluded_move == Move{}
             && !tt_rules_out_nmp
-            && ss->ply >= worker.nmp_min_ply
             && std::abs(beta) < Constexpr::mate_value - MAX_PLY) {
 
             int R = cfgmgr.nmp_base
@@ -910,19 +909,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
             if (NNUE::Stockfish::Enabled())
                 worker.si.nnue.pop();
 
-            // At high depth a null-move cutoff is verified by a reduced search
-            // of this node with null move off for its own side, so zugzwang
-            // and tactics the null move hides are not cut on trust.
-            bool nmp_cut = nullscore >= beta;
-            constexpr int nmp_verify_depth = 12;
-            if (nmp_cut && depth >= nmp_verify_depth) {
-                const int saved_min_ply = worker.nmp_min_ply;
-                worker.nmp_min_ply = ss->ply + 3 * (depth - R) / 4;
-                const Value verified = negamax<Us, NodeType::NonPV>(depth - R, worker, ss, beta - 1, beta);
-                worker.nmp_min_ply = saved_min_ply;
-                nmp_cut = verified >= beta;
-            }
-            if (nmp_cut) {
+            if (nullscore >= beta) {
                 // Unproven mate scores from the reduced null search are
                 // clamped to beta; otherwise fail-soft.
                 if (nullscore >= (Constexpr::mate_value - MAX_PLY))
