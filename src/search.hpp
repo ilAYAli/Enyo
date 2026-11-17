@@ -185,6 +185,8 @@ struct Worker {
     // other side's pieces are doing.
     std::array<std::array<std::array<int16_t, corr_size>, color_nb>, color_nb> nonpawn_corr_history{};
     int id { };
+    // Null move is disabled below this ply while a verification search runs.
+    int nmp_min_ply = 0;
 };
 
 
