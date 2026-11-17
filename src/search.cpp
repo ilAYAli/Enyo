@@ -1257,9 +1257,6 @@ moves_loop:
                 R += (ss + 1)->cutoffCnt > cfgmgr.lmr_cutoff_cnt;
                 R -= NT != NodeType::NonPV;
                 R -= is_capture;
-                // Killer and counter-move quiets were the refutations that
-                // worked at siblings: search them closer to full depth.
-                R -= is_quiet && (move == ss->killers[0] || move == ss->killers[1] || move == cm);
                 // Less reduction at positions previously identified as on
                 // a principal variation. ttPv flows: PV-node entries are
                 // stored with the was_pv bit set, the probe surfaces it
