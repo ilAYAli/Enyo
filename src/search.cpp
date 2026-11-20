@@ -2091,7 +2091,10 @@ void search_position(Worker & worker)
             used_instability_extension = true;
         }
 
-        si.nodes = 0;
+        // si.nodes is cumulative for the whole search: it is what "info nodes",
+        // nps and "go nodes" limits report and test. Resetting it here made
+        // all of them count only the current iteration.
+        const uint64_t iteration_start_nodes = si.nodes;
         si.depth = depth;
         worker.root_move_nodes = {};
 
@@ -2206,11 +2209,12 @@ void search_position(Worker & worker)
             if (depth >= cfgmgr.node_tm_depth_gate
                 && si.soft_time_budget.count() >= 0
                 && is_active_root_move(worker.bestmove)
-                && si.nodes > 0) {
+                && si.nodes > iteration_start_nodes) {
                 const uint64_t bestmove_nodes =
                     worker.root_move_nodes[worker.bestmove.src_sq()][worker.bestmove.dst_sq()];
                 const double node_fraction = std::min(
-                    1.0, static_cast<double>(bestmove_nodes) / static_cast<double>(si.nodes));
+                    1.0, static_cast<double>(bestmove_nodes)
+                       / static_cast<double>(si.nodes - iteration_start_nodes));
                 const double scale = std::clamp(
                     (cfgmgr.node_tm_scale_base - cfgmgr.node_tm_scale_mult * node_fraction) / 100.0,
                     0.5, 1.5);
