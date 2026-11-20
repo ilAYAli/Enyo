@@ -504,8 +504,12 @@ TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, in
             soft = milliseconds(time_budget / 150);
             hard = std::min(milliseconds(time_budget / 30), soft * 2);
         } else {
-            soft = milliseconds(time_budget / 100);
-            hard = std::min(milliseconds(time_budget / 12), soft * 2);
+            // Above 60s the clock is no danger: time/100 left a third of
+            // a 10+0 clock unused after 100 moves. time/40 still shrinks
+            // the clock geometrically; the low-clock branch takes over
+            // below 60s.
+            soft = milliseconds(time_budget / 40);
+            hard = std::min(milliseconds(time_budget / 10), soft * 3);
         }
     } else {
         soft = milliseconds(time_budget / 30 + uci_inc * 3 / 4);
