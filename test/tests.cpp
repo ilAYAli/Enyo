@@ -1281,6 +1281,31 @@ TEST(search, repetition_detects_claimable_third_occurrence) {
     EXPECT_FALSE(is_repetition(b, 2));
 }
 
+// A twofold of a game-history position is not a draw; a twofold inside the
+// search tree is, and so is a third occurrence. The position the last pawn
+// move produced is part of the window.
+TEST(search, repetition_draw_separates_history_from_tree) {
+    Board b{"startpos"};
+    apply_move<white>(b, resolve_move<white>(b, pawn, e2, e4));
+    apply_move<black>(b, resolve_move<black>(b, pawn, e7, e5));
+    apply_move<white>(b, resolve_move<white>(b, knight, g1, f3));
+    apply_move<black>(b, resolve_move<black>(b, knight, g8, f6));
+    apply_move<white>(b, resolve_move<white>(b, knight, f3, g1));
+    apply_move<black>(b, resolve_move<black>(b, knight, f6, g8));
+    // After 1.e4 e5, again: the earlier occurrence is the post-pawn-move one.
+    EXPECT_FALSE(is_repetition(b, 1));
+    EXPECT_FALSE(is_repetition_draw(b, 0));   // both in the game history
+    EXPECT_FALSE(is_repetition_draw(b, 4));   // root is the first occurrence
+    EXPECT_TRUE(is_repetition_draw(b, 5));    // first occurrence inside the tree
+
+    apply_move<white>(b, resolve_move<white>(b, knight, g1, f3));
+    apply_move<black>(b, resolve_move<black>(b, knight, g8, f6));
+    apply_move<white>(b, resolve_move<white>(b, knight, f3, g1));
+    apply_move<black>(b, resolve_move<black>(b, knight, f6, g8));
+    EXPECT_TRUE(is_repetition_draw(b, 0));    // third occurrence
+    EXPECT_TRUE(is_repetition_draw(b, 1));
+}
+
 TEST(search, repetition_parity_scan_matches_full_history_scan) {
     const auto reference = [](const Board & board, int draw) {
         if (board.half_moves < 2)

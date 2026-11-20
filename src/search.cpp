@@ -200,6 +200,32 @@ bool is_repetition(const Board & b, int draw)
     return false;
 }
 
+// Draw by repetition as the search has to see it, `ply` plies below the root.
+// A position whose earlier occurrence is inside the search tree is a draw on
+// its second occurrence: whoever repeated it once can repeat it again. One whose
+// earlier occurrences are all in the game history (the root included) needs two
+// of them, a real threefold. Scoring a twofold of a game position as a draw
+// made the search shun the only winning line in a won KPvK, because it passed
+// through a position seen once before, and walk into a threefold instead
+// (https://lichess.org/2Ug5ZCcK). The window starts at the position the last
+// zeroing move produced, which is_repetition() leaves out.
+bool is_repetition_draw(const Board & b, int ply)
+{
+    if (b.half_moves < 4)
+        return false;
+
+    const int first = std::max(0, b.histply - b.half_moves - 1);
+    const int root_index = b.histply - 1 - ply;
+    int earlier = 0;
+    for (int index = b.histply - 3; index >= first; index -= 2) {
+        if (b.history[index].hash != b.hash)
+            continue;
+        if (index > root_index || ++earlier >= 2)
+            return true;
+    }
+    return false;
+}
+
 bool is_fifty_move_draw(const Board & b)
 {
     return b.half_moves + static_cast<int>(b.gamestate.half_moves) >= 100;
@@ -662,7 +688,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             : evaluate<Us>(b, &si.nnue);
     }
 
-    if (is_repetition(b) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
+    if (is_repetition_draw(b, ss->ply) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
         return contempt_draw_score(ss);
     }
 
@@ -827,7 +853,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     }
 
     if (NT != NodeType::Root) {
-        if (is_repetition(b) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
+        if (is_repetition_draw(b, ss->ply) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
             return contempt_draw_score(ss);
         }
 
@@ -1432,7 +1458,7 @@ moves_loop:
             NT == NodeType::Root
             && cfgmgr.root_repetition_contempt > 0
             && ss->eval >= Value::draw
-            && is_repetition(b);
+            && is_repetition_draw(b, ss->ply + 1);
         if (root_repetition) {
             worker.pvline.setlen(ss->ply + 1);
             value = static_cast<Value>(-cfgmgr.root_repetition_contempt);

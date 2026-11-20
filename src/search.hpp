@@ -189,6 +189,7 @@ struct Worker {
 
 
 bool is_repetition(const Board & b, int draw = 1);
+bool is_repetition_draw(const Board & b, int ply);
 
 template <Color Us, NodeType node>
 Value negamax(
