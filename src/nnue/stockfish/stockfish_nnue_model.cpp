@@ -178,6 +178,42 @@ std::array<int32_t, Outputs> Affine(
     return output;
 }
 
+// Bit i set when 4-byte input chunk base+i is non-zero (64 chunks). Looping
+// over set bits instead of testing each chunk avoids a hard-to-predict branch
+// per chunk; the activations are sparse but their pattern is not.
+uint64_t NonZeroChunks(const uint8_t * input, size_t base) {
+    uint64_t mask = 0;
+#if defined(__AVX512BW__)
+    for (size_t q = 0; q < 64; q += 16) {
+        const __m512i v = _mm512_loadu_si512(input + (base + q) * 4);
+        mask |= uint64_t{_mm512_test_epi32_mask(v, v)} << q;
+    }
+#elif defined(__AVX2__)
+    const __m256i zero = _mm256_setzero_si256();
+    for (size_t q = 0; q < 64; q += 8) {
+        const __m256i v = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i *>(input + (base + q) * 4));
+        const unsigned zeros = static_cast<unsigned>(_mm256_movemask_ps(
+            _mm256_castsi256_ps(_mm256_cmpeq_epi32(v, zero))));
+        mask |= uint64_t{~zeros & 0xffu} << q;
+    }
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+    static constexpr uint32_t lane_bits[4] = {1, 2, 4, 8};
+    const uint32x4_t bits = vld1q_u32(lane_bits);
+    for (size_t q = 0; q < 64; q += 4) {
+        const uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(input + (base + q) * 4));
+        mask |= uint64_t{vaddvq_u32(vandq_u32(vtstq_u32(v, v), bits))} << q;
+    }
+#else
+    for (size_t q = 0; q < 64; ++q) {
+        uint32_t packed;
+        std::memcpy(&packed, input + (base + q) * 4, sizeof(packed));
+        mask |= uint64_t{packed != 0} << q;
+    }
+#endif
+    return mask;
+}
+
 std::array<int32_t, 32> AffineFc0(
     const std::array<uint8_t, hidden_size> & input,
     const LayerStack & layer)
@@ -192,11 +228,11 @@ std::array<int32_t, 32> AffineFc0(
 #if !defined(__AVX512VNNI__)
     const __m512i ones = _mm512_set1_epi16(1);
 #endif
-    for (size_t chunk = 0; chunk < hidden_size / 4; ++chunk) {
+    for (size_t base = 0; base < hidden_size / 4; base += 64)
+    for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
+        const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
-        if (packed == 0)
-            continue;
         const __m512i inputs = _mm512_set1_epi32(static_cast<int32_t>(packed));
         const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
         for (size_t block = 0; block < 2; ++block) {
@@ -222,11 +258,11 @@ std::array<int32_t, 32> AffineFc0(
 #if !defined(__AVXVNNI__)
     const __m256i ones = _mm256_set1_epi16(1);
 #endif
-    for (size_t chunk = 0; chunk < hidden_size / 4; ++chunk) {
+    for (size_t base = 0; base < hidden_size / 4; base += 64)
+    for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
+        const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
-        if (packed == 0)
-            continue;
         const __m256i inputs = _mm256_set1_epi32(static_cast<int32_t>(packed));
         const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
         for (size_t block = 0; block < 4; ++block) {
@@ -249,11 +285,11 @@ std::array<int32_t, 32> AffineFc0(
     int32x4_t accumulators[8];
     for (size_t block = 0; block < 8; ++block)
         accumulators[block] = vld1q_s32(layer.fc0_biases.data() + block * 4);
-    for (size_t chunk = 0; chunk < hidden_size / 4; ++chunk) {
+    for (size_t base = 0; base < hidden_size / 4; base += 64)
+    for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
+        const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
-        if (packed == 0)
-            continue;
         const int8x16_t inputs = vreinterpretq_s8_u32(vdupq_n_u32(packed));
         const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
         for (size_t block = 0; block < 8; ++block)
@@ -751,7 +787,7 @@ NetworkOutput Model::Evaluate(
     enyo::Color side,
     int pieces) const
 {
-    std::array<uint8_t, hidden_size> transformed{};
+    std::array<uint8_t, hidden_size> transformed;   // fully written below
     const enyo::Color perspectives[2] = {side, ~side};
     for (size_t perspective = 0; perspective < 2; ++perspective) {
         const size_t color = static_cast<size_t>(perspectives[perspective]);
