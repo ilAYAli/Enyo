@@ -42,9 +42,11 @@ enum class ArchitectureVariant {
 };
 
 // One node's accumulator changes for one feature family.
+// Only [0, *_size) is ever read, so the arrays are left uninitialised: zeroing
+// them cost 2 KB of stores per list on every evaluated node.
 struct FeatureDeltaList {
-    std::array<FeatureIndex, FullThreats::max_active_features> added{};
-    std::array<FeatureIndex, FullThreats::max_active_features> removed{};
+    std::array<FeatureIndex, FullThreats::max_active_features> added;
+    std::array<FeatureIndex, FullThreats::max_active_features> removed;
     size_t added_size = 0;
     size_t removed_size = 0;
 
@@ -59,6 +61,17 @@ public:
     void GetThreatFeatures(
         const enyo::Board & board,
         std::array<ThreatFeatures, 2> & features) const;
+
+    // Updates sorted threat lists for one non-king move (`board` is after the
+    // move) and reports the changes; false when the feature set has no
+    // move-driven update (pawn pairs), in which case nothing is touched.
+    bool UpdateThreatFeatures(
+        const enyo::Board & board,
+        enyo::Move move,
+        enyo::PieceType captured_piece,
+        enyo::square_t captured_square,
+        const std::array<ThreatFeatures *, 2> features,
+        std::array<FullThreats::IncrementalDelta, 2> & deltas) const;
 
     bool uses_pawn_pairs() const;
 

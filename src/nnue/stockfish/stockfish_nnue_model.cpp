@@ -440,6 +440,33 @@ void Model::GetThreatFeatures(
     }
 }
 
+bool Model::UpdateThreatFeatures(
+    const enyo::Board & board,
+    enyo::Move move,
+    enyo::PieceType captured_piece,
+    enyo::square_t captured_square,
+    const std::array<ThreatFeatures *, 2> features,
+    std::array<FullThreats::IncrementalDelta, 2> & deltas) const
+{
+    const std::array<FeatureIndex *, 2> values = {
+        features[enyo::white]->values.data(), features[enyo::black]->values.data()};
+    const std::array<size_t *, 2> sizes = {
+        &features[enyo::white]->size, &features[enyo::black]->size};
+    switch (feature_variant_) {
+    case FeatureVariant::current:
+        FullThreats::UpdateActiveFeaturesIncrementally(
+            board, move, captured_piece, captured_square, values, sizes, deltas);
+        return true;
+    case FeatureVariant::legacy:
+        LegacyFullThreats::UpdateActiveFeaturesIncrementally(
+            board, move, captured_piece, captured_square, values, sizes, deltas);
+        return true;
+    case FeatureVariant::current_with_pairs:
+        return false;
+    }
+    return false;
+}
+
 bool Model::uses_pawn_pairs() const {
     return feature_variant_ == FeatureVariant::current_with_pairs;
 }

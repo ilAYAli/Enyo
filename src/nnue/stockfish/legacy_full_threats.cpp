@@ -2,6 +2,7 @@
 // feature contract was adopted.
 
 #include "legacy_full_threats.hpp"
+#include "threat_incremental.hpp"
 
 #include "board.hpp"
 #include "magic/magic.hpp"
@@ -209,7 +210,44 @@ FeatureIndex MakeIndex(
         + tables.attack_offsets[oriented_attacker][oriented_from][oriented_to]);
 }
 
+struct LegacyRules {
+    static constexpr FeatureIndex dimensions = LegacyFullThreats::dimensions;
+    static constexpr bool pawn_push = true;
+    // Mirrors the target masks in GetActiveFeatures below.
+    static bool IsTarget(enyo::PieceType attacker, enyo::PieceType attacked) {
+        switch (attacked) {
+        case enyo::pawn:
+        case enyo::knight:
+        case enyo::rook:
+            return true;
+        case enyo::bishop:
+            return attacker != enyo::pawn;
+        case enyo::queen:
+            return attacker == enyo::knight || attacker == enyo::queen;
+        default:
+            return false;
+        }
+    }
+    static FeatureIndex MakeIndex(enyo::Color perspective, uint8_t attacker, int from,
+                                  int to, uint8_t attacked, int king_square) {
+        return LegacyFullThreats::MakeIndex(perspective, attacker, from, to, attacked, king_square);
+    }
+};
+
 } // namespace
+
+void UpdateActiveFeaturesIncrementally(
+    const enyo::Board & board,
+    enyo::Move move,
+    enyo::PieceType captured_piece,
+    enyo::square_t captured_square,
+    const std::array<FeatureIndex *, 2> current_values,
+    const std::array<size_t *, 2> current_sizes,
+    std::array<FullThreats::IncrementalDelta, 2> & deltas)
+{
+    ThreatIncremental::UpdateThreatsIncrementally<LegacyRules>(
+        board, move, captured_piece, captured_square, current_values, current_sizes, deltas);
+}
 
 std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
     const uint64_t occupied =

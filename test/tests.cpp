@@ -2901,6 +2901,85 @@ TEST(stockfish_nnue, incremental_accumulator_matches_refresh) {
     NNUE::Stockfish::Disable();
 }
 
+// Search-shaped walk for Stockfish threat nets: apply/revert, null moves,
+// nodes that skip evaluation (so a child's parent may be unevaluated), and
+// positions rich in captures, castling, en passant and promotions. Every
+// evaluated node must match a from-scratch refresh exactly.
+template <Color Us>
+void audit_stockfish_tree(Board & b, NNUE::Net & live, std::mt19937 & rng, int depth, int & checked)
+{
+    if (std::uniform_int_distribution<int>(0, 9)(rng) < 6) {
+        const int incremental = live.EvaluateStockfish(b);
+        const auto fresh = std::make_unique<NNUE::Net>();   // far too big for the stack
+        fresh->refresh(b);
+        ASSERT_EQ(incremental, fresh->EvaluateStockfish(b)) << b.fen();
+        ++checked;
+    }
+    if (depth == 0)
+        return;
+
+    if (!is_check<Us>(b) && std::uniform_int_distribution<int>(0, 9)(rng) == 0) {
+        live.push(b);
+        apply_null_move<Us>(b);
+        audit_stockfish_tree<~Us>(b, live, rng, depth - 1, checked);
+        revert_null_move<Us>(b);
+        live.pop();
+    }
+
+    auto moves = generate_legal_moves<Us>(b);
+    std::vector<Move> order(moves.begin(), moves.end());
+    std::shuffle(order.begin(), order.end(), rng);
+    const size_t width = std::min<size_t>(order.size(), depth > 2 ? 3 : 2);
+    for (size_t i = 0; i < width; ++i) {
+        apply_move<Us, true, true>(b, order[i], &live);
+        audit_stockfish_tree<~Us>(b, live, rng, depth - 1, checked);
+        revert_move<Us, true, true>(b, &live);
+        if (::testing::Test::HasFatalFailure())
+            return;
+    }
+}
+
+TEST(stockfish_nnue, random_tree_incremental_matches_refresh) {
+    const char * env[] = {"ENYO_STOCKFISH_NNUE_V15_TEST_FILE", "ENYO_STOCKFISH_NNUE_V16_TEST_FILE"};
+    int nets = 0;
+    for (const char * name : env) {
+        const char * path = std::getenv(name);
+        if (!path || !fs::exists(path))
+            continue;
+        const auto loaded = NNUE::Stockfish::LoadNetwork(path);
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+        Network::enabled = false;
+        ++nets;
+
+        const char * fens[] = {
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "rnbqkb1r/pp1p1ppp/5n2/2pPp3/8/8/PPP1PPPP/RNBQKBNR w KQkq e6 0 4",
+            "8/2P1P3/8/8/1k6/8/3p1p2/4K3 w - - 0 1",
+            "4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+        };
+        int checked = 0;
+        for (int seed = 0; seed < 6; ++seed) {
+            for (const char * fen : fens) {
+                std::mt19937 rng(static_cast<unsigned>(seed * 97 + 1));
+                Board b{fen};
+                const auto live = std::make_unique<NNUE::Net>();
+                live->refresh(b);
+                if (b.side == white)
+                    audit_stockfish_tree<white>(b, *live, rng, 5, checked);
+                else
+                    audit_stockfish_tree<black>(b, *live, rng, 5, checked);
+                ASSERT_FALSE(::testing::Test::HasFatalFailure()) << name << " " << fen;
+            }
+        }
+        EXPECT_GT(checked, 1000) << name;
+        NNUE::Stockfish::Disable();
+    }
+    if (nets == 0)
+        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_V15_TEST_FILE / _V16_TEST_FILE not available";
+}
+
 void materialize_network(Board & b, NNUE::Net & net) {
     net.ensure_network(b);
 }

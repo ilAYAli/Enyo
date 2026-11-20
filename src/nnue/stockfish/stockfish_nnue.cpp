@@ -6,6 +6,7 @@
 #include "stockfish_nnue_model.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -113,6 +114,110 @@ void UpdateFromParent(
     }
 }
 
+template<size_t Capacity>
+void CopyFeatures(FeatureList<Capacity> & dest, const FeatureList<Capacity> & src) {
+    dest.size = src.size;
+    std::copy_n(src.values.begin(), src.size, dest.values.begin());
+}
+
+// dest = (src - removed) + added, all sorted; removed must all be in src.
+template<size_t Capacity>
+void PatchFeatures(
+    FeatureList<Capacity> & dest,
+    const FeatureList<Capacity> & src,
+    const FeatureIndex * removed, size_t removed_size,
+    const FeatureIndex * added, size_t added_size)
+{
+    size_t read = 0;
+    size_t r = 0;
+    size_t a = 0;
+    size_t write = 0;
+    while (read < src.size || a < added_size) {
+        if (read < src.size && r < removed_size && src.values[read] == removed[r]) {
+            ++read;
+            ++r;
+        } else if (a < added_size && (read == src.size || added[a] < src.values[read])) {
+            dest.values[write++] = added[a++];
+        } else {
+            dest.values[write++] = src.values[read++];
+        }
+    }
+    assert(r == removed_size);
+    dest.size = write;
+}
+
+// Patches the parent's features with the move that led here instead of
+// regenerating and diffing them all. A king move can change a perspective's
+// orientation and HalfKA bucket, rewriting every feature of that perspective,
+// so it is left to the full path, as is a feature set without a move-driven
+// threat update. Returns false without touching `state` in those cases.
+bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState & parent) {
+    if (board.histply < 1)
+        return false;
+    const enyo::Move move = board.history[board.histply - 1].move;
+    if (!move) {
+        // Null move: no piece moved, so features and accumulators carry over.
+        for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
+            CopyFeatures(state.features[perspective].halfka, parent.features[perspective].halfka);
+            CopyFeatures(state.features[perspective].threats, parent.features[perspective].threats);
+            state.accumulators[perspective] = parent.accumulators[perspective];
+        }
+        return true;
+    }
+    if (move.src_piece() == enyo::king)
+        return false;
+
+    const bool en_passant = move.flags() == enyo::Move::Flags::enpassant;
+    const enyo::PieceType captured_piece = en_passant ? enyo::pawn : move.dst_piece();
+    const enyo::square_t captured_square = !en_passant
+        ? move.dst_sq()
+        : static_cast<enyo::square_t>(
+            move.src_color() == enyo::white ? move.dst_sq() - 8 : move.dst_sq() + 8);
+
+    for (int perspective = enyo::white; perspective <= enyo::black; ++perspective)
+        CopyFeatures(state.features[perspective].threats, parent.features[perspective].threats);
+    std::array<FullThreats::IncrementalDelta, 2> threat_changes;
+    if (!active_model->UpdateThreatFeatures(
+            board, move, captured_piece, captured_square,
+            {&state.features[enyo::white].threats, &state.features[enyo::black].threats},
+            threat_changes))
+        return false;
+
+    const enyo::Color mover = move.src_color();
+    const enyo::PieceType arrived = move.flags() == enyo::Move::Flags::promote
+        ? move.promo_piece()
+        : move.src_piece();
+    for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
+        const auto color = static_cast<enyo::Color>(perspective);
+        // Not a king move, so the king square (and bucket) is unchanged and
+        // at most three piece-square features change.
+        const auto king_square = static_cast<enyo::square_t>(
+            enyo::lsb(board.pt_bb[color][enyo::king]));
+        FeatureDeltaList halfka;
+        halfka.remove(HalfKAv2Hm::MakeIndex(
+            color, move.src_sq(), move.src_piece(), mover, king_square));
+        if (captured_piece != enyo::no_piece_type)
+            halfka.remove(HalfKAv2Hm::MakeIndex(
+                color, captured_square, captured_piece, ~mover, king_square));
+        halfka.add(HalfKAv2Hm::MakeIndex(color, move.dst_sq(), arrived, mover, king_square));
+        if (halfka.removed_size == 2 && halfka.removed[1] < halfka.removed[0])
+            std::swap(halfka.removed[0], halfka.removed[1]);
+        PatchFeatures(
+            state.features[color].halfka, parent.features[color].halfka,
+            halfka.removed.data(), halfka.removed_size,
+            halfka.added.data(), halfka.added_size);
+        FeatureDeltaList threats;
+        const auto & changes = threat_changes[color];
+        for (size_t i = 0; i < changes.removed_size; ++i)
+            threats.remove(changes.removed[i]);
+        for (size_t i = 0; i < changes.added_size; ++i)
+            threats.add(changes.added[i]);
+        active_model->ApplyDeltas(
+            &parent.accumulators[color], state.accumulators[color], halfka, threats);
+    }
+    return true;
+}
+
 uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState & root) {
     if (board.histply >= 2)
         return board.history[board.histply - 2].hash;
@@ -191,7 +296,6 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
     if (state.valid && state.generation == model_generation && state.hash == board.hash)
         return;
 
-    GetFeatures(board, state.features);
     bool updated = false;
     if (ply > 0) {
         const PlyState & parent = impl_->plies[ply - 1];
@@ -199,12 +303,18 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
         if (parent.valid
             && parent.generation == model_generation
             && parent.hash == ExpectedParentHash(board, root)) {
-            UpdateFromParent(state, parent, state.features);
-            updated = true;
+            updated = UpdateFromMove(board, state, parent);
+            if (!updated) {
+                GetFeatures(board, state.features);
+                UpdateFromParent(state, parent, state.features);
+                updated = true;
+            }
         }
     }
-    if (!updated)
+    if (!updated) {
+        GetFeatures(board, state.features);
         Refresh(state, state.features);
+    }
 
     state.hash = board.hash;
     state.generation = model_generation;
