@@ -4222,6 +4222,175 @@ TEST(uci_root, winning_tablebase_root_does_not_sacrifice_for_dtz) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
+// https://lichess.org/2Ug5ZCcK: Enyo (White) reached a won KPPvKP and drew the
+// KPvK by threefold. Here the first 136 plies; the defender shuffles Kg7-Kh7.
+constexpr std::string_view lichess_2Ug5ZCcK_moves =
+    "e2e4 c7c5 g1f3 e7e6 b1c3 a7a6 f1e2 b7b5 e1g1 c8b7 d2d4 c5d4 d1d4 b8c6 d4e3 d8c7 f1d1 g8f6 "
+    "a2a4 c6b4 f3e1 b5a4 a1a4 b7c6 a4a1 d7d6 e3g3 h7h6 c1e3 a8b8 e2a6 b4a6 a1a6 b8b2 e1d3 c6b7 "
+    "a6a7 c7c3 d3b2 c3b2 f2f3 b2c3 g3e1 c3e1 d1e1 b7c8 e1b1 f6g8 b1b8 g8e7 e4e5 d6e5 e3c5 e8d8 "
+    "c5e7 f8e7 b8c8 d8c8 a7a8 c8d7 a8h8 f7f5 g1f2 d7d6 f2e2 d6d5 e2d3 e5e4 f3e4 f5e4 d3e2 e7g5 "
+    "h8a8 g5f6 a8a5 d5d4 g2g3 d4c3 a5a6 e6e5 a6c6 c3d4 c2c3 d4d5 c6c8 e4e3 e2e3 f6g5 e3d3 e5e4 "
+    "d3e2 g5f6 c3c4 d5d4 c8c7 d4e5 c7d7 e5e6 d7d5 f6g5 d5g5 h6g5 e2e3 e6f5 c4c5 f5e5 c5c6 e5d6 "
+    "e3e4 d6c6 e4f5 g5g4 f5g4 c6d7 h2h4 d7e6 h4h5 e6f6 g4f4 g7g6 h5h6 g6g5 f4g4 f6g6 h6h7 g6h7 "
+    "g4g5 h7g7 g3g4 g7h7 g5f6 h7h6 f6f5 h6g7 f5g5 g7h7";
+
+std::string lichess_2Ug5ZCcK_prefix(int plies)
+{
+    std::string out;
+    std::istringstream iss{std::string(lichess_2Ug5ZCcK_moves)};
+    std::string move;
+    for (int i = 0; i < plies && iss >> move; ++i) {
+        if (!out.empty())
+            out += ' ';
+        out += move;
+    }
+    return out;
+}
+
+std::string bestmove_of(std::string const & out)
+{
+    const auto at = out.rfind("bestmove ");
+    if (at == std::string::npos)
+        return {};
+    std::istringstream iss{out.substr(at + 9)};
+    std::string move;
+    iss >> move;
+    return move;
+}
+
+std::string tablebase_win_bestmove(std::string const & position, std::string const & go)
+{
+    const int old_threads = cfgmgr.num_threads;
+    const bool old_use_syzygy = cfgmgr.use_syzygy;
+    cfgmgr.num_threads = 1;
+    cfgmgr.use_syzygy = true;
+
+    Board b;
+    Uci uci{b};
+    uci(position);
+    thread::pool.stop = false;
+    tt::ttable.clear();
+    testing::internal::CaptureStdout();
+    uci(go);
+    const auto out = testing::internal::GetCapturedStdout();
+
+    cfgmgr.num_threads = old_threads;
+    cfgmgr.use_syzygy = old_use_syzygy;
+    return bestmove_of(out);
+}
+
+// KPvK, Kf6 Kh6 Pg4: g4g5 is the DTZ-1 conversion. An NNUE "keeps material"
+// test ranked it below f6f5 (DTZ 6), and the king walk that followed repeated.
+TEST(uci_root, tablebase_win_plays_lowest_dtz_over_eval) {
+    if (!init_test_syzygy(5))
+        GTEST_SKIP() << "5-man Syzygy tablebases not available";
+    EXPECT_EQ(tablebase_win_bestmove(
+        "position startpos moves " + lichess_2Ug5ZCcK_prefix(132), "go depth 8"), "g4g5");
+}
+
+// Kg5 Kh7 Pg4 for the second time. g5h5 was played, which left h5g5, the
+// only winning move, completing the threefold. Once the defender has
+// repeated, only strictly DTZ-optimal moves are allowed: g5f6.
+TEST(uci_root, tablebase_win_after_repetition_plays_strict_dtz) {
+    if (!init_test_syzygy(5))
+        GTEST_SKIP() << "5-man Syzygy tablebases not available";
+    EXPECT_EQ(tablebase_win_bestmove(
+        "position startpos moves " + lichess_2Ug5ZCcK_prefix(136), "go depth 8"), "g5f6");
+}
+
+// Plays the won endgame out against a defender that resists longest and,
+// among equally long defences, steers for repeated positions. Enyo must keep
+// the win on every move and mate before any threefold or 50-move draw.
+TEST(uci_root, tablebase_win_converts_against_repetition_seeking_defender) {
+    if (!init_test_syzygy(5))
+        GTEST_SKIP() << "5-man Syzygy tablebases not available";
+
+    const int old_threads = cfgmgr.num_threads;
+    const bool old_use_syzygy = cfgmgr.use_syzygy;
+    cfgmgr.num_threads = 1;
+    cfgmgr.use_syzygy = true;
+
+    const auto apply_for_side = [](Board & board, Move move) {
+        if (board.side == white)
+            apply_move<white, true, false>(board, move);
+        else
+            apply_move<black, true, false>(board, move);
+    };
+    const auto legal_moves = [](Board & board) {
+        return board.side == white
+            ? generate_legal_moves<white>(board)
+            : generate_legal_moves<black>(board);
+    };
+    const auto occurrences = [](Board const & board) {
+        int count = 0;
+        const int first = std::max(0, board.histply - board.half_moves - 1);
+        for (int i = first; i < board.histply; ++i)
+            count += board.history[i].hash == board.hash;
+        return count;
+    };
+
+    for (const int start : {120, 128, 136}) {
+        std::string moves = lichess_2Ug5ZCcK_prefix(start);
+        Board b;
+        Uci uci{b};
+        bool mated = false;
+        for (int ply = 0; ply < 200 && !mated; ++ply) {
+            uci("position startpos moves " + moves);
+            const auto legal = legal_moves(b);
+            const bool rule50 = b.half_moves + static_cast<int>(b.gamestate.half_moves) >= 100;
+            ASSERT_FALSE(rule50) << "start " << start << ": 50-move draw at " << b.fen();
+            ASSERT_LT(occurrences(b), 3) << "start " << start << ": threefold at " << b.fen();
+            if (legal.empty()) {
+                mated = b.side == white ? is_check<white>(b) : is_check<black>(b);
+                ASSERT_TRUE(mated) << "start " << start << ": stalemate at " << b.fen();
+                ASSERT_EQ(b.side, black) << "start " << start;
+                break;
+            }
+
+            std::string reply;
+            if (b.side == white) {
+                thread::pool.stop = false;
+                tt::ttable.clear();
+                testing::internal::CaptureStdout();
+                uci("go depth 6");
+                reply = bestmove_of(testing::internal::GetCapturedStdout());
+                const auto played = std::ranges::find_if(legal, [&](Move move) {
+                    return std::format("{}", move) == reply;
+                });
+                ASSERT_NE(played, legal.end()) << "start " << start << ": " << reply;
+                Board child = b;
+                apply_for_side(child, *played);
+                if (!generate_legal_moves<black>(child).empty())
+                    ASSERT_EQ(syzygy::WDL_probe(child), syzygy::Status::Loss)
+                        << "start " << start << ": " << reply << " leaves the win at " << b.fen();
+            } else {
+                int best_dtz = -1;
+                bool best_repeats = false;
+                for (const auto move : legal) {
+                    Board child = b;
+                    apply_for_side(child, move);
+                    syzygy::Status status = syzygy::Status::Error;
+                    int dtz = -1;
+                    syzygy::DTZ_probe(child, status, &dtz);
+                    if (status != syzygy::Status::Win)
+                        dtz = 1000;   // an escape: take it
+                    const bool repeats = occurrences(child) >= 2;
+                    if (reply.empty() || dtz > best_dtz || (dtz == best_dtz && repeats && !best_repeats)) {
+                        reply = std::format("{}", move);
+                        best_dtz = dtz;
+                        best_repeats = repeats;
+                    }
+                }
+            }
+            moves += ' ' + reply;
+        }
+        EXPECT_TRUE(mated) << "start " << start << ": no mate after " << moves;
+    }
+
+    cfgmgr.num_threads = old_threads;
+    cfgmgr.use_syzygy = old_use_syzygy;
+}
+
 TEST(search_root, reports_mate_distance_when_search_finds_mate) {
     const int old_threads = cfgmgr.num_threads;
     const bool old_use_syzygy = cfgmgr.use_syzygy;

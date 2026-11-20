@@ -252,7 +252,7 @@ std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const 
 // clocks.
 //
 // The clock is the one board2pos() hands to Syzygy, so this and the tablebase
-// root ranking in tablebase_win_rank() agree on how much budget is left.
+// root plan in plan_tablebase_win() agree on how much budget is left.
 Value scale_by_halfmove_clock(const Board & b, Value score)
 {
     const auto clock = b.half_moves + static_cast<int>(b.gamestate.half_moves);
@@ -261,9 +261,64 @@ Value scale_by_halfmove_clock(const Board & b, Value score)
     return static_cast<Value>(static_cast<int>(score) * remaining / scale);
 }
 
+// Known win: a bare king against mating material without pawns. The nets
+// score such positions nearly alike whatever the kings do, so without this the
+// search has no notion of progress, walks the kings around and runs into
+// repetitions and the 50-move rule (KQvK took 38 moves in testing; KBNvK was
+// not converted at all). The terms are the textbook ones: lone king towards
+// the edge, kings together and, with bishop and knight, towards a corner of
+// the bishop's colour. Positions with pawns make progress by pushing them.
+template <Color Us>
+bool mop_up_score(Board const & b, Value & score)
+{
+    Color loser;
+    if (b.color_bb[black] == b.pt_bb[black][king])
+        loser = black;
+    else if (b.color_bb[white] == b.pt_bb[white][king])
+        loser = white;
+    else
+        return false;
+    const Color winner = ~loser;
+    if (b.pt_bb[winner][pawn])
+        return false;
+
+    const auto bishops = b.pt_bb[winner][bishop];
+    const int knights = count_bits(b.pt_bb[winner][knight]);
+    constexpr bitboard_t light_squares = 0xaa55aa55aa55aa55ULL; // h1 (bit 0) is light
+    const bool light_bishop = bishops & light_squares;
+    const bool dark_bishop = bishops & ~light_squares;
+    const bool heavy = b.pt_bb[winner][queen] | b.pt_bb[winner][rook];
+    const bool bishop_knight = !heavy && (light_bishop != dark_bishop) && knights > 0;
+    if (!heavy && !(light_bishop && dark_bishop) && !bishop_knight)
+        return false;
+
+    const int lk = lsb(b.pt_bb[loser][king]);
+    const int wk = lsb(b.pt_bb[winner][king]);
+    const int lf = lk % 8, lr = lk / 8;
+    const auto from_centre = [](int c) { return c < 4 ? 3 - c : c - 4; };
+    const int edge = from_centre(lf) + from_centre(lr);                     // 0..6
+    const int kings = std::abs(lf - wk % 8) + std::abs(lr - wk / 8);        // 1..14
+    int bonus = 20 * (14 - kings);
+    if (bishop_knight) {
+        // Mate is only forced in a corner of the bishop's colour. Distance
+        // from the long diagonal of the other colour is 7 in exactly those
+        // two corners and falls off steeply (Stockfish's KBNK shape).
+        // Light corners: h1, a8; dark: a1, h8.
+        const int corner = light_bishop ? std::abs(lf + lr - 7) : std::abs(lf - lr);
+        bonus += 150 * corner;
+    } else
+        bonus += 40 * edge;
+    // A known win: the score is the technique alone, the net is not asked.
+    constexpr int known_win = 2500;
+    score = static_cast<Value>(Us == winner ? known_win + bonus : -(known_win + bonus));
+    return true;
+}
+
 template <Color Us>
 Value evaluate(Board & b, NNUE::Net * nnue)
 {
+    if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
+        return scale_by_halfmove_clock(b, known);
     if (Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded())) {
         auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
         if constexpr (Constexpr::debug_eval)
@@ -330,33 +385,12 @@ int tablebase_status_rank(syzygy::Status status)
     }
 }
 
-// A win is only worth ranking by DTZ while the halfmove clock cannot turn it
-// into a cursed draw. Wins that comfortably fit in the 50-move budget all share
-// the top rank; once dtz + rule50 runs past it, the moves that leave the most
-// budget rank higher, so a clock-resetting sacrifice can still be chosen when
-// it is the only way to keep the win.
-int tablebase_win_rank(int dtz, int rule50)
-{
-    const auto budget = dtz + rule50;
-    return budget <= 99 ? 1000 : 1000 - budget;
-}
-
-// How much a root move may lose between its static score and its quiescent one
-// before it counts as buying its DTZ with material. Sized at a minor piece:
-// giving up a pawn to reset the halfmove clock is usually right, so only real
-// sacrifices are demoted.
-//
-// The comparison is per move — static against quiescent for the same position —
-// rather than between moves. Winning endgame positions differ by far more than
-// a piece in NNUE terms while holding identical material (proximity to mate
-// dominates the score), so a margin taken across candidates demotes sound moves.
-constexpr int tb_root_sacrifice_margin = 300;
-
+// Ranks drawn and lost tablebase roots. Won roots never come here: they go
+// through plan_tablebase_win(), which must not let eval-based tie-breaks
+// override DTZ.
 struct TablebaseRootCandidate {
     syzygy::RootMove root;
     Value eval;
-    int rank;
-    bool keeps_material;
 };
 
 bool better_tablebase_root_candidate(
@@ -370,26 +404,6 @@ bool better_tablebase_root_candidate(
 
     const bool candidate_has_dtz = candidate.root.dtz >= 0;
     const bool current_has_dtz = current.root.dtz >= 0;
-
-    if (candidate.root.status == syzygy::Status::Win) {
-        // Fastest conversion first, because NNUE eval has no notion of long,
-        // precise technique (e.g. RvsB endings) and will happily shuffle
-        // between moves that all merely fail to lose the win. But DTZ measures
-        // the distance to the next zeroing move rather than to mate, so it
-        // rates any sacrifice that forces an immediate recapture as an
-        // instant conversion: prefer a win that keeps the material first, and
-        // only fall back to sacrifices when every win needs one, or when the
-        // halfmove clock leaves no choice.
-        if (candidate_has_dtz != current_has_dtz)
-            return candidate_has_dtz;
-        if (candidate_has_dtz && candidate.rank != current.rank)
-            return candidate.rank > current.rank;
-        if (candidate.keeps_material != current.keeps_material)
-            return candidate.keeps_material;
-        if (candidate_has_dtz && candidate.root.dtz != current.root.dtz)
-            return candidate.root.dtz < current.root.dtz;
-        return candidate.eval > current.eval;
-    }
 
     if (candidate_has_dtz != current_has_dtz)
         return candidate_has_dtz;
@@ -407,27 +421,17 @@ std::vector<TablebaseRootCandidate> order_tablebase_root_candidates(
     std::vector<TablebaseRootCandidate> candidates;
     candidates.reserve(moves.size());
 
-    // Mirrors board2pos(): the FIDE halfmove clock the tables were probed with.
-    const auto rule50 = b.half_moves + static_cast<int>(b.gamestate.half_moves);
-
-    // The scores have to separate the candidates by material, so the ranking
-    // qsearch must not be allowed to short-circuit on a cached tablebase bound:
-    // those are the same flat value for every winning move.
+    // The scores have to separate the candidates, so the ranking qsearch must
+    // not be allowed to short-circuit on a cached tablebase bound: those are
+    // the same flat value for every move of a given result.
     auto & si = worker.si;
     const auto saved_suppress = si.suppress_tablebase_cutoffs;
     si.suppress_tablebase_cutoffs = true;
 
     for (const auto tb_move : moves) {
-        const auto quiet_eval = root_qsearch_score_after(b, worker, ss, tb_move.move);
-        const auto static_eval = static_root_score_after(b, &si.nnue, tb_move.move);
         candidates.emplace_back(TablebaseRootCandidate {
             .root = tb_move,
-            .eval = quiet_eval,
-            .rank = tb_move.status == syzygy::Status::Win
-                ? tablebase_win_rank(tb_move.dtz, rule50)
-                : 0,
-            .keeps_material = static_cast<int>(static_eval) - static_cast<int>(quiet_eval)
-                <= tb_root_sacrifice_margin
+            .eval = root_qsearch_score_after(b, worker, ss, tb_move.move),
         });
     }
 
@@ -438,6 +442,195 @@ std::vector<TablebaseRootCandidate> order_tablebase_root_candidates(
     });
 
     return candidates;
+}
+
+// ---- Converting a tablebase win -------------------------------------------
+//
+// A won root (Syzygy WDL win under the current halfmove clock, full DTZ for
+// every root move) is converted under three hard guarantees, in this order:
+//   1. never play a move that leaves the win,
+//   2. never let the 50-move rule draw it,
+//   3. never allow a threefold repetition,
+// and, within those, as fast as possible.
+//
+// Why the rules below are sufficient:
+// * "Safe" moves are wins whose DTZ fits the clock (dtz + rule50 <= 99, or a
+//   zeroing move). After any safe move and any non-zeroing reply, the
+//   DTZ-optimal move is again safe (DTZ drops by at least two plies while the
+//   clock rises by two), so playing only safe moves can never run into the
+//   50-move rule. Pyrrhic's own Win flag (<= 100) is the fallback for the
+//   off-by-one rounding Syzygy DTZ values may carry.
+// * DTZ-optimal play strictly lowers the DTZ of every position the winner
+//   reaches until the next zeroing move, and a zeroing move makes all earlier
+//   positions unreachable. So under DTZ-optimal play no position recurs.
+// * Before any position has recurred, the winner may also pick a non-optimal
+//   safe move (a mate the search proved), but never one that recreates a
+//   position of the current segment. Only the loser can then cause a
+//   recurrence, and the first time it does, every later move is strictly
+//   DTZ-optimal: from then on positions are new, so nothing reaches three.
+// * Speed: a mate the search proves beats DTZ; otherwise lowest DTZ, which is
+//   the fastest conversion the tables know. Eval never overrides DTZ: an
+//   NNUE-based "keeps material" test demoted the DTZ-1 pawn push in
+//   https://lichess.org/2Ug5ZCcK and the king shuffle that followed drew by
+//   threefold in a won KPvK.
+
+// First history index of the current irreversible segment: the position the
+// last zeroing move produced. is_repetition()'s window starts one later.
+int segment_first_index(const Board & b)
+{
+    return std::max(0, b.histply - b.half_moves - 1);
+}
+
+int occurrences_in_segment(const Board & b, uint64_t hash)
+{
+    int count = 0;
+    for (int i = segment_first_index(b); i < b.histply; ++i)
+        count += b.history[i].hash == hash;
+    return count;
+}
+
+bool segment_has_repetition(const Board & b)
+{
+    for (int i = segment_first_index(b); i < b.histply; ++i) {
+        for (int j = i + 2; j < b.histply; j += 2) {
+            if (b.history[i].hash == b.history[j].hash)
+                return true;
+        }
+    }
+    return false;
+}
+
+struct TablebaseWinMove {
+    Move move;
+    int dtz;
+    bool revisits;        // recreates a position of the current segment
+    bool allows_third;    // it, or some reply to it, is a third occurrence
+};
+
+template <Color Us>
+TablebaseWinMove classify_tablebase_win_move(Board & b, syzygy::RootMove const & root)
+{
+    TablebaseWinMove out { .move = root.move, .dtz = root.dtz, .revisits = false, .allows_third = false };
+
+    apply_move<Us, true, false>(b, root.move);
+    const int earlier = occurrences_in_segment(b, b.hash) - 1;
+    out.revisits = earlier >= 1;
+    out.allows_third = earlier >= 2;
+    if (!out.allows_third) {
+        for (const auto reply : generate_legal_moves<~Us>(b)) {
+            apply_move<~Us, true, false>(b, reply);
+            const bool third = occurrences_in_segment(b, b.hash) >= 3;
+            revert_move<~Us, true, false>(b);
+            if (third) {
+                out.allows_third = true;
+                break;
+            }
+        }
+    }
+    revert_move<Us, true, false>(b);
+    return out;
+}
+
+struct TablebaseWinPlan {
+    Movelist candidates;   // what the search may pick from to prove a mate
+    Movelist fastest;      // the lowest-DTZ candidates
+    Move move {};          // played unless the search proves a mate
+    int dtz = -1;
+    bool strict = false;   // DTZ-optimal only, no search
+};
+
+TablebaseWinPlan plan_tablebase_win(Board & b, std::vector<syzygy::RootMove> const & roots)
+{
+    TablebaseWinPlan plan;
+    const int rule50 = b.half_moves + static_cast<int>(b.gamestate.half_moves);
+
+    std::vector<TablebaseWinMove> wins;
+    for (const auto & root : roots) {
+        if (root.status != syzygy::Status::Win || root.dtz <= 0)
+            continue;
+        wins.push_back(b.side == white
+            ? classify_tablebase_win_move<white>(b, root)
+            : classify_tablebase_win_move<black>(b, root));
+    }
+
+    // dtz 1 is a zeroing move or a mate: the clock no longer matters.
+    std::vector<TablebaseWinMove> safe;
+    for (const auto & win : wins) {
+        if (win.dtz == 1 || win.dtz + rule50 <= 99)
+            safe.push_back(win);
+    }
+    if (safe.empty())
+        safe = wins;
+    if (safe.empty())
+        return plan;
+
+    std::vector<TablebaseWinMove> fresh;
+    for (const auto & win : safe) {
+        if (!win.revisits && !win.allows_third)
+            fresh.push_back(win);
+    }
+
+    plan.strict = fresh.empty() || segment_has_repetition(b);
+
+    std::vector<TablebaseWinMove> pool;
+    if (plan.strict) {
+        for (const auto & win : safe) {
+            if (!win.allows_third)
+                pool.push_back(win);
+        }
+        if (pool.empty())
+            pool = safe;
+    } else {
+        pool = std::move(fresh);
+    }
+
+    // DTZ ties between promotions are not ties in time to mate: promote to
+    // the strongest piece the tables still call a win.
+    const auto promotion_value = [](Move move) {
+        if (move.flags() != Move::Flags::promote)
+            return 0;
+        switch (move.promo_piece()) {
+            case queen:  return 4;
+            case rook:   return 3;
+            case bishop: return 2;
+            default:     return 1;
+        }
+    };
+    plan.dtz = std::ranges::min_element(pool, {}, &TablebaseWinMove::dtz)->dtz;
+    for (const auto & win : pool) {
+        if (win.dtz == plan.dtz) {
+            plan.fastest.emplace(win.move);
+            if (!plan.move || promotion_value(win.move) > promotion_value(plan.move))
+                plan.move = win.move;
+        }
+    }
+    if (plan.strict)
+        plan.candidates = plan.fastest;
+    else {
+        for (const auto & win : pool)
+            plan.candidates.emplace(win.move);
+    }
+    return plan;
+}
+
+// The move a planned tablebase win plays once the search is done: a mate the
+// last completed iteration proved, else the search's pick among the fastest
+// moves, else the first fastest move.
+Move tablebase_win_choice(TablebaseWinPlan const & plan, Move searched, Value value, const char *& reason)
+{
+    const auto contains = [](Movelist const & moves, Move move) {
+        return move && std::ranges::find(moves, move) != moves.end();
+    };
+    if (mate_in_moves(value) > 0 && contains(plan.candidates, searched)) {
+        reason = "proven mate";
+        return searched;
+    }
+    if (contains(plan.fastest, searched)) {
+        reason = "lowest dtz";
+        return searched;
+    }
+    reason = "lowest dtz, search overruled";
+    return plan.move;
 }
 
 template <Color Us, NodeType Node>
@@ -1654,14 +1847,10 @@ void search_position(Worker & worker)
     }
 
     // Root WDL is the correctness gate: it tells us which root moves keep
-    // the win. Among those, DTZ tells us which ones actually make progress
-    // towards it, so when a full DTZ ranking is available we narrow the
-    // winning root moves down to the fastest-converging ones before search
-    // picks the final move. Without that narrowing, search is free to pick
-    // any move that merely doesn't lose the win, and NNUE eval has no
-    // concept of long conversion technique (e.g. RvsB endings), so it
-    // wanders for dozens of moves instead of making progress. The narrowing
-    // skips sacrifices first — see better_tablebase_root_candidate().
+    // the win. With a full DTZ ranking, a won root is converted by
+    // plan_tablebase_win(), which guarantees the win against the 50-move rule
+    // and threefold repetition; the search only gets to propose a proven mate.
+    TablebaseWinPlan tb_win_plan;
     if (Constexpr::use_syzygy && cfgmgr.use_syzygy) {
         const auto num_pieces = count_bits(board.color_bb[white] | board.color_bb[black]);
         const auto tb_max = static_cast<int>(syzygy::largest());
@@ -1707,19 +1896,25 @@ void search_position(Worker & worker)
                     });
 
                 if (worker.id == 0 && has_dtz_ranking) {
-                    const auto ordered = order_tablebase_root_candidates(board, worker, ss, tb_root_moves);
                     if (tb_status == syzygy::Status::Win) {
-                        const auto & best = ordered.front();
-                        Movelist fastest;
-                        for (const auto & candidate : ordered) {
-                            if (candidate.root.status == syzygy::Status::Win
-                             && candidate.rank == best.rank
-                             && candidate.keeps_material == best.keeps_material
-                             && candidate.root.dtz == best.root.dtz)
-                                fastest.emplace(candidate.root.move);
+                        auto plan = plan_tablebase_win(board, tb_root_moves);
+                        if (plan.move && is_active_root_move(plan.move)) {
+                            ucilog("info string tbhit win plan {} dtz {} candidates {} fastest {}\n",
+                                plan.strict ? "strict" : "free", plan.dtz,
+                                plan.candidates.size(), plan.fastest.size());
+                            // Nothing for the search to decide: play it now.
+                            if (plan.strict || plan.candidates.size() == 1) {
+                                thread::pool.stop = true;
+                                log_tablebase_root_bestmove(tb_status, plan.move);
+                                ucilog("info string tbhit win plays {} (lowest dtz)\n", plan.move);
+                                ucilog("bestmove {}\n", plan.move);
+                                return;
+                            }
+                            tb_win_plan = std::move(plan);
+                            let_search_choose = use_root_filter(tb_win_plan.candidates, "safe win");
                         }
-                        let_search_choose = use_root_filter(fastest, "fastest sound win");
                     } else {
+                        const auto ordered = order_tablebase_root_candidates(board, worker, ss, tb_root_moves);
                         const auto best = ordered.empty() ? Move{} : ordered.front().root.move;
                         if (best && is_active_root_move(best)) {
                             thread::pool.stop = true;
@@ -2094,7 +2289,13 @@ void search_position(Worker & worker)
         }
 
         const bool mate_score = std::abs(value) >= Value::mate_in_max_ply;
-        if (!mate_score)
+        if (tb_win_plan.move) {
+            // The plan is the guarantee; neither the search nor the move
+            // policy may override it with anything but a proven mate.
+            const char * reason = "";
+            out = tablebase_win_choice(tb_win_plan, worker.bestmove, value, reason);
+            ucilog("info string tbhit win plays {} ({})\n", out, reason);
+        } else if (!mate_score)
             out = apply_move_policy_root_guard(board, worker, legal_fallback, out);
 
         if (!score_info_emitted) {
