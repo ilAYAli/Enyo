@@ -164,7 +164,13 @@ bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState 
         }
         return true;
     }
-    if (move.src_piece() == enyo::king)
+    const enyo::Color mover = move.src_color();
+    const bool king_move = move.src_piece() == enyo::king;
+    // Threat indices depend on a king only through which half of the board
+    // (files a-d or e-h) it stands on; crossing over rewrites every threat
+    // feature of that perspective, which is left to the full path.
+    if (king_move
+        && (ToStockfishSquare(move.src_sq()) % 8 < 4) != (ToStockfishSquare(move.dst_sq()) % 8 < 4))
         return false;
 
     const bool en_passant = move.flags() == enyo::Move::Flags::enpassant;
@@ -183,29 +189,59 @@ bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState 
             threat_changes))
         return false;
 
-    const enyo::Color mover = move.src_color();
     const enyo::PieceType arrived = move.flags() == enyo::Move::Flags::promote
         ? move.promo_piece()
         : move.src_piece();
+    enyo::square_t rook_from = enyo::nosquare;
+    enyo::square_t rook_to = enyo::nosquare;
+    if (move.flags() == enyo::Move::Flags::castle) {
+        const bool kingside = move.dst_sq() < move.src_sq();
+        rook_from = mover == enyo::white
+            ? (kingside ? enyo::h1 : enyo::a1)
+            : (kingside ? enyo::h8 : enyo::a8);
+        rook_to = mover == enyo::white
+            ? (kingside ? enyo::f1 : enyo::d1)
+            : (kingside ? enyo::f8 : enyo::d8);
+    }
+    const auto order = [](std::array<FeatureIndex, FullThreats::max_active_features> & values, size_t size) {
+        if (size == 2 && values[1] < values[0])
+            std::swap(values[0], values[1]);
+    };
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
         const auto color = static_cast<enyo::Color>(perspective);
-        // Not a king move, so the king square (and bucket) is unchanged and
-        // at most three piece-square features change.
-        const auto king_square = static_cast<enyo::square_t>(
-            enyo::lsb(board.pt_bb[color][enyo::king]));
         FeatureDeltaList halfka;
-        halfka.remove(HalfKAv2Hm::MakeIndex(
-            color, move.src_sq(), move.src_piece(), mover, king_square));
-        if (captured_piece != enyo::no_piece_type)
+        if (king_move && color == mover) {
+            // This perspective's king bucket changed: every piece-square
+            // feature does.
+            state.features[color].halfka = HalfKAv2Hm::GetActiveFeatures(board, color);
+            ApplyFeatureDifference(
+                parent.features[color].halfka,
+                state.features[color].halfka,
+                [&](FeatureIndex index, int sign) {
+                    sign > 0 ? halfka.add(index) : halfka.remove(index);
+                });
+        } else {
+            // This perspective's king did not move: at most two pieces leave
+            // a square and two arrive.
+            const auto king_square = static_cast<enyo::square_t>(
+                enyo::lsb(board.pt_bb[color][enyo::king]));
             halfka.remove(HalfKAv2Hm::MakeIndex(
-                color, captured_square, captured_piece, ~mover, king_square));
-        halfka.add(HalfKAv2Hm::MakeIndex(color, move.dst_sq(), arrived, mover, king_square));
-        if (halfka.removed_size == 2 && halfka.removed[1] < halfka.removed[0])
-            std::swap(halfka.removed[0], halfka.removed[1]);
-        PatchFeatures(
-            state.features[color].halfka, parent.features[color].halfka,
-            halfka.removed.data(), halfka.removed_size,
-            halfka.added.data(), halfka.added_size);
+                color, move.src_sq(), move.src_piece(), mover, king_square));
+            if (captured_piece != enyo::no_piece_type)
+                halfka.remove(HalfKAv2Hm::MakeIndex(
+                    color, captured_square, captured_piece, ~mover, king_square));
+            if (rook_from != enyo::nosquare)
+                halfka.remove(HalfKAv2Hm::MakeIndex(color, rook_from, enyo::rook, mover, king_square));
+            halfka.add(HalfKAv2Hm::MakeIndex(color, move.dst_sq(), arrived, mover, king_square));
+            if (rook_to != enyo::nosquare)
+                halfka.add(HalfKAv2Hm::MakeIndex(color, rook_to, enyo::rook, mover, king_square));
+            order(halfka.removed, halfka.removed_size);
+            order(halfka.added, halfka.added_size);
+            PatchFeatures(
+                state.features[color].halfka, parent.features[color].halfka,
+                halfka.removed.data(), halfka.removed_size,
+                halfka.added.data(), halfka.added_size);
+        }
         FeatureDeltaList threats;
         const auto & changes = threat_changes[color];
         for (size_t i = 0; i < changes.removed_size; ++i)
