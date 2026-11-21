@@ -268,20 +268,26 @@ int NormalizeForEnyo(NetworkOutput output) {
         (output.psqt + output.positional) * 100.0 / stockfish_pawn_value));
 }
 
-// Stockfish's evaluate() without optimism: weight psqt and positional,
-// damp complex positions towards zero, and scale up with material so
-// that a pawn up with queens on outweighs a pawn up in a bare ending.
-int ScaleLikeStockfish(NetworkOutput output, const enyo::Board & board) {
+// Shapes the raw net output into a search score (the idea follows
+// Stockfish's evaluate(), without optimism): weight the two output terms,
+// damp positions where they disagree, and scale with material so an
+// advantage weighs more with pieces on. The knobs are UCI options so
+// SPSA can fit them to Enyo's search.
+int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
     using enyo::white, enyo::black;
-    const int nnue = (125 * output.psqt + 131 * output.positional) / 128;
-    const int complexity = std::abs(output.psqt - output.positional);
-    const int damped = nnue - nnue * complexity / 18000;
+    const auto & cfg = enyo::cfgmgr;
+    const int64_t weighted =
+        (int64_t{cfg.eval_psqt_weight} * output.psqt
+         + int64_t{cfg.eval_positional_weight} * output.positional) / 128;
+    const int64_t disagreement = std::abs(output.psqt - output.positional);
+    const int64_t damped = weighted - weighted * disagreement / cfg.eval_complexity_div;
     const auto count = [&](enyo::PieceType p) {
         return enyo::count_bits(board.pt_bb[white][p] | board.pt_bb[black][p]);
     };
-    const int material = 535 * count(enyo::pawn) + 781 * count(enyo::knight)
-        + 825 * count(enyo::bishop) + 1276 * count(enyo::rook) + 2538 * count(enyo::queen);
-    const int v = damped * (77777 + material) / 77777;
+    const int64_t material = int64_t{cfg.eval_material_pawn} * count(enyo::pawn)
+        + 781 * count(enyo::knight) + 825 * count(enyo::bishop)
+        + 1276 * count(enyo::rook) + 2538 * count(enyo::queen);
+    const int64_t v = damped * (cfg.eval_material_base + material) / cfg.eval_material_base;
     return static_cast<int>(std::lround(v * 100.0 / stockfish_pawn_value));
 }
 
@@ -388,7 +394,7 @@ int State::Evaluate(const enyo::Board & board, size_t ply) {
 
     const int pieces = enyo::count_bits(board.color_bb[enyo::white] | board.color_bb[enyo::black]);
     const NetworkOutput output = active_model->Evaluate(state.accumulators, board.side, pieces);
-    state.eval = enyo::cfgmgr.sf_eval_scaling ? ScaleLikeStockfish(output, board) : NormalizeForEnyo(output);
+    state.eval = enyo::cfgmgr.eval_scaling ? ScaleNetOutput(output, board) : NormalizeForEnyo(output);
     state.eval_valid = true;
     return state.eval;
 }

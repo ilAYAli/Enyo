@@ -117,10 +117,14 @@ public:
     // + inc * tm_inc_frac / 100; hard = min(time / 6, soft * 3).
     int tm_inc_time_div = 30;
     int tm_inc_frac = 75;
-    // 1: post-process a Stockfish net's output as Stockfish's evaluate()
-    // does (psqt/positional weights, complexity damping, material
-    // scaling). 0: the raw net output.
-    int sf_eval_scaling = 1;
+    // Shaping of a Stockfish-format net's output (see ScaleNetOutput).
+    // eval_scaling 0 uses the raw output.
+    int eval_scaling = 1;
+    int eval_psqt_weight = 125;          // /128
+    int eval_positional_weight = 131;    // /128
+    int eval_complexity_div = 18000;
+    int eval_material_base = 77777;
+    int eval_material_pawn = 535;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
@@ -250,7 +254,12 @@ public:
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
             concat("tm_inc_time_div", "spin", tm_inc_time_div, int(8), int(200)) +
             concat("tm_inc_frac", "spin", tm_inc_frac, int(0), int(100)) +
-            concat("sf_eval_scaling", "spin", sf_eval_scaling, int(0), int(1)) +
+            concat("eval_scaling", "spin", eval_scaling, int(0), int(1)) +
+            concat("eval_psqt_weight", "spin", eval_psqt_weight, int(64), int(192)) +
+            concat("eval_positional_weight", "spin", eval_positional_weight, int(64), int(192)) +
+            concat("eval_complexity_div", "spin", eval_complexity_div, int(2000), int(100000)) +
+            concat("eval_material_base", "spin", eval_material_base, int(10000), int(400000)) +
+            concat("eval_material_pawn", "spin", eval_material_pawn, int(0), int(2000)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
             concat("razor_depth", "spin", razor_depth, int(1), int(10)) +
@@ -318,8 +327,18 @@ public:
             tm_inc_time_div = std::clamp(std::stoi(value), 8, 200);
         else if (lc == "tm_inc_frac")
             tm_inc_frac = std::clamp(std::stoi(value), 0, 100);
-        else if (lc == "sf_eval_scaling")
-            sf_eval_scaling = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "eval_scaling")
+            eval_scaling = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "eval_psqt_weight")
+            eval_psqt_weight = std::clamp(std::stoi(value), 64, 192);
+        else if (lc == "eval_positional_weight")
+            eval_positional_weight = std::clamp(std::stoi(value), 64, 192);
+        else if (lc == "eval_complexity_div")
+            eval_complexity_div = std::clamp(std::stoi(value), 2000, 100000);
+        else if (lc == "eval_material_base")
+            eval_material_base = std::clamp(std::stoi(value), 10000, 400000);
+        else if (lc == "eval_material_pawn")
+            eval_material_pawn = std::clamp(std::stoi(value), 0, 2000);
         else if (lc == "lmr_base") {
             lmr_base = std::max(1, std::stoi(value));
             lmr_dirty = true;
