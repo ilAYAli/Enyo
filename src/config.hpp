@@ -125,6 +125,13 @@ public:
     int eval_complexity_div = 18000;
     int eval_material_base = 77777;
     int eval_material_pawn = 535;
+    // Search optimism: the root side's previous iteration score s (cp)
+    // becomes optimism = scale * s / (|s| + knee) for that side and the
+    // negative for the other. eval_optimism_scale 0 turns it off.
+    int eval_optimism_scale = 0;
+    int eval_optimism_knee = 44;
+    int eval_optimism_complexity_div = 476;
+    int eval_optimism_material_base = 7191;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
@@ -260,6 +267,10 @@ public:
             concat("eval_complexity_div", "spin", eval_complexity_div, int(2000), int(100000)) +
             concat("eval_material_base", "spin", eval_material_base, int(10000), int(400000)) +
             concat("eval_material_pawn", "spin", eval_material_pawn, int(0), int(2000)) +
+            concat("eval_optimism_scale", "spin", eval_optimism_scale, int(0), int(300)) +
+            concat("eval_optimism_knee", "spin", eval_optimism_knee, int(1), int(500)) +
+            concat("eval_optimism_complexity_div", "spin", eval_optimism_complexity_div, int(50), int(5000)) +
+            concat("eval_optimism_material_base", "spin", eval_optimism_material_base, int(0), int(100000)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
             concat("razor_depth", "spin", razor_depth, int(1), int(10)) +
@@ -339,6 +350,14 @@ public:
             eval_material_base = std::clamp(std::stoi(value), 10000, 400000);
         else if (lc == "eval_material_pawn")
             eval_material_pawn = std::clamp(std::stoi(value), 0, 2000);
+        else if (lc == "eval_optimism_scale")
+            eval_optimism_scale = std::clamp(std::stoi(value), 0, 300);
+        else if (lc == "eval_optimism_knee")
+            eval_optimism_knee = std::clamp(std::stoi(value), 1, 500);
+        else if (lc == "eval_optimism_complexity_div")
+            eval_optimism_complexity_div = std::clamp(std::stoi(value), 50, 5000);
+        else if (lc == "eval_optimism_material_base")
+            eval_optimism_material_base = std::clamp(std::stoi(value), 0, 100000);
         else if (lc == "lmr_base") {
             lmr_base = std::max(1, std::stoi(value));
             lmr_dirty = true;

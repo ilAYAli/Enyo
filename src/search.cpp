@@ -2121,6 +2121,15 @@ void search_position(Worker & worker)
         // down) needs the pre-iteration value to detect bestmove changes.
         const Move bestmove_before_iter = worker.bestmove;
 
+        // Optimism for the side to move at the root, from the score so
+        // far; its opponent gets the mirror image.
+        if (cfgmgr.eval_optimism_scale > 0) {
+            const int s = std::clamp(static_cast<int>(value), -2000, 2000);
+            const int opt = cfgmgr.eval_optimism_scale * s / (std::abs(s) + cfgmgr.eval_optimism_knee);
+            si.nnue.optimism[si.board.side] = opt;
+            si.nnue.optimism[~si.board.side] = -opt;
+        }
+
         value = Constexpr::use_aspiration_window
             ? (si.board.side == white
                 ? aspiration_window<white>(value, depth, worker, ss)

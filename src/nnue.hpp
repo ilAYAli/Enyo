@@ -167,6 +167,7 @@ struct Net {
     struct NetworkEvalCacheEntry {
         uint64_t hash {};
         int32_t eval {};
+        int32_t optimism_gain {};
         uint8_t valid {};
     };
 
@@ -294,6 +295,9 @@ struct Net {
     int Evaluate(enyo::Color side);
     int Evaluate2(enyo::Board &board, enyo::Color side);
     int EvaluateStockfish(const enyo::Board & board);
+    // Search optimism per side to move, in centipawns; added after the
+    // caches so a new iteration's value applies at once.
+    int optimism[2] {};
 
     void Benchmark();
 

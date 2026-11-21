@@ -1278,17 +1278,20 @@ int32_t Net::EvaluateStockfish(const enyo::Board & board) {
 
     auto & entry = network_eval_cache[
         board.hash & (network_eval_cache_size - 1)];
+    const int opt = optimism[board.side];
     if (entry.hash == board.hash && entry.valid)
-        return entry.eval;
+        return entry.eval + opt * entry.optimism_gain / 1024;
 
-    const int32_t eval = stockfish_state.Evaluate(board, currentAccumulator);
+    int gain = 0;
+    const int32_t eval = stockfish_state.Evaluate(board, currentAccumulator, &gain);
     if (entry.hash != board.hash) {
         entry.hash = board.hash;
         entry.valid = 0;
     }
     entry.eval = eval;
+    entry.optimism_gain = gain;
     entry.valid = 1;
-    return eval;
+    return eval + opt * gain / 1024;
 }
 
 void Net::print_indexes(
