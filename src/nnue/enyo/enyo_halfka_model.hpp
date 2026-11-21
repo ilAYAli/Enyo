@@ -112,6 +112,11 @@ inline constexpr uint32_t NETWORK_FLAG_PSQT_RESIDUAL = 1u << 3;
 inline constexpr uint32_t NETWORK_FLAG_SLIDER_XRAY_THREATS = 1u << 4;
 inline constexpr uint32_t NETWORK_FLAG_L2_OUTPUT_SKIP = 1u << 6;
 inline constexpr uint32_t NETWORK_FLAG_PAWN_PAIRS = 1u << 5;
+// Integer dense layers: L2, output and skip weights are integer-valued and the
+// L2/L3 forward pass is integer (PropagateIntegerDense). Header byte
+// NETWORK_INT_L1_SHIFT_OFFSET holds the L1-output shift.
+inline constexpr uint32_t NETWORK_FLAG_INTEGER_DENSE = 1u << 7;
+inline constexpr size_t NETWORK_INT_L1_SHIFT_OFFSET = 56;
 inline constexpr size_t NETWORK_HEADER_SIZE = 64;
 
 // ---------------------------------------------------------------------
@@ -508,6 +513,15 @@ extern bool           FULL_HEADS_ENABLED;
 extern bool           MIXED_ACTIVATION_ENABLED;
 extern bool           PSQT_RESIDUAL_ENABLED;
 extern bool           L2_OUTPUT_SKIP_ENABLED;
+extern bool           INTEGER_DENSE_ENABLED;
+extern int            INTEGER_DENSE_L1_SHIFT;
+// Integer dense weights, filled from the integer-valued float payload at load.
+extern int8_t  INT_L2_WEIGHTS[N_L3 * N_L2];          // [output][input]
+extern int8_t  INT_L2_SQUARED_WEIGHTS[N_L3 * N_L2];  // [output][input]
+extern int32_t INT_L2_BIASES[N_L3];                  // linear + squared bias
+extern int32_t INT_OUTPUT_WEIGHTS[MAX_OUTPUT_BUCKETS * N_L3];
+extern int32_t INT_OUTPUT_BIASES[MAX_OUTPUT_BUCKETS];
+extern int32_t INT_SKIP_WEIGHTS[MAX_OUTPUT_BUCKETS * N_L2];
 
 // Phase-2 test helper: point the weight externs at externally-allocated
 // arrays.  Caller is responsible for the storage outliving subsequent
@@ -601,6 +615,8 @@ struct NetworkLayout {
     bool mixed_activation = false;
     bool psqt_residual = false;
     bool l2_output_skip = false;
+    bool integer_dense = false;
+    int int_l1_shift = 0;
 };
 
 inline constexpr NetworkLayout DetectNetworkLayout(size_t size) {
@@ -1999,6 +2015,38 @@ inline int PropagateQuantizedDense(const Accumulator* acc, int stm)
 #endif
 }
 
+// Integer L2/L3 forward pass (NETWORK_FLAG_INTEGER_DENSE). l1_sums are the
+// ReLU'd int32 L1 sums as produced by L1AffineReLU*; they are integers, exact
+// below 2^24 and clamped to 127 well before that, so every SIMD path feeds the
+// same values and the result is bit-identical on every CPU. Mirrors the
+// trainer: a1 = clamp(sum >> shift, 0, 127), squared a1^2 >> 7, L2 on a 1/64
+// grid with a2 = clamp(sum >> 6, 0, 127); output and skip weights are in 1/16
+// of the eval*32 unit.
+inline int PropagateIntegerDense(const float* l1_sums, int output_bucket)
+{
+    int32_t a1[N_L2];
+    int32_t squared[N_L2];
+    for (size_t j = 0; j < N_L2; ++j) {
+        const auto v = static_cast<int32_t>(l1_sums[j]);
+        a1[j] = std::min(v >> INTEGER_DENSE_L1_SHIFT, 127);
+        squared[j] = (a1[j] * a1[j]) >> 7;
+    }
+    const size_t bucket = static_cast<size_t>(output_bucket);
+    int64_t out = INT_OUTPUT_BIASES[bucket];
+    for (size_t i = 0; i < N_L3; ++i) {
+        int32_t s = INT_L2_BIASES[i];
+        const int8_t* const w = &INT_L2_WEIGHTS[i * N_L2];
+        const int8_t* const ws = &INT_L2_SQUARED_WEIGHTS[i * N_L2];
+        for (size_t j = 0; j < N_L2; ++j)
+            s += a1[j] * w[j] + squared[j] * ws[j];
+        const int32_t a2 = std::clamp(s >> 6, 0, 127);
+        out += int64_t{a2} * INT_OUTPUT_WEIGHTS[bucket * N_L3 + i];
+    }
+    for (size_t j = 0; j < N_L2; ++j)
+        out += int64_t{a1[j]} * INT_SKIP_WEIGHTS[bucket * N_L2 + j];
+    return static_cast<int>(out / (16 * 32));
+}
+
 // Full forward pass, scalar only. Returns eval in centipawns (stm-relative).
 inline int Propagate(
     const Accumulator* acc,
@@ -2017,6 +2065,8 @@ inline int Propagate(
     alignas(64) float l2_input[N_L2];
     alignas(64) float l3_input[N_L3];
     L1AffineReLUFromAccumulator(l2_input, acc, stm, output_bucket);
+    if (INTEGER_DENSE_ENABLED)
+        return PropagateIntegerDense(l2_input, output_bucket);
     L2AffineReLU(l3_input, l2_input, output_bucket);
     return static_cast<int>((L3Transform(l3_input, l2_input, output_bucket, head_features) + psqt) / 32.0f);
 #else
@@ -2025,6 +2075,8 @@ inline int Propagate(
     alignas(64) float  l3_input[N_L3];
     InputReLU(l1_input, acc, stm);
     L1AffineReLU(l2_input, l1_input, output_bucket);
+    if (INTEGER_DENSE_ENABLED)
+        return PropagateIntegerDense(l2_input, output_bucket);
     L2AffineReLU(l3_input, l2_input, output_bucket);
     return static_cast<int>((L3Transform(l3_input, l2_input, output_bucket, head_features) + psqt) / 32.0f);
 #endif

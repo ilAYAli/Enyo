@@ -4,6 +4,9 @@
 #include "enyo_halfka_storage.hpp"
 #include "nnue/binary_reader.hpp"
 
+#include <cmath>
+#include <type_traits>
+
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -104,7 +107,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         || (flags & ~(NETWORK_FLAG_FULL_THREATS | NETWORK_FLAG_FULL_HEADS
                       | NETWORK_FLAG_MIXED_ACTIVATION | NETWORK_FLAG_PSQT_RESIDUAL
                       | NETWORK_FLAG_SLIDER_XRAY_THREATS | NETWORK_FLAG_PAWN_PAIRS
-                      | NETWORK_FLAG_L2_OUTPUT_SKIP)) != 0
+                      | NETWORK_FLAG_L2_OUTPUT_SKIP | NETWORK_FLAG_INTEGER_DENSE)) != 0
         || !IsSupportedTrainedHidden(static_cast<int>(trained_hidden))
         || !IsSupportedFeatureLayout(
             static_cast<int>(input_buckets), static_cast<int>(feature_channels))
@@ -121,6 +124,17 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
     const bool mixed_activation = (flags & NETWORK_FLAG_MIXED_ACTIVATION) != 0;
     const bool psqt_residual = (flags & NETWORK_FLAG_PSQT_RESIDUAL) != 0;
     const bool l2_output_skip = (flags & NETWORK_FLAG_L2_OUTPUT_SKIP) != 0;
+    const bool integer_dense = (flags & NETWORK_FLAG_INTEGER_DENSE) != 0;
+    uint8_t int_l1_shift = 0;
+    if (integer_dense) {
+        if (!(is_v8_magic || is_v12_magic) || !mixed_activation || !l2_output_skip
+            || full_heads || output_buckets != 8 || output_head_features != 0)
+            return {NNUE::LoadStatus::invalid, "unsupported Enyo integer-dense header"};
+        if (!reader.read(&int_l1_shift, 1, "integer L1 shift"))
+            return {NNUE::LoadStatus::invalid, reader.error()};
+        if (int_l1_shift < 1 || int_l1_shift > 12)
+            return {NNUE::LoadStatus::invalid, "Enyo integer L1 shift out of range"};
+    }
     if (full_threats && slider_xray_threats)
         return {NNUE::LoadStatus::invalid, "multiple threat feature modes"};
     if (full_heads != (is_v3_magic || is_v6_magic || is_v11_magic)
@@ -189,6 +203,8 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         mixed_activation,
         psqt_residual,
         l2_output_skip,
+        integer_dense,
+        int_l1_shift,
     };
     if (!reader.seek(NETWORK_HEADER_SIZE))
         return {NNUE::LoadStatus::invalid, reader.error()};
@@ -196,6 +212,45 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
 }
 
 } // namespace
+
+// Integer-dense nets store integer-valued floats; check and narrow them.
+static bool ConvertIntegerDense(const NetworkLayout & layout) {
+    const auto narrow = [](float value, double lo, double hi, auto & out) {
+        if (!(value >= lo && value <= hi) || value != std::nearbyint(value))
+            return false;
+        out = static_cast<std::remove_reference_t<decltype(out)>>(value);
+        return true;
+    };
+    constexpr double i32_lo = -2147483648.0;
+    constexpr double i32_hi = 2147483647.0;
+    for (size_t i = 0; i < N_L3 * N_L2; ++i) {
+        if (!narrow(EnyoStorage::l2_weights[i], -128, 127, INT_L2_WEIGHTS[i])
+            || !narrow(EnyoStorage::l2_squared_weights[i], -128, 127, INT_L2_SQUARED_WEIGHTS[i]))
+            return false;
+    }
+    for (size_t i = 0; i < N_L3; ++i) {
+        int32_t linear = 0;
+        int32_t squared = 0;
+        if (!narrow(EnyoStorage::l2_biases[i], -1e8, 1e8, linear)
+            || !narrow(EnyoStorage::l2_squared_biases[i], -1e8, 1e8, squared))
+            return false;
+        INT_L2_BIASES[i] = linear + squared;
+    }
+    const size_t buckets = static_cast<size_t>(layout.output_buckets);
+    for (size_t b = 0; b < buckets; ++b) {
+        if (!narrow(EnyoStorage::output_biases[b], i32_lo, i32_hi, INT_OUTPUT_BIASES[b]))
+            return false;
+        for (size_t i = 0; i < N_L3; ++i)
+            if (!narrow(EnyoStorage::output_weights[b * N_L3 + i], -1e7, 1e7,
+                        INT_OUTPUT_WEIGHTS[b * N_L3 + i]))
+                return false;
+        for (size_t j = 0; j < N_L2; ++j)
+            if (!narrow(EnyoStorage::l2_output_skip_weights[b * N_L2 + j], -1e7, 1e7,
+                        INT_SKIP_WEIGHTS[b * N_L2 + j]))
+                return false;
+    }
+    return true;
+}
 
 static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
     if (!reader)
@@ -268,6 +323,9 @@ static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
 
     if (!reader.at_end())
         return {NNUE::LoadStatus::invalid, "trailing bytes after Enyo network payload"};
+
+    if (layout.integer_dense && !ConvertIntegerDense(layout))
+        return {NNUE::LoadStatus::invalid, "Enyo integer-dense weights are not in-range integers"};
 
     EnyoStorage::Activate(layout, DenseLayerFormat::Float);
     return {NNUE::LoadStatus::loaded, {}};
