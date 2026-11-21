@@ -126,14 +126,19 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
     const bool l2_output_skip = (flags & NETWORK_FLAG_L2_OUTPUT_SKIP) != 0;
     const bool integer_dense = (flags & NETWORK_FLAG_INTEGER_DENSE) != 0;
     uint8_t int_l1_shift = 0;
+    uint8_t int_l2_shift = 6;
     if (integer_dense) {
         if (!(is_v8_magic || is_v12_magic) || !mixed_activation || !l2_output_skip
             || full_heads || output_buckets != 8 || output_head_features != 0)
             return {NNUE::LoadStatus::invalid, "unsupported Enyo integer-dense header"};
         if (!reader.read(&int_l1_shift, 1, "integer L1 shift"))
             return {NNUE::LoadStatus::invalid, reader.error()};
-        if (int_l1_shift < 1 || int_l1_shift > 12)
-            return {NNUE::LoadStatus::invalid, "Enyo integer L1 shift out of range"};
+        if (!reader.read(&int_l2_shift, 1, "integer L2 shift"))
+            return {NNUE::LoadStatus::invalid, reader.error()};
+        if (int_l2_shift == 0)
+            int_l2_shift = 6;
+        if (int_l1_shift < 1 || int_l1_shift > 12 || int_l2_shift > 6)
+            return {NNUE::LoadStatus::invalid, "Enyo integer shift out of range"};
     }
     if (full_threats && slider_xray_threats)
         return {NNUE::LoadStatus::invalid, "multiple threat feature modes"};
@@ -205,6 +210,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
         l2_output_skip,
         integer_dense,
         int_l1_shift,
+        int_l2_shift,
     };
     if (!reader.seek(NETWORK_HEADER_SIZE))
         return {NNUE::LoadStatus::invalid, reader.error()};

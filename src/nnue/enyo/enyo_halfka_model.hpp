@@ -114,9 +114,11 @@ inline constexpr uint32_t NETWORK_FLAG_L2_OUTPUT_SKIP = 1u << 6;
 inline constexpr uint32_t NETWORK_FLAG_PAWN_PAIRS = 1u << 5;
 // Integer dense layers: L2, output and skip weights are integer-valued and the
 // L2/L3 forward pass is integer (PropagateIntegerDense). Header byte
-// NETWORK_INT_L1_SHIFT_OFFSET holds the L1-output shift.
+// NETWORK_INT_L1_SHIFT_OFFSET holds the L1-output shift and
+// NETWORK_INT_L2_SHIFT_OFFSET the L2-output shift (0 means 6).
 inline constexpr uint32_t NETWORK_FLAG_INTEGER_DENSE = 1u << 7;
 inline constexpr size_t NETWORK_INT_L1_SHIFT_OFFSET = 56;
+inline constexpr size_t NETWORK_INT_L2_SHIFT_OFFSET = 57;
 inline constexpr size_t NETWORK_HEADER_SIZE = 64;
 
 // ---------------------------------------------------------------------
@@ -515,6 +517,7 @@ extern bool           PSQT_RESIDUAL_ENABLED;
 extern bool           L2_OUTPUT_SKIP_ENABLED;
 extern bool           INTEGER_DENSE_ENABLED;
 extern int            INTEGER_DENSE_L1_SHIFT;
+extern int            INTEGER_DENSE_L2_SHIFT;
 // Integer dense weights, filled from the integer-valued float payload at load.
 extern int8_t  INT_L2_WEIGHTS[N_L3 * N_L2];          // [output][input]
 extern int8_t  INT_L2_SQUARED_WEIGHTS[N_L3 * N_L2];  // [output][input]
@@ -617,6 +620,7 @@ struct NetworkLayout {
     bool l2_output_skip = false;
     bool integer_dense = false;
     int int_l1_shift = 0;
+    int int_l2_shift = 6;
 };
 
 inline constexpr NetworkLayout DetectNetworkLayout(size_t size) {
@@ -2020,8 +2024,9 @@ inline int PropagateQuantizedDense(const Accumulator* acc, int stm)
 // below 2^24 and clamped to 127 well before that, so every SIMD path feeds the
 // same values and the result is bit-identical on every CPU. Mirrors the
 // trainer: a1 = clamp(sum >> shift, 0, 127), squared a1^2 >> 7, L2 on a 1/64
-// grid with a2 = clamp(sum >> 6, 0, 127); output and skip weights are in 1/16
-// of the eval*32 unit.
+// grid with a2 = clamp(sum >> l2_shift, 0, 127), so a2 has 2^(6 - l2_shift)
+// steps per trained unit. Output weights are in 1/16 of the eval*32 unit; the
+// output bias and skip weights carry the extra 2^(6 - l2_shift) factor too.
 inline int PropagateIntegerDense(const float* l1_sums, int output_bucket)
 {
     int32_t a1[N_L2];
@@ -2039,12 +2044,12 @@ inline int PropagateIntegerDense(const float* l1_sums, int output_bucket)
         const int8_t* const ws = &INT_L2_SQUARED_WEIGHTS[i * N_L2];
         for (size_t j = 0; j < N_L2; ++j)
             s += a1[j] * w[j] + squared[j] * ws[j];
-        const int32_t a2 = std::clamp(s >> 6, 0, 127);
+        const int32_t a2 = std::clamp(s >> INTEGER_DENSE_L2_SHIFT, 0, 127);
         out += int64_t{a2} * INT_OUTPUT_WEIGHTS[bucket * N_L3 + i];
     }
     for (size_t j = 0; j < N_L2; ++j)
         out += int64_t{a1[j]} * INT_SKIP_WEIGHTS[bucket * N_L2 + j];
-    return static_cast<int>(out / (16 * 32));
+    return static_cast<int>(out / (int64_t{16 * 32} << (6 - INTEGER_DENSE_L2_SHIFT)));
 }
 
 // Full forward pass, scalar only. Returns eval in centipawns (stm-relative).

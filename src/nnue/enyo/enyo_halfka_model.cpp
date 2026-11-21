@@ -84,6 +84,7 @@ bool          PSQT_RESIDUAL_ENABLED = false;
 bool          L2_OUTPUT_SKIP_ENABLED = false;
 bool          INTEGER_DENSE_ENABLED = false;
 int           INTEGER_DENSE_L1_SHIFT = 0;
+int           INTEGER_DENSE_L2_SHIFT = 6;
 int8_t  INT_L2_WEIGHTS[N_L3 * N_L2] {};
 int8_t  INT_L2_SQUARED_WEIGHTS[N_L3 * N_L2] {};
 int32_t INT_L2_BIASES[N_L3] {};
@@ -337,6 +338,7 @@ void EnyoStorage::Activate(const NetworkLayout & layout, DenseLayerFormat format
     L2_OUTPUT_SKIP_ENABLED = layout.l2_output_skip;
     INTEGER_DENSE_ENABLED = layout.integer_dense;
     INTEGER_DENSE_L1_SHIFT = layout.int_l1_shift;
+    INTEGER_DENSE_L2_SHIFT = layout.int_l2_shift;
     OUTPUT_WIDTH = N_L3 + OUTPUT_HEAD_FEATURES;
     ShuffleInputLayout(
         INPUT_BUCKETS,
