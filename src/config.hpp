@@ -120,7 +120,7 @@ public:
     // 1: post-process a Stockfish net's output as Stockfish's evaluate()
     // does (psqt/positional weights, complexity damping, material
     // scaling). 0: the raw net output.
-    int sf_eval_scaling = 0;
+    int sf_eval_scaling = 1;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
