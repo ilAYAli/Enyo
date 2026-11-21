@@ -512,7 +512,7 @@ TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, in
             hard = std::min(milliseconds(time_budget / 10), soft * 3);
         }
     } else {
-        soft = milliseconds(time_budget / 30 + uci_inc * 3 / 4);
+        soft = milliseconds(time_budget / cfgmgr.tm_inc_time_div + uci_inc * cfgmgr.tm_inc_frac / 100);
         hard = std::min(milliseconds(time_budget / 6), soft * 3);
     }
 

@@ -113,6 +113,10 @@ public:
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
     int tm_volatility_threshold = 98;
+    // Sudden death with increment: soft = time / tm_inc_time_div
+    // + inc * tm_inc_frac / 100; hard = min(time / 6, soft * 3).
+    int tm_inc_time_div = 30;
+    int tm_inc_frac = 75;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
@@ -240,6 +244,8 @@ public:
             concat("rule50_eval_scale", "spin", rule50_eval_scale, int(101), int(10000)) +
             concat("corr_hist_div", "spin", corr_hist_div, int(64), int(8192)) +
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
+            concat("tm_inc_time_div", "spin", tm_inc_time_div, int(8), int(200)) +
+            concat("tm_inc_frac", "spin", tm_inc_frac, int(0), int(100)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
             concat("razor_depth", "spin", razor_depth, int(1), int(10)) +
@@ -303,6 +309,10 @@ public:
             corr_hist_div = std::clamp(std::stoi(value), 64, 8192);
         else if (lc == "tm_volatility_threshold")
             tm_volatility_threshold = std::max(1, std::stoi(value));
+        else if (lc == "tm_inc_time_div")
+            tm_inc_time_div = std::clamp(std::stoi(value), 8, 200);
+        else if (lc == "tm_inc_frac")
+            tm_inc_frac = std::clamp(std::stoi(value), 0, 100);
         else if (lc == "lmr_base") {
             lmr_base = std::max(1, std::stoi(value));
             lmr_dirty = true;
