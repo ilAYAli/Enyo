@@ -889,19 +889,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
             && (tte_bound == tt::type::ExactBound
              || (tte_bound == tt::type::UpperBound && tt_value <= alpha)
              || (tte_bound == tt::type::LowerBound && tt_value >= beta));
-        if constexpr (NT == NodeType::Root) {
-            if (can_tt_cut && tt_move) {
-                const auto & root_moves = !si.searchmoves.empty()
-                    ? si.searchmoves
-                    : worker.root_moves;
-                if (std::ranges::find(root_moves, tt_move) != root_moves.end()) {
-                    worker.pvline.setmove(tt_move, ss->ply, false);
-                    worker.bestmove = tt_move;
-                    tt::ttable.cut++;
-                    return tt_value;
-                }
-            }
-        } else {
+        // Only non-PV nodes may stop on a stored bound. On the PV (and at
+        // the root) a cutoff freezes the line on a score from an earlier
+        // search: lichess 6k0g6vVI move 53 kept Rc3+ at +1.45 for 18
+        // iterations while the winning Rh2 was never searched again.
+        if constexpr (NT == NodeType::NonPV) {
             if (can_tt_cut) {
                 tt::ttable.cut++;
                 return tt_value;
