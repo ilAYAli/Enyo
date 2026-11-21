@@ -137,7 +137,7 @@ NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout)
             return {NNUE::LoadStatus::invalid, reader.error()};
         if (int_l2_shift == 0)
             int_l2_shift = 6;
-        if (int_l1_shift < 1 || int_l1_shift > 12 || int_l2_shift > 6)
+        if (int_l1_shift > 12 || int_l2_shift > 6)
             return {NNUE::LoadStatus::invalid, "Enyo integer shift out of range"};
     }
     if (full_threats && slider_xray_threats)
