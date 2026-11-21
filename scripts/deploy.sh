@@ -97,9 +97,13 @@ build_pgo() {
 # A miscompile shows up as a different bench search tree. Compare the PGO
 # training binary, the final binary and an -O1 build, which no optimizer bug
 # seen so far has affected, and refuse to install on any mismatch.
+# The -O1 build uses -march=native like the release build, so both compile
+# the same SIMD code: without it the reference ran the scalar fallback,
+# whose float dense layers round differently from the AVX2/NEON ones, and a
+# harmless +-1 cp difference failed the check (4d5ccf0).
 verify_nodes() {
     rm -rf build-verify
-    cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_FLAGS="-O1 -DNDEBUG" \
+    cmake -S . -B build-verify -DCMAKE_BUILD_TYPE=None -DCMAKE_CXX_FLAGS="-O1 -march=native -DNDEBUG" \
         "${CMAKE_COMPILER_ARGS[@]}" > /dev/null
     cmake --build build-verify -j "$JOBS" --target enyo > /dev/null
     local final verify
