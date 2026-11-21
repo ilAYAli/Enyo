@@ -1,6 +1,7 @@
 #include "stockfish_nnue.hpp"
 
 #include "board.hpp"
+#include "config.hpp"
 #include "full_threats.hpp"
 #include "halfka_v2_hm.hpp"
 #include "stockfish_nnue_model.hpp"
@@ -260,10 +261,28 @@ uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState & root) {
     return root.hash;
 }
 
+constexpr double stockfish_pawn_value = 208.0;
+
 int NormalizeForEnyo(NetworkOutput output) {
-    constexpr double stockfish_pawn_value = 208.0;
     return static_cast<int>(std::lround(
         (output.psqt + output.positional) * 100.0 / stockfish_pawn_value));
+}
+
+// Stockfish's evaluate() without optimism: weight psqt and positional,
+// damp complex positions towards zero, and scale up with material so
+// that a pawn up with queens on outweighs a pawn up in a bare ending.
+int ScaleLikeStockfish(NetworkOutput output, const enyo::Board & board) {
+    using enyo::white, enyo::black;
+    const int nnue = (125 * output.psqt + 131 * output.positional) / 128;
+    const int complexity = std::abs(output.psqt - output.positional);
+    const int damped = nnue - nnue * complexity / 18000;
+    const auto count = [&](enyo::PieceType p) {
+        return enyo::count_bits(board.pt_bb[white][p] | board.pt_bb[black][p]);
+    };
+    const int material = 535 * count(enyo::pawn) + 781 * count(enyo::knight)
+        + 825 * count(enyo::bishop) + 1276 * count(enyo::rook) + 2538 * count(enyo::queen);
+    const int v = damped * (77777 + material) / 77777;
+    return static_cast<int>(std::lround(v * 100.0 / stockfish_pawn_value));
 }
 
 } // namespace
@@ -368,7 +387,8 @@ int State::Evaluate(const enyo::Board & board, size_t ply) {
         return state.eval;
 
     const int pieces = enyo::count_bits(board.color_bb[enyo::white] | board.color_bb[enyo::black]);
-    state.eval = NormalizeForEnyo(active_model->Evaluate(state.accumulators, board.side, pieces));
+    const NetworkOutput output = active_model->Evaluate(state.accumulators, board.side, pieces);
+    state.eval = enyo::cfgmgr.sf_eval_scaling ? ScaleLikeStockfish(output, board) : NormalizeForEnyo(output);
     state.eval_valid = true;
     return state.eval;
 }
