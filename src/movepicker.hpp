@@ -59,6 +59,7 @@ struct PrioritizedMoves {
     struct Entry {
         int score;
         Move move;
+        uint16_t order;  // generation index: breaks score ties the same way on every platform
     };
 
     void clear() {
@@ -71,7 +72,7 @@ struct PrioritizedMoves {
 
     void add(Move move, int score) {
         assert(size < entries.size());
-        entries[size] = Entry {score, move};
+        entries[size] = Entry {score, move, static_cast<uint16_t>(size)};
         if (size == 0 || score > best_score) {
             best_score = score;
             best_index = size;
@@ -118,8 +119,11 @@ private:
         std::ranges::sort(
             entries.begin(),
             entries.begin() + static_cast<std::ptrdiff_t>(size),
+            // std::sort leaves equal scores in an implementation-defined
+            // order, so libc++ (macOS) and libstdc++ (Linux) searched
+            // different trees. Ties go to the earlier generated move.
             [](const Entry & lhs, const Entry & rhs) {
-                return lhs.score > rhs.score;
+                return lhs.score != rhs.score ? lhs.score > rhs.score : lhs.order < rhs.order;
             });
         sorted = true;
     }
