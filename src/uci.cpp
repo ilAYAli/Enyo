@@ -35,7 +35,6 @@
 #include "nnue/enyo/enyo_halfka_model.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
-#include "move_policy.hpp"
 #include "pgn.hpp"
 
 using namespace enyo;
@@ -297,52 +296,6 @@ bool load_eval_file(const std::string & value)
         : std::format("not an Enyo net ({})", enyo.error));
 }
 
-bool load_move_policy_file(const std::string & value)
-{
-    if (value.empty()) {
-        move_policy::clear_runtime_model();
-        ucilog("info string move_policy_file empty; sidecar disabled\n");
-        return true;
-    }
-
-    const auto path = expand_home_path(value);
-    std::error_code ec;
-    if (!fs::exists(path, ec) || ec) {
-        move_policy::clear_runtime_model();
-        ucilog("info string WARNING: move_policy_file '{}' not found/readable; sidecar disabled\n", path);
-        return false;
-    }
-
-    std::string error;
-    if (!move_policy::load_runtime_model(path, &error)) {
-        ucilog("info string WARNING: move_policy_file '{}' failed to load: {}; sidecar disabled\n", path, error);
-        return false;
-    }
-
-    const auto & model = move_policy::runtime_model();
-    ucilog("info string move policy loaded from '{}' (feature_set={}, input_dim={}, threshold={})\n",
-           path,
-           move_policy::feature_set_name(model.feature_set()),
-           model.input_dim(),
-           model.threshold());
-    return true;
-}
-
-[[maybe_unused]] std::vector<std::string> history_to_vec(const Board & b, int max_size = 0)
-{
-    auto const N = max_size
-        ? std::min(b.histply, max_size)
-        : MAX_PLY;
-    std::vector<std::string> moves;
-    moves.reserve(static_cast<size_t>(N));
-    std::transform(b.history, b.history + N, std::back_inserter(moves), [](Undo const & undo) {
-        return std::format("{}", undo.move);
-    });
-
-    return moves;
-}
-
-
 struct TimeAllocation {
     std::chrono::milliseconds soft{-1};  // optimum — between-iteration stop
     std::chrono::milliseconds hard{-1};  // maximum — emergency stop
@@ -543,11 +496,6 @@ PieceType get_promo_piece(std::string const & token)
     return PieceType::no_piece_type;
 }
 
-std::optional<Move> parse_current_legal_move(Board const & board, std::string_view uci)
-{
-    return uci_to_move(board, uci);
-}
-
 } // anon ns
 
 
@@ -616,7 +564,6 @@ int Uci::operator()(const std::string& command)
         quit();
     } else if (token == "stop") {
         stop();
-        ;
     } else { // non-UCI commands:
         auto is_comment = [](const std::string & str) {
             auto first_non_ws = std::find_if_not(str.begin(), str.end(), [](unsigned char c) {
@@ -634,50 +581,6 @@ int Uci::operator()(const std::string& command)
         } else if (token == "eval") {
             std::string side_token;
             iss >> side_token;
-
-            // Non-UCI extension: `eval dump` emits one JSONL object
-            // with the fields needed by the Python parity test.
-            // tools/nnue/enyo_nnue.py consumes this to verify that
-            // its feature-index and forward-pass implementations
-            // match C++ byte-for-byte.
-            //
-            // `eval` is always evaluated from side-to-move's
-            // perspective (the field "side" records which color that
-            // is), regardless of any trailing token — `dump` does not
-            // accept a side argument. This matches how NNUE is
-            // actually called during search.
-            if (side_token == "dump") {
-                ensure_eval_loaded();
-                SearchInfo si(b, 1);
-                const auto side = b.side;
-                const auto score = active_static_eval(b, si.nnue);
-
-                std::vector<int> w_feats, bl_feats;
-                NNUE::feature_indices(b, white, w_feats);
-                NNUE::feature_indices(b, black, bl_feats);
-
-                auto join = [](const std::vector<int> & v) {
-                    std::string s;
-                    for (size_t i = 0; i < v.size(); ++i) {
-                        if (i) s += ",";
-                        s += std::to_string(v[i]);
-                    }
-                    return s;
-                };
-
-                std::print(
-                    "{{\"fen\":\"{}\",\"side\":\"{}\","
-                    "\"eval\":{},"
-                    "\"white_features\":[{}],"
-                    "\"black_features\":[{}]}}\n",
-                    b.fen(),
-                    side == white ? "white" : "black",
-                    static_cast<int>(score),
-                    join(w_feats),
-                    join(bl_feats));
-                fflush(stdout);
-                return 0;
-            }
 
             ensure_eval_loaded();
             SearchInfo si(b, 1);
@@ -706,82 +609,6 @@ int Uci::operator()(const std::string& command)
             }
             std::print("evalnet {} cp (stm={})\n", Network::EvaluateFromScratch(b),
                        b.side == white ? "white" : "black");
-        } else if (token == "movepolicy") {
-            std::string sub;
-            iss >> sub;
-            if (sub == "load") {
-                std::string path;
-                std::getline(iss >> std::ws, path);
-                path = expand_home_path(path);
-                std::string error;
-                const bool ok = move_policy::load_runtime_model(path, &error);
-                const auto & policy = move_policy::runtime_model();
-                if (ok) {
-                    std::print(
-                        "movepolicy load ok {} feature_set={} input_dim={} threshold={}\n",
-                        path,
-                        move_policy::feature_set_name(policy.feature_set()),
-                        policy.input_dim(),
-                        policy.threshold());
-                } else {
-                    std::print("movepolicy load fail {}: {}\n", path, error);
-                }
-                return 0;
-            }
-            if (sub == "status") {
-                const auto & policy = move_policy::runtime_model();
-                std::print(
-                    "movepolicy {} feature_set={} input_dim={} threshold={}\n",
-                    policy.loaded() ? "loaded" : "empty",
-                    move_policy::feature_set_name(policy.feature_set()),
-                    policy.input_dim(),
-                    policy.threshold());
-                return 0;
-            }
-            auto const & policy = move_policy::runtime_model();
-            if (!policy.loaded()) {
-                std::print("movepolicy error: no model loaded\n");
-                return 0;
-            }
-            if (sub == "score") {
-                std::string move_token;
-                iss >> move_token;
-                const auto move = parse_current_legal_move(b, move_token);
-                if (!move) {
-                    std::print("movepolicy score illegal {}\n", move_token);
-                    return 0;
-                }
-                try {
-                    std::print("movepolicy score {} {:.6f}\n",
-                               move_token, policy.score(b, *move));
-                } catch (std::exception const & ex) {
-                    std::print("movepolicy score error: {}\n", ex.what());
-                }
-                return 0;
-            }
-            if (sub == "margin") {
-                std::string best_token;
-                std::string played_token;
-                iss >> best_token >> played_token;
-                const auto best = parse_current_legal_move(b, best_token);
-                const auto played = parse_current_legal_move(b, played_token);
-                if (!best || !played) {
-                    std::print("movepolicy margin illegal {} {}\n", best_token, played_token);
-                    return 0;
-                }
-                try {
-                    const double margin = policy.margin(b, *best, *played);
-                    std::print("movepolicy margin {} {} {:.6f} selected={}\n",
-                               best_token,
-                               played_token,
-                               margin,
-                               margin >= policy.threshold() ? "true" : "false");
-                } catch (std::exception const & ex) {
-                    std::print("movepolicy margin error: {}\n", ex.what());
-                }
-                return 0;
-            }
-            std::print("movepolicy error: expected load/status/score/margin\n");
         } else if (token == "pgn") {
             pgn();
         } else if (token == "move") { // non-UCI command
@@ -868,8 +695,6 @@ void Uci::setoption(std::istringstream& iss)
         eval_load_failed = !load_eval_file(cfgmgr.nnue_file);
         eval_loaded = true;
     }
-    if (lower_name == "move_policy_file")
-        load_move_policy_file(cfgmgr.move_policy_file);
     if (lower_name == "hash")
         ensure_hash_size();
 #if ENYO_USE_SYZYGY
@@ -1114,7 +939,6 @@ void Uci::go(std::istringstream & iss)
     si.board = b;
     si.nnue.refresh(si.board);
 
-#if 1
     std::print(
         "info string threads:{},soft:{},hard:{},movetime:{},wtime:{},btime:{},"
         "winc:{},binc:{},movestogo:{},depth:{},nodes:{}\n",
@@ -1129,7 +953,6 @@ void Uci::go(std::istringstream & iss)
         si.movestogo,
         si.depth,
         si.nodes_limit);
-#endif
 
     thread::pool.init_threads(std::move(si), cfgmgr.num_threads);
 

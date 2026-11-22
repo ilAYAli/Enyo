@@ -7,9 +7,6 @@
 // threat updates), 1024 hidden (factoriser merged), L1 2048->16 int8, mixed
 // relu/squared activation, integer dense L2 16->32 and output 32->1 with an
 // L2-output skip, 8 material output buckets.
-//
-// FULL_THREATS_ENABLED is set by every architecture-25 load; the mock weights
-// installed through SetWeights() run without threats.
 
 #include "nnue/stockfish/full_threats.hpp"
 #include "types.hpp"
@@ -185,7 +182,7 @@ inline bool MoveRequiresRefresh(enyo::PieceType pt,
 
 // ---------------------------------------------------------------------
 // `Accumulator` holds the live hidden-layer state for both perspectives
-// plus enough metadata for lazy updates.
+// plus the move that produced it, applied on demand by ensure_network().
 //
 // `AccumulatorKingState` caches the accumulator for a given
 // (perspective, file_half, king_bucket) tuple.
@@ -206,14 +203,8 @@ static_assert(std::is_trivially_default_constructible_v<TrivialFeatureList<128>>
 struct alignas(64) Accumulator {
     uint8_t  correct[2];          // [perspective] — set when `values[p]` is live
     uint8_t  eval_correct[2];
-    uint8_t  lazy_correct[2];
-    uint8_t  lazy_refresh[2];
-    uint8_t  lazy_rem_count[2];
-    uint8_t  lazy_add_count[2];
     uint8_t  threats_valid[2];    // set when threats[p] matches what's baked into values[p]
     uint16_t captured;            // piece captured by the move that produced this acc
-    uint16_t lazy_rem[2][2];
-    uint16_t lazy_add[2][2];
     uint32_t move;                // move that produced this accumulator
     int32_t  eval[2];
     alignas(64) acc_t values[2][N_HIDDEN]; // [perspective][hidden_idx]
@@ -227,8 +218,7 @@ struct alignas(64) AccumulatorKingState {
 };
 
 // ---------------------------------------------------------------------
-// Weights. The loader (enyo_nn_loader.cpp) fills them; tests may point the
-// input layer at mock weights through SetWeights().
+// Weights, filled by the loader (enyo_nn_loader.cpp).
 //
 //   INPUT_WEIGHTS[N_FEATURES * N_HIDDEN]  feature -> hidden, int16 (HalfKA
 //                                         rows, then FullThreats rows)
@@ -236,6 +226,10 @@ struct alignas(64) AccumulatorKingState {
 //   L1_WEIGHTS_SPARSE[N_L1 * N_L2]        int8, WeightIdxScrambled order
 //   L1_BIASES    [N_L2]                   int32
 //   INT_*                                 integer dense head
+//
+// On AVX2 and AVX-512 builds the loader permutes the int16 lanes of every
+// input row and of the biases (ShuffleInputLayout) to match InputReLU's
+// pack order.
 // ---------------------------------------------------------------------
 extern const acc_t* INPUT_WEIGHTS;
 extern const acc_t* INPUT_BIASES;
@@ -249,16 +243,10 @@ alignas(64) extern int32_t INT_OUTPUT_BIASES[N_OUTPUT_BUCKETS];
 alignas(64) extern int32_t INT_SKIP_WEIGHTS[N_OUTPUT_BUCKETS * N_L2];
 extern int      INT_L1_SHIFT;
 extern int      INT_L2_SHIFT;
-extern bool     INPUT_LAYOUT_SCRAMBLED;
-extern bool     FULL_THREATS_ENABLED;
 extern uint64_t NETWORK_GENERATION;
 
 // True while the native network is the active evaluator.
 extern bool enabled;
-
-// Test helper: point the input layer at externally-owned arrays. The caller
-// keeps the storage alive for as long as accumulators use it.
-void SetWeights(const acc_t* weights, const acc_t* biases);
 
 // Accumulator registers held live per pass in ApplyDelta. Measured on Zen 5
 // (cycles per 1024-wide ApplyDelta, by delta entries per side):
@@ -371,152 +359,6 @@ inline void ApplyDelta(acc_t* dest, const acc_t* src, const Delta* delta) {
 #endif
 }
 
-// ApplySubAdd — remove feature f1, add feature f2. The hot path for
-// quiet moves (piece from f1 to f2).
-inline void ApplySubAdd(acc_t* dest, const acc_t* src, int f1, int f2) {
-    const acc_t* w1 = &INPUT_WEIGHTS[static_cast<size_t>(f1) * N_HIDDEN];
-    const acc_t* w2 = &INPUT_WEIGHTS[static_cast<size_t>(f2) * N_HIDDEN];
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    for (size_t i = 0; i < N_HIDDEN; i += 8) {
-        auto v = vld1q_s16(&src[i]);
-        v = vsubq_s16(v, vld1q_s16(&w1[i]));
-        v = vaddq_s16(v, vld1q_s16(&w2[i]));
-        vst1q_s16(&dest[i], v);
-    }
-#elif defined(__AVX512BW__)
-    {
-        constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
-        constexpr size_t TILE = 4;
-        constexpr size_t step = TILE * lanes;
-        static_assert(N_HIDDEN % step == 0);
-        for (size_t i = 0; i < N_HIDDEN; i += step) {
-            __m512i v[TILE];
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
-        }
-    }
-#elif defined(__AVX2__)
-    for (size_t i = 0; i < N_HIDDEN; i += 16) {
-        auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[i]));
-        v = _mm256_sub_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w1[i])));
-        v = _mm256_add_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w2[i])));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dest[i]), v);
-    }
-#else
-    for (size_t i = 0; i < N_HIDDEN; ++i)
-        dest[i] = static_cast<acc_t>(src[i] - w1[i] + w2[i]);
-#endif
-}
-
-// ApplySubSubAdd — captures. Remove attacker-from, remove captured-to,
-// add attacker-to.
-inline void ApplySubSubAdd(acc_t* dest, const acc_t* src,
-                           int f1, int f2, int f3) {
-    const acc_t* w1 = &INPUT_WEIGHTS[static_cast<size_t>(f1) * N_HIDDEN];
-    const acc_t* w2 = &INPUT_WEIGHTS[static_cast<size_t>(f2) * N_HIDDEN];
-    const acc_t* w3 = &INPUT_WEIGHTS[static_cast<size_t>(f3) * N_HIDDEN];
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    for (size_t i = 0; i < N_HIDDEN; i += 8) {
-        auto v = vld1q_s16(&src[i]);
-        v = vsubq_s16(v, vld1q_s16(&w1[i]));
-        v = vsubq_s16(v, vld1q_s16(&w2[i]));
-        v = vaddq_s16(v, vld1q_s16(&w3[i]));
-        vst1q_s16(&dest[i], v);
-    }
-#elif defined(__AVX512BW__)
-    {
-        constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
-        constexpr size_t TILE = 4;
-        constexpr size_t step = TILE * lanes;
-        static_assert(N_HIDDEN % step == 0);
-        for (size_t i = 0; i < N_HIDDEN; i += step) {
-            __m512i v[TILE];
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w3[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
-        }
-    }
-#elif defined(__AVX2__)
-    for (size_t i = 0; i < N_HIDDEN; i += 16) {
-        auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[i]));
-        v = _mm256_sub_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w1[i])));
-        v = _mm256_sub_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w2[i])));
-        v = _mm256_add_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w3[i])));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dest[i]), v);
-    }
-#else
-    for (size_t i = 0; i < N_HIDDEN; ++i)
-        dest[i] = static_cast<acc_t>(src[i] - w1[i] - w2[i] + w3[i]);
-#endif
-}
-
-// ApplySubSubAddAdd — castling. Remove king-from, remove rook-from,
-// add king-to, add rook-to.
-inline void ApplySubSubAddAdd(acc_t* dest, const acc_t* src,
-                              int f1, int f2, int f3, int f4) {
-    const acc_t* w1 = &INPUT_WEIGHTS[static_cast<size_t>(f1) * N_HIDDEN];
-    const acc_t* w2 = &INPUT_WEIGHTS[static_cast<size_t>(f2) * N_HIDDEN];
-    const acc_t* w3 = &INPUT_WEIGHTS[static_cast<size_t>(f3) * N_HIDDEN];
-    const acc_t* w4 = &INPUT_WEIGHTS[static_cast<size_t>(f4) * N_HIDDEN];
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    for (size_t i = 0; i < N_HIDDEN; i += 8) {
-        auto v = vld1q_s16(&src[i]);
-        v = vsubq_s16(v, vld1q_s16(&w1[i]));
-        v = vsubq_s16(v, vld1q_s16(&w2[i]));
-        v = vaddq_s16(v, vld1q_s16(&w3[i]));
-        v = vaddq_s16(v, vld1q_s16(&w4[i]));
-        vst1q_s16(&dest[i], v);
-    }
-#elif defined(__AVX512BW__)
-    {
-        constexpr size_t lanes = sizeof(__m512i) / sizeof(acc_t);
-        constexpr size_t TILE = 4;
-        constexpr size_t step = TILE * lanes;
-        static_assert(N_HIDDEN % step == 0);
-        for (size_t i = 0; i < N_HIDDEN; i += step) {
-            __m512i v[TILE];
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&src[i + k * lanes]));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w1[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_sub_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w2[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w3[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                v[k] = _mm512_add_epi16(v[k], _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&w4[i + k * lanes])));
-            for (size_t k = 0; k < TILE; ++k)
-                _mm512_storeu_si512(reinterpret_cast<__m512i*>(&dest[i + k * lanes]), v[k]);
-        }
-    }
-#elif defined(__AVX2__)
-    for (size_t i = 0; i < N_HIDDEN; i += 16) {
-        auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[i]));
-        v = _mm256_sub_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w1[i])));
-        v = _mm256_sub_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w2[i])));
-        v = _mm256_add_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w3[i])));
-        v = _mm256_add_epi16(v, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&w4[i])));
-        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dest[i]), v);
-    }
-#else
-    for (size_t i = 0; i < N_HIDDEN; ++i)
-        dest[i] = static_cast<acc_t>(src[i] - w1[i] - w2[i] + w3[i] + w4[i]);
-#endif
-}
-
 // ---------------------------------------------------------------------
 // Reset a king-state refresh table to all-biases, no pieces.
 // ---------------------------------------------------------------------
@@ -618,9 +460,8 @@ inline constexpr size_t WeightIdxScrambled(size_t idx) {
 // InputReLU — concat (us, them) accumulator rows, clipped to int8.
 inline void InputReLU(int8_t* outputs, const Accumulator* acc, int stm) {
     const int views[2] = {stm, !stm};
-    constexpr int maxv = 127 << QUANT1_BITS;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    const auto max_vec = vdupq_n_s16(maxv);
+    const auto max_vec = vdupq_n_s16(127 << QUANT1_BITS);
     for (int perspective = 0; perspective < 2; ++perspective) {
         const acc_t* in = acc->values[views[perspective]];
         int8_t* out = &outputs[N_HIDDEN * perspective];
@@ -635,86 +476,51 @@ inline void InputReLU(int8_t* outputs, const Accumulator* acc, int stm) {
         }
     }
 #elif defined(__AVX512BW__)
-    if (INPUT_LAYOUT_SCRAMBLED) {
-        for (int perspective = 0; perspective < 2; ++perspective) {
-            const acc_t* in = acc->values[views[perspective]];
-            int8_t* out = &outputs[N_HIDDEN * perspective];
-            for (size_t i = 0; i < N_HIDDEN / 64; i += 2) {
-                const auto s0 = _mm512_srai_epi16(
-                    _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 0])), QUANT1_BITS);
-                const auto s1 = _mm512_srai_epi16(
-                    _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 32])), QUANT1_BITS);
-                const auto s2 = _mm512_srai_epi16(
-                    _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 64])), QUANT1_BITS);
-                const auto s3 = _mm512_srai_epi16(
-                    _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 96])), QUANT1_BITS);
-                const auto zero = _mm512_setzero_si512();
-                _mm512_storeu_si512(
-                    reinterpret_cast<__m512i*>(&out[64 * i]),
-                    _mm512_max_epi8(_mm512_packs_epi16(s0, s1), zero));
-                _mm512_storeu_si512(
-                    reinterpret_cast<__m512i*>(&out[64 * i + 64]),
-                    _mm512_max_epi8(_mm512_packs_epi16(s2, s3), zero));
-            }
-        }
-        return;
-    }
-    const auto zero = _mm512_setzero_si512();
-    const auto max_vec = _mm512_set1_epi16(maxv);
     for (int perspective = 0; perspective < 2; ++perspective) {
         const acc_t* in = acc->values[views[perspective]];
         int8_t* out = &outputs[N_HIDDEN * perspective];
-        for (size_t i = 0; i < N_HIDDEN; i += 32) {
-            auto x = _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[i]));
-            x = _mm512_min_epi16(_mm512_max_epi16(x, zero), max_vec);
-            x = _mm512_srli_epi16(x, QUANT1_BITS);
-            const auto y = _mm512_cvtsepi16_epi8(x);
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(&out[i]), y);
+        for (size_t i = 0; i < N_HIDDEN / 64; i += 2) {
+            const auto s0 = _mm512_srai_epi16(
+                _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 0])), QUANT1_BITS);
+            const auto s1 = _mm512_srai_epi16(
+                _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 32])), QUANT1_BITS);
+            const auto s2 = _mm512_srai_epi16(
+                _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 64])), QUANT1_BITS);
+            const auto s3 = _mm512_srai_epi16(
+                _mm512_loadu_si512(reinterpret_cast<const __m512i*>(&in[64 * i + 96])), QUANT1_BITS);
+            const auto zero = _mm512_setzero_si512();
+            _mm512_storeu_si512(
+                reinterpret_cast<__m512i*>(&out[64 * i]),
+                _mm512_max_epi8(_mm512_packs_epi16(s0, s1), zero));
+            _mm512_storeu_si512(
+                reinterpret_cast<__m512i*>(&out[64 * i + 64]),
+                _mm512_max_epi8(_mm512_packs_epi16(s2, s3), zero));
         }
     }
 #elif defined(__AVX2__)
-    if (INPUT_LAYOUT_SCRAMBLED) {
-        for (int perspective = 0; perspective < 2; ++perspective) {
-            const acc_t* in = acc->values[views[perspective]];
-            int8_t* out = &outputs[N_HIDDEN * perspective];
-            for (size_t i = 0; i < N_HIDDEN / 32; i += 2) {
-                const auto s0 = _mm256_srai_epi16(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 0])), QUANT1_BITS);
-                const auto s1 = _mm256_srai_epi16(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 16])), QUANT1_BITS);
-                const auto s2 = _mm256_srai_epi16(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 32])), QUANT1_BITS);
-                const auto s3 = _mm256_srai_epi16(
-                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 48])), QUANT1_BITS);
-                const auto zero = _mm256_setzero_si256();
-                _mm256_storeu_si256(
-                    reinterpret_cast<__m256i*>(&out[32 * i]),
-                    _mm256_max_epi8(_mm256_packs_epi16(s0, s1), zero));
-                _mm256_storeu_si256(
-                    reinterpret_cast<__m256i*>(&out[32 * i + 32]),
-                    _mm256_max_epi8(_mm256_packs_epi16(s2, s3), zero));
-            }
-        }
-        return;
-    }
-    const auto zero = _mm256_setzero_si256();
-    const auto max_vec = _mm256_set1_epi16(maxv);
     for (int perspective = 0; perspective < 2; ++perspective) {
         const acc_t* in = acc->values[views[perspective]];
         int8_t* out = &outputs[N_HIDDEN * perspective];
-        for (size_t i = 0; i < N_HIDDEN; i += 32) {
-            auto lo = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[i]));
-            auto hi = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[i + 16]));
-            lo = _mm256_min_epi16(_mm256_max_epi16(lo, zero), max_vec);
-            hi = _mm256_min_epi16(_mm256_max_epi16(hi, zero), max_vec);
-            lo = _mm256_srli_epi16(lo, QUANT1_BITS);
-            hi = _mm256_srli_epi16(hi, QUANT1_BITS);
-            auto packed = _mm256_packus_epi16(lo, hi);
-            packed = _mm256_permute4x64_epi64(packed, 0xD8);
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(&out[i]), packed);
+        for (size_t i = 0; i < N_HIDDEN / 32; i += 2) {
+            const auto s0 = _mm256_srai_epi16(
+                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 0])), QUANT1_BITS);
+            const auto s1 = _mm256_srai_epi16(
+                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 16])), QUANT1_BITS);
+            const auto s2 = _mm256_srai_epi16(
+                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 32])), QUANT1_BITS);
+            const auto s3 = _mm256_srai_epi16(
+                _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&in[32 * i + 48])), QUANT1_BITS);
+            const auto zero = _mm256_setzero_si256();
+            _mm256_storeu_si256(
+                reinterpret_cast<__m256i*>(&out[32 * i]),
+                _mm256_max_epi8(_mm256_packs_epi16(s0, s1), zero));
+            _mm256_storeu_si256(
+                reinterpret_cast<__m256i*>(&out[32 * i + 32]),
+                _mm256_max_epi8(_mm256_packs_epi16(s2, s3), zero));
         }
     }
 #else
+    constexpr int maxv = 127 << QUANT1_BITS;
     for (int perspective = 0; perspective < 2; ++perspective) {
         const acc_t* in = acc->values[views[perspective]];
         int8_t* out = &outputs[N_HIDDEN * perspective];

@@ -1,3 +1,4 @@
 /.runtime/
 /spsa.log
 /.state.json.*.tmp
+/state*.json

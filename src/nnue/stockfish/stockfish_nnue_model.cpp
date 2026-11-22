@@ -124,18 +124,15 @@ bool ReadSectionHash(BinaryReader & reader, uint32_t expected, const char * labe
     return true;
 }
 
-bool ReadLayer(
-    BinaryReader & reader,
-    LayerStack & layer,
-    ArchitectureVariant architecture,
-    std::string & error)
+bool ReadLayer(BinaryReader & reader, LayerStack & layer, std::string & error)
 {
     for (int32_t & bias : layer.fc0_biases)
         if (!reader.read_little_endian(bias, "fc0 bias")) {
             error = reader.error();
             return false;
         }
-    if (!reader.read(layer.fc0_weights.data(), layer.fc0_weights.size(), "fc0 weights")) {
+    std::array<int8_t, 32 * 1024> fc0_weights;
+    if (!reader.read(fc0_weights.data(), fc0_weights.size(), "fc0 weights")) {
         error = reader.error();
         return false;
     }
@@ -143,7 +140,7 @@ bool ReadLayer(
         for (size_t input = 0; input < 1024; ++input) {
             const size_t source = output * 1024 + input;
             const size_t destination = (input / 4) * 32 * 4 + output * 4 + input % 4;
-            layer.fc0_weights_sparse[destination] = layer.fc0_weights[source];
+            layer.fc0_weights_sparse[destination] = fc0_weights[source];
         }
 
     for (int32_t & bias : layer.fc1_biases)
@@ -156,9 +153,8 @@ bool ReadLayer(
         return false;
     }
 
-    const size_t fc2_weights = architecture == ArchitectureVariant::sfnnv14 ? 32 : 128;
     if (!reader.read_little_endian(layer.fc2_bias, "fc2 bias")
-        || !reader.read(layer.fc2_weights.data(), fc2_weights, "fc2 weights")) {
+        || !reader.read(layer.fc2_weights.data(), layer.fc2_weights.size(), "fc2 weights")) {
         error = reader.error();
         return false;
     }
@@ -326,26 +322,7 @@ uint8_t SquaredClippedRelu(int32_t value, int shift) {
     return static_cast<uint8_t>(std::min<int64_t>(127, square >> (2 * shift + 7)));
 }
 
-int32_t PropagateSfnnv14(
-    const LayerStack & layer,
-    const std::array<uint8_t, hidden_size> & input)
-{
-    const auto fc0 = AffineFc0(input, layer);
-    std::array<uint8_t, 64> fc1_input{};
-    for (size_t i = 0; i < 31; ++i) {
-        fc1_input[i] = SquaredClippedRelu(fc0[i], 7);
-        fc1_input[31 + i] = ClippedRelu(fc0[i], 7);
-    }
-
-    const auto fc1 = Affine<64, 32>(fc1_input, layer.fc1_weights, layer.fc1_biases);
-    int32_t output = layer.fc2_bias;
-    for (size_t i = 0; i < fc1.size(); ++i)
-        output += static_cast<int32_t>(layer.fc2_weights[i]) * ClippedRelu(fc1[i], 6);
-    output += fc0[31];
-    return static_cast<int32_t>((static_cast<int64_t>(output) * 9600) / 16384);
-}
-
-int32_t PropagateSfnnv15(
+int32_t Propagate(
     const LayerStack & layer,
     const std::array<uint8_t, hidden_size> & input)
 {
@@ -371,16 +348,6 @@ int32_t PropagateSfnnv15(
     return static_cast<int32_t>((static_cast<int64_t>(output) * 9600) / 16384);
 }
 
-int32_t Propagate(
-    const LayerStack & layer,
-    ArchitectureVariant architecture,
-    const std::array<uint8_t, hidden_size> & input)
-{
-    return architecture == ArchitectureVariant::sfnnv14
-        ? PropagateSfnnv14(layer, input)
-        : PropagateSfnnv15(layer, input);
-}
-
 void AddWrapped(int16_t & destination, int value) {
     uint16_t bits = std::bit_cast<uint16_t>(destination);
     bits = static_cast<uint16_t>(bits + value);
@@ -388,11 +355,6 @@ void AddWrapped(int16_t & destination, int value) {
 }
 
 } // namespace
-
-uint32_t FeatureTransformerHash() {
-    uint32_t hash = RotateLeft(FullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
-    return hash ^ (hidden_size * 2);
-}
 
 uint32_t LegacyFeatureTransformerHash() {
     uint32_t hash = RotateLeft(LegacyFullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
@@ -406,10 +368,6 @@ uint32_t ArchitectureHash() {
     hash = AffineHash(hash, 32);
     hash = ActivationHash(hash);
     return AffineHash(hash, 1);
-}
-
-uint32_t NetworkHash() {
-    return FeatureTransformerHash() ^ ArchitectureHash();
 }
 
 uint32_t LegacyNetworkHash() {
@@ -435,19 +393,6 @@ void Model::GetThreatFeatures(
     const enyo::Board & board,
     std::array<ThreatFeatures, 2> & features) const
 {
-    if (feature_variant_ == FeatureVariant::current) {
-        const auto current = FullThreats::GetActiveFeatures(board);
-        for (size_t perspective = 0; perspective < features.size(); ++perspective) {
-            features[perspective].size = current[perspective].size;
-            std::copy(
-                current[perspective].values.begin(),
-                current[perspective].values.begin()
-                    + static_cast<std::ptrdiff_t>(current[perspective].size),
-                features[perspective].values.begin());
-        }
-        return;
-    }
-
     if (feature_variant_ == FeatureVariant::current_with_pairs) {
         const auto current = FullThreats::GetActiveFeatures(board);
         const auto pairs = PawnPairs::GetActiveFeatures(board);
@@ -489,10 +434,6 @@ bool Model::UpdateThreatFeatures(
     const std::array<size_t *, 2> sizes = {
         &features[enyo::white]->size, &features[enyo::black]->size};
     switch (feature_variant_) {
-    case FeatureVariant::current:
-        FullThreats::UpdateActiveFeaturesIncrementally(
-            board, move, captured_piece, captured_square, values, sizes, deltas);
-        return true;
     case FeatureVariant::legacy:
         LegacyFullThreats::UpdateActiveFeaturesIncrementally(
             board, move, captured_piece, captured_square, values, sizes, deltas);
@@ -522,9 +463,7 @@ LoadResult Model::Load(const char * path) {
     if (!reader.read_little_endian(network_hash, "Stockfish network hash")
         || !reader.read_little_endian(description_size, "Stockfish description size"))
         return {LoadStatus::invalid, reader.error()};
-    if (network_hash == NetworkHash())
-        feature_variant_ = FeatureVariant::current;
-    else if (network_hash == LegacyNetworkHash())
+    if (network_hash == LegacyNetworkHash())
         feature_variant_ = FeatureVariant::legacy;
     else if (network_hash == PawnPairNetworkHash())
         feature_variant_ = FeatureVariant::current_with_pairs;
@@ -538,15 +477,12 @@ LoadResult Model::Load(const char * path) {
         return {LoadStatus::invalid, reader.error()};
 
     std::string error;
-    const uint32_t feature_hash = feature_variant_ == FeatureVariant::current
-        ? FeatureTransformerHash()
-        : feature_variant_ == FeatureVariant::legacy
-            ? LegacyFeatureTransformerHash() : PawnPairFeatureTransformerHash();
-    const size_t threat_dimensions = feature_variant_ == FeatureVariant::current
-        ? FullThreats::dimensions
-        : feature_variant_ == FeatureVariant::legacy
-            ? LegacyFullThreats::dimensions
-            : FullThreats::dimensions + PawnPairs::dimensions;
+    const bool legacy = feature_variant_ == FeatureVariant::legacy;
+    const uint32_t feature_hash = legacy
+        ? LegacyFeatureTransformerHash() : PawnPairFeatureTransformerHash();
+    const size_t threat_dimensions = legacy
+        ? LegacyFullThreats::dimensions
+        : FullThreats::dimensions + PawnPairs::dimensions;
     if (!ReadSectionHash(reader, feature_hash, "feature transformer hash", error))
         return {LoadStatus::invalid, error};
 
@@ -588,19 +524,13 @@ LoadResult Model::Load(const char * path) {
                || !ReadLeb128<int32_t>(reader, halfka_psqt_weights_, error))
         return {LoadStatus::invalid, error.empty() ? reader.error() : error};
 
-    constexpr size_t sfnnv14_layer_bytes = 35112;
-    constexpr size_t sfnnv15_layer_bytes = 35208;
-    const size_t layer_bytes = reader.size() - reader.position();
-    if (layer_bytes == sfnnv14_layer_bytes * output_buckets)
-        architecture_ = ArchitectureVariant::sfnnv14;
-    else if (layer_bytes == sfnnv15_layer_bytes * output_buckets)
-        architecture_ = ArchitectureVariant::sfnnv15;
-    else
+    constexpr size_t layer_bytes = 35208;
+    if (reader.size() - reader.position() != layer_bytes * output_buckets)
         return {LoadStatus::invalid, "unsupported Stockfish NNUE layer-stack layout"};
 
     for (LayerStack & layer : layers_) {
         if (!ReadSectionHash(reader, ArchitectureHash(), "network architecture hash", error)
-            || !ReadLayer(reader, layer, architecture_, error))
+            || !ReadLayer(reader, layer, error))
             return {LoadStatus::invalid, error};
     }
     if (!reader.at_end())
@@ -822,7 +752,7 @@ NetworkOutput Model::Evaluate(
     const size_t them = static_cast<size_t>(~side);
     const int psqt = (
         accumulators[us].psqt[bucket] - accumulators[them].psqt[bucket]) / 2;
-    return {psqt / 16, Propagate(layers_[bucket], architecture_, transformed) / 16};
+    return {psqt / 16, Propagate(layers_[bucket], transformed) / 16};
 }
 
 } // namespace NNUE::Stockfish

@@ -50,8 +50,6 @@ namespace enyo {
 
 class Board;
 
-static inline constexpr bool use_aligned_alloc = true;
-
 namespace tt {
 
 enum type {
@@ -179,9 +177,6 @@ public:
 
     Transposition(const Transposition&) = delete;
     Transposition& operator=(const Transposition&) = delete;
-
-    std::vector<ScoredMove> get_pv_line(enyo::Board& b, int maxdepth = enyo::MAX_PLY);
-    enyo::ScoredMove get_best_move(enyo::Board& b);
 
     void store(uint64_t poskey, enyo::Move move, enyo::Value value, type flag,
                int depth, bool was_pv = false)
@@ -358,15 +353,11 @@ private:
     }
 
     static void release_table(SMPentry * table) {
-        if constexpr (use_aligned_alloc) {
-            #if defined(_WIN32)
-                _aligned_free(table);
-            #else
-                std::free(table);
-            #endif
-        } else {
-            delete[] table;
-        }
+        #if defined(_WIN32)
+            _aligned_free(table);
+        #else
+            std::free(table);
+        #endif
     }
 
     static TableAllocation allocate_table(int megabytes) {
@@ -374,29 +365,21 @@ private:
         if (requested_buckets == 0)
             return {};
 
-        if constexpr (use_aligned_alloc) {
-            size_t alloc_size = requested_buckets * sizeof(SMPentry);
-            size_t alignment = get_page_size();
-            alloc_size = ((alloc_size + alignment - 1) / alignment) * alignment;
+        size_t alloc_size = requested_buckets * sizeof(SMPentry);
+        size_t alignment = get_page_size();
+        alloc_size = ((alloc_size + alignment - 1) / alignment) * alignment;
 
-            #if defined(_WIN32)
-                auto * table = static_cast<SMPentry*>(_aligned_malloc(alloc_size, alignment));
-            #else
-                auto * table = static_cast<SMPentry*>(std::aligned_alloc(alignment, alloc_size));
-            #endif
+        #if defined(_WIN32)
+            auto * table = static_cast<SMPentry*>(_aligned_malloc(alloc_size, alignment));
+        #else
+            auto * table = static_cast<SMPentry*>(std::aligned_alloc(alignment, alloc_size));
+        #endif
 
-            if (!table)
-                return {};
-            enyo::request_huge_pages(table, alloc_size);
-            std::fill(table, table + requested_buckets, SMPentry{});
-            return { table, requested_buckets };
-        } else {
-            auto * table = new (std::nothrow) SMPentry[requested_buckets];
-            if (!table)
-                return {};
-            std::fill(table, table + requested_buckets, SMPentry{});
-            return { table, requested_buckets };
-        }
+        if (!table)
+            return {};
+        enyo::request_huge_pages(table, alloc_size);
+        std::fill(table, table + requested_buckets, SMPentry{});
+        return { table, requested_buckets };
     }
 
     bool replace_table(int megabytes) {

@@ -28,17 +28,11 @@ struct NetworkOutput {
 
 struct LayerStack {
     std::array<int32_t, 32> fc0_biases{};
-    std::array<int8_t, 32 * 1024> fc0_weights{};
     alignas(64) std::array<int8_t, 32 * 1024> fc0_weights_sparse{};
     std::array<int32_t, 32> fc1_biases{};
     std::array<int8_t, 32 * 64> fc1_weights{};
     int32_t fc2_bias = 0;
     std::array<int8_t, 128> fc2_weights{};
-};
-
-enum class ArchitectureVariant {
-    sfnnv14,
-    sfnnv15,
 };
 
 // One node's accumulator changes for one feature family.
@@ -95,8 +89,9 @@ public:
     const std::string & description() const { return description_; }
 
 private:
+    // legacy: LegacyFullThreats (nn-0ee0657fb25e); current_with_pairs:
+    // FullThreats + PawnPairs (nn-1a298aa575a0).
     enum class FeatureVariant {
-        current,
         legacy,
         current_with_pairs,
     };
@@ -107,16 +102,13 @@ private:
     std::vector<int32_t> halfka_psqt_weights_;
     std::vector<int32_t> threat_psqt_weights_;
     std::array<LayerStack, output_buckets> layers_{};
-    ArchitectureVariant architecture_ = ArchitectureVariant::sfnnv15;
-    FeatureVariant feature_variant_ = FeatureVariant::current;
+    FeatureVariant feature_variant_ = FeatureVariant::legacy;
     std::string description_;
 };
 
 inline constexpr uint32_t format_version = 0x6A448AFAu;
-uint32_t FeatureTransformerHash();
 uint32_t LegacyFeatureTransformerHash();
 uint32_t ArchitectureHash();
-uint32_t NetworkHash();
 uint32_t LegacyNetworkHash();
 uint32_t PawnPairFeatureTransformerHash();
 uint32_t PawnPairNetworkHash();

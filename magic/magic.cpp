@@ -1,14 +1,5 @@
-/*
-generate magics:
-
-g++ -std=c++23 -I /opt/homebrew/include/ -L /opt/homebrew/lib magic.cpp -DFIND_MAGICS -DMAIN && ./a.out > magic_numbers.hpp
-
-#c magic.cpp -DFIND_MAGICS && ./magic > magic_numbers.cpp
-
-generate and test:
-#c magic.cpp -DFIND_MAGICS -DMAIN && ./a.out > magic_numbers.cpp && c magic.cpp -D MAIN && ./a.out
-
- */
+// Regenerate magic_numbers.hpp (from this directory):
+//   c++ -std=c++23 -I../src magic.cpp -DMAIN && ./a.out > magic_numbers.hpp
 #include <cstring>
 #include <format>
 #include <print>
@@ -147,26 +138,6 @@ uint64_t rook_attacks_on_the_fly(int square, uint64_t block)
     return attacks;
 }
 
-#if 0
-uint64_t get_bishop_attacks(int square, uint64_t occupancy)
-{
-    occupancy &= bishop_masks[square];
-    occupancy *=  bishop_magics[square];
-    occupancy >>= 64 - bishop_rellevant_bits[square];
-
-    return bishop_attacks[square][occupancy];
-
-}
-
-uint64_t get_rook_attacks(int square, uint64_t occupancy)
-{
-    occupancy &= rook_masks[square];
-    occupancy *=  rook_magics[square];
-    occupancy >>= 64 - rook_rellevant_bits[square];
-
-    return rook_attacks[square][occupancy];
-}
-#endif
 
 // must be called prior to using the magics
 void init_sliders_attacks(PieceType piece)
@@ -268,97 +239,12 @@ void init_magics()
 }
 
 
-#include "board.hpp"
-int test() {
-    using namespace enyo;
-    init_sliders_attacks(bishop);
-    init_sliders_attacks(rook);
-
-    bitboard_t line_bb[64][64] {};
-    bitboard_t between_bb[64][64] {};
-    (void)line_bb;
-    (void)between_bb;
-    for (square_t s1 = 0; s1 < 64; ++s1) {
-        for (square_t s2 = 0; s2 < 64; ++s2) {
-            if (get_bishop_attacks(s1, 0) & (1ULL << s2)) {
-                //std::print("[{}][{}] have diagonal: {} -> {}\n", s1, s2, sq2str(s1), sq2str(s2));
-                bitboard_t l1 = get_bishop_attacks(s1, 0) | 1ULL << s1;
-                bitboard_t l2 = get_bishop_attacks(s2, 0) | 1ULL << s2;
-                bitboard_t line = l1 & l2;
-                line_bb[s1][s2] = line;
-                //std::print("{}\n", visualize(line));
-
-                bitboard_t b1 = get_bishop_attacks(s1, 1ULL << s2) | 1ULL << s1;
-                bitboard_t b2 = get_bishop_attacks(s2, 1ULL << s1) | 1ULL << s2;
-                bitboard_t between = b1 & b2;
-                between_bb[s1][s2] = between;
-                std::print("{}\n", visualize(between));
-            }
-            if (get_rook_attacks(s1, 0) & (1ULL << s2)) {
-                //std::print("[{}][{}] have orthogonal: {} -> {}\n", s1, s2, sq2str(s1), sq2str(s2));
-                bitboard_t l1 = get_rook_attacks(s1, 0) | 1ULL << s1;
-                bitboard_t l2 = get_rook_attacks(s2, 0) | 1ULL << s2;
-                bitboard_t line = l1 & l2;
-                line_bb[s1][s2] = line;
-                //std::print("{}\n", visualize(line));
-
-                bitboard_t b1 = get_rook_attacks(s1, 1ULL << s2) | 1ULL << s1;
-                bitboard_t b2 = get_rook_attacks(s2, 1ULL << s1) | 1ULL << s2;
-                bitboard_t between = b1 & b2;
-                between_bb[s1][s2] = between;
-                std::print("{}\n", visualize(between));
-            }
-        }
-    }
-    return 0;
-}
-
-void test_magic()
-{
-    using namespace enyo;
-
-    init_sliders_attacks(bishop);
-    init_sliders_attacks(rook);
-
-    // create bishop occupancy bitboard
-    uint64_t bishop_occupancy = 0ULL;
-    set_bit(bishop_occupancy, g7);
-    set_bit(bishop_occupancy, f6);
-    set_bit(bishop_occupancy, c5);
-    set_bit(bishop_occupancy, b2);
-    set_bit(bishop_occupancy, g1);
-
-    std::print("     Bishop occupancy\n");
-    std::print("{}\n", visualize(bishop_occupancy));
-
-    std::print("     Bishop attacks\n");
-    std::print("{}\n", visualize(get_bishop_attacks(d4, bishop_occupancy)));
-
-    // create rook occupancy
-    uint64_t rook_occupancy = 0ULL;
-    set_bit(rook_occupancy, d7);
-    set_bit(rook_occupancy, d6);
-    set_bit(rook_occupancy, d3);
-    set_bit(rook_occupancy, a4);
-    set_bit(rook_occupancy, f4);
-
-    std::print("     Rook occupancy\n");
-    std::print("{}\n", visualize(rook_occupancy));
-
-    // get rook attacks
-    std::print("     Rook attacks\n");
-    std::print("{}\n", visualize(get_rook_attacks(d4, rook_occupancy)));
-}
-
 #ifdef MAIN
 int main()
 {
     using namespace enyo;
 
-    if constexpr (false)
-        test_magic();
-    else
-        init_magics();
+    init_magics();
     return 0;
 }
 #endif

@@ -76,16 +76,14 @@ inline void log(std::format_string<T...> fmtStr, T&&... args) {
 static inline std::atomic<bool> uci_debug_log = false;
 template<typename... T>
 static void ucilog(std::format_string<T...> fmt = {}, T&&... args) {
-    if constexpr (true) {
-        const auto str = std::format(fmt, std::forward<T>(args)...);
-        log<Log::info>(fmt, std::forward<T>(args)...);
-        if (!uci_debug_log
-            && str.starts_with("info string")
-            && !str.starts_with("info string evaluator="))
-            return;
-        std::print("{}", str);
-        fflush(stdout);
-    }
+    const auto str = std::format(fmt, std::forward<T>(args)...);
+    log<Log::info>(fmt, std::forward<T>(args)...);
+    if (!uci_debug_log
+        && str.starts_with("info string")
+        && !str.starts_with("info string evaluator="))
+        return;
+    std::print("{}", str);
+    fflush(stdout);
 }
 
 } // namespace eventlog

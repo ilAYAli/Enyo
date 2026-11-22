@@ -38,24 +38,3 @@ std::string get_resolved_exe_name()
     const auto resolved = std::filesystem::canonical(executable, error);
     return (error ? executable : resolved).filename().string();
 }
-
-std::filesystem::path recursively_find_file(
-    const std::string& filename,
-    std::filesystem::path basedir)
-{
-    if (basedir.empty())
-        basedir = get_exe_path();
-    auto const exe_dir = basedir.parent_path();
-    std::filesystem::path currentDir = basedir;
-    while (!currentDir.empty()) {
-        if (std::filesystem::exists(currentDir) && std::filesystem::is_directory(currentDir)) {
-            for (const auto& entry : std::filesystem::recursive_directory_iterator(currentDir)) {
-                if (entry.path().filename() == filename) {
-                    return entry.path();
-                }
-            }
-        }
-        currentDir = currentDir.parent_path();
-    }
-    return {};
-}

@@ -91,26 +91,3 @@ struct std::formatter<syzygy::pos> {
         p.move);
     }
 };
-
-
-#if 0
-template <>
-struct std::formatter<syzygy::pv_status> {
-    constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
-
-    template <typename FormatContext>
-    auto format(const syzygy::pv_status& status, FormatContext& ctx) {
-        switch (status) {
-            case syzygy::pv_status::PV_OK:
-                return std::format_to(ctx.out(), "PV_OK");
-            case syzygy::pv_status::PV_FAILED:
-                return std::format_to(ctx.out(), "PV_FAILED");
-            case syzygy::pv_status::PV_CHECKMATE:
-                return std::format_to(ctx.out(), "PV_CHECKMATE");
-            case syzygy::pv_status::PV_STALEMATE:
-                return std::format_to(ctx.out(), "PV_STALEMATE");
-        }
-        return std::format_to(ctx.out(), "Unknown");
-    }
-};
-#endif

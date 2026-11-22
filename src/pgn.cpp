@@ -399,8 +399,6 @@ std::vector<std::string> extract_pgn_tokens(Pgn & p, const std::string & data)
 
 std::vector<Move> extract_moves(Board & b, const std::vector<std::string> & tokens)
 {
-    constexpr bool debug_conversion = false;
-
     std::vector<Move> resolved;
     size_t i = 0;
     int half_move = 1;
@@ -413,10 +411,7 @@ std::vector<Move> extract_moves(Board & b, const std::vector<std::string> & toke
             if (!pgntokenToMove<white>(b, pgnm, half_move))
                 break;
             apply_move<white>(b, pgnm.move);
-            //if (half_move == 33) std::print("[{}] {}\n{}\n", half_move, pgnm, b);
             resolved.push_back(pgnm.move);
-            if constexpr (debug_conversion)
-                std::print("{:2d}. {:>4s} -> {}", half_move, white_s, pgnm.move);
         }
 
         auto & black_s = tokens[i++];
@@ -427,15 +422,10 @@ std::vector<Move> extract_moves(Board & b, const std::vector<std::string> & toke
             if (!pgntokenToMove<black>(b, pgnm, half_move))
                 break;
             apply_move<black>(b, pgnm.move);
-            //if (half_move == 33) std::print("[{}] {}\n{}\n", half_move, pgnm, b);
             resolved.push_back(pgnm.move);
-            if constexpr (debug_conversion)
-                std::print("     {:2d}. {:>4s} -> {}\n", half_move, black_s, pgnm.move);
         }
         half_move++;
     }
-    if constexpr (debug_conversion)
-        std::print("\n");
 
     return resolved;
 }
@@ -451,7 +441,6 @@ std::string move2algebra(Move m, bool check = false)
     const auto flags = m.flags();
 
     bool is_capture = dst_piece != PieceType::no_piece_type;
-    //s = std::format("({}) ", m);
 
     if (flags & Move::Flags::castle) {
         if (dst == g1) s += "O-O";
@@ -691,8 +680,6 @@ void print_pgn(Board & b)
     Board pgn_board = copy_initial_board(b);
     auto moves = copy_played_moves(b);
 
-    constexpr bool debug = false;
-
     std::print("\n");
     std::ostringstream oss;
     int ply = 1;
@@ -707,10 +694,6 @@ void print_pgn(Board & b)
             check = is_check<white>(pgn_board);
         }
         const std::string s = std::format("{}. {} ", ply++, move2algebra(move, check));
-        if constexpr (debug) {
-            std::print("applying move: {}\n", move);
-            std::print("s: {}\n", s);
-        }
         oss << s;
         if (ply % 10 == 0)
             oss << "\n";
@@ -770,7 +753,6 @@ void print_pgn(Board & b)
 
 std::string load_pgn(Board & b, const std::string& filename)
 {
-    constexpr bool debug_moves = false;
     if (!fs::exists(filename)) {
         std::print("error, pgn file does not exist: '{}'\n", filename);
         return "";
@@ -788,14 +770,6 @@ std::string load_pgn(Board & b, const std::string& filename)
 
     auto tokens = extract_pgn_tokens(pgn, data);
     auto moves = extract_moves(b, tokens);
-
-    if constexpr (debug_moves) {
-        std::print("position startpos moves ");
-        for (auto move : moves) {
-            std::print("{} ", move);
-        }
-        std::print("\n");
-    }
 
     return data;
 }

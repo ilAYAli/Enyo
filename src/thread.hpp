@@ -14,7 +14,6 @@ class Pool {
 public:
     uint64_t get_nodes() const;
     uint64_t get_nps() const;
-    uint64_t get_tbhits() const;
 
     void init_threads(const enyo::SearchInfo & si, int num_threads);
 

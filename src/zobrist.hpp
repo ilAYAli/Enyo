@@ -10,8 +10,6 @@ namespace enyo {
 
 namespace zobrist {
 
-constexpr bool debug = false;
-
 class PRNG {
 public:
     explicit PRNG(uint64_t seed)
@@ -22,11 +20,6 @@ public:
     template<typename T>
     T rand() {
         return T(rand64());
-    }
-
-    template<typename T>
-    T sparse_rand() {
-        return T(rand64() & rand64() & rand64());
     }
 
 private:

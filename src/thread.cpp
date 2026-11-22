@@ -78,18 +78,6 @@ uint64_t Pool::get_nodes() const
     );
 }
 
-uint64_t Pool::get_tbhits() const
-{
-    return std::accumulate(
-        std::ranges::begin(pool_),
-        std::ranges::end(pool_),
-        uint64_t{0},
-        [](uint64_t total, const auto & st) {
-            return total + st->si.tbhits;
-        }
-    );
-}
-
 void Pool::wait()
 {
     (void)wait_and_get_nodes();

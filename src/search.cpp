@@ -10,7 +10,6 @@
 
 #include "nnue.hpp"
 #include "nnue/enyo/enyo_halfka_model.hpp"
-#include "precalc/knight_attacks.hpp"
 #include "probe.hpp"
 #include "types.hpp"
 #include "uci.hpp"
@@ -20,7 +19,6 @@
 #include "config.hpp"
 #include "tt.hpp"
 #include "see.hpp"
-#include "move_policy.hpp"
 
 using namespace enyo;
 using namespace eventlog;
@@ -348,25 +346,7 @@ Value evaluate(Board & b, NNUE::Net * nnue)
         return scale_by_halfmove_clock(
             b, static_cast<Value>(nnue->EvaluateStockfish(b)));
     auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
-    if constexpr (Constexpr::debug_eval)
-        std::print("<{}> move: {}, score: {}\n", Us, b.history[b.histply -1].move, score);
     return scale_by_halfmove_clock(b, score);
-}
-
-template <Color Us>
-Value static_root_score_after(Board & b, NNUE::Net * nnue, Move move)
-{
-    apply_move<Us, true, true>(b, move, nnue);
-    const auto score = static_cast<Value>(-evaluate<~Us>(b, nnue));
-    revert_move<Us, true, true>(b, nnue);
-    return score;
-}
-
-Value static_root_score_after(Board & b, NNUE::Net * nnue, Move move)
-{
-    return b.side == white
-        ? static_root_score_after<white>(b, nnue, move)
-        : static_root_score_after<black>(b, nnue, move);
 }
 
 template <Color Us, NodeType Node>
@@ -757,10 +737,6 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
         auto score = -qsearch<Them, Node>(b, worker, ss + 1, depth +1, -beta, -alpha);
         revert_move<Us, true, true>(b, &si.nnue);
 
-        if constexpr (Constexpr::debug_qsearch)
-            std::print("qsearch: {} depth: {} move: {}, score: {}, repeat: {}, poskey: {:016X}, fen: {}\n",
-                Us, depth, move, score, is_repetition(b), b.hash, b.fen());
-
         if (score > best_value) {
             best_value = score;
             if (score > alpha) {
@@ -1046,17 +1022,13 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     }
 
     // IIR: Internal Iterative Reductions
-    if constexpr (Constexpr::use_iir) {
-        if (depth >= 3 && !ss->tthit)
-            depth--;
-    }
+    if (depth >= 3 && !ss->tthit)
+        depth--;
 
     // razoring:
-    if constexpr (Constexpr::use_razoring) {
-        if (depth < cfgmgr.razor_depth
-        && (ss->eval - cfgmgr.razor_margin + (cfgmgr.razor_depth_factor * depth)) < alpha) {
-            return qsearch<Us, NodeType::NonPV>(b, worker, ss, depth, alpha, beta);
-        }
+    if (depth < cfgmgr.razor_depth
+    && (ss->eval - cfgmgr.razor_margin + (cfgmgr.razor_depth_factor * depth)) < alpha) {
+        return qsearch<Us, NodeType::NonPV>(b, worker, ss, depth, alpha, beta);
     }
 
     // Reverse futility pruning: the static eval is so far above beta that a
@@ -1069,21 +1041,18 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
     //     static evaluations.
     // Fail-soft like the rest of negamax: return a value between eval and
     // beta instead of beta itself.
-    if constexpr (Constexpr::use_rfp) {
-        constexpr int rfp_score_limit = static_cast<int>(Value::tb_win_in_max_ply) - MAX_PLY;
-        if (!pv_node
-            && ss->excluded_move == Move{}
-            && depth < cfgmgr.rfp_depth
-            && std::abs(static_cast<int>(beta)) < rfp_score_limit
-            && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
-            && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
-            return static_cast<Value>((static_cast<int>(ss->eval) + static_cast<int>(beta)) / 2);
-    }
+    static constexpr int rfp_score_limit = static_cast<int>(Value::tb_win_in_max_ply) - MAX_PLY;
+    if (!pv_node
+        && ss->excluded_move == Move{}
+        && depth < cfgmgr.rfp_depth
+        && std::abs(static_cast<int>(beta)) < rfp_score_limit
+        && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
+        && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
+        return static_cast<Value>((static_cast<int>(ss->eval) + static_cast<int>(beta)) / 2);
 
     // todo: futility pruning
 
-    // null move search
-    if (Constexpr::use_nullmove) {
+    { // null move search
         if ((si.nodes & 1023U) == 0 && worker.time_expired())
             return Value::draw;
 
@@ -1128,7 +1097,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
         }
     }
 
-    if constexpr (Constexpr::use_probcut) {
+    { // probcut
         const Value probcut_margin = static_cast<Value>(cfgmgr.probcut_margin);
         const int probcut_reduction = cfgmgr.probcut_reduction;
         const Value probcut_beta = beta + probcut_margin;
@@ -1201,18 +1170,11 @@ moves_loop:
         generate_legal_moves<Us>(b, lm);
     }
     if (lm.empty()) {
-        if (ss->in_check) {
-            auto prev_move = b.history[b.histply-1].move;
-            if constexpr (false) {
-                std::print("mated in {}, prev move: {}, depth: {}, ply: {}  fen: {}\n",
-                    mate_in_moves(mated_in(ss->ply)), prev_move, depth, ss->ply, b.fen());
-            }
+        if (ss->in_check)
             return mated_in(ss->ply);
-        }
         return Value::draw;
     }
 
-#if 1
     const Move prev_move = (ss-1)->move;
     const Move cm = prev_move ? worker.countermove[Us][prev_move.src_sq()][prev_move.dst_sq()] : Move{};
     const Worker::CmhPieceTable * cmh_slice = prev_move
@@ -1224,9 +1186,6 @@ moves_loop:
         : nullptr;
     PrioritizedMoves mp;
     prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice);
-#else
-    auto mp = MovePicker2<Us>(worker, lm, tt_move);
-#endif
 
     bool do_fullsearch = false;
     ss->move_count = 0;
@@ -1721,79 +1680,6 @@ Move find_immediate_mate(
     return Move {};
 }
 
-Move apply_move_policy_root_guard(
-    Board & board,
-    Worker & worker,
-    Movelist const & legal_fallback,
-    Move current)
-{
-    const auto & model = move_policy::runtime_model();
-    if (!model.loaded() || !current)
-        return current;
-
-    const auto is_legal_root_move = [&](Move move) {
-        return std::ranges::find(legal_fallback, move) != legal_fallback.end();
-    };
-    if (!is_legal_root_move(current))
-        return current;
-
-    Movelist active;
-    if (worker.si.has_searchmoves) {
-        for (const auto move : worker.si.searchmoves) {
-            if (is_legal_root_move(move))
-                active.emplace(move);
-        }
-    } else {
-        active = legal_fallback;
-    }
-    if (active.size() < 2)
-        return current;
-
-    try {
-        const double current_policy = model.score(board, current);
-        double best_policy = current_policy;
-        Move candidate = current;
-        for (const auto move : active) {
-            if (move == current)
-                continue;
-            const double score = model.score(board, move);
-            if (score > best_policy) {
-                best_policy = score;
-                candidate = move;
-            }
-        }
-
-        const double margin = best_policy - current_policy;
-        if (candidate == current || margin < model.threshold())
-            return current;
-
-        const auto current_eval = static_root_score_after(board, &worker.si.nnue, current);
-        const auto candidate_eval = static_root_score_after(board, &worker.si.nnue, candidate);
-        const int eval_drop = static_cast<int>(current_eval) - static_cast<int>(candidate_eval);
-        if (eval_drop > cfgmgr.move_policy_max_eval_drop) {
-            ucilog(
-                "info string movepolicy reject {} over {} margin {:.2f} eval_drop {} max_drop {}\n",
-                candidate,
-                current,
-                margin,
-                eval_drop,
-                cfgmgr.move_policy_max_eval_drop);
-            return current;
-        }
-
-        ucilog(
-            "info string movepolicy override {} over {} margin {:.2f} eval_drop {} max_drop {}\n",
-            candidate,
-            current,
-            margin,
-            eval_drop,
-            cfgmgr.move_policy_max_eval_drop);
-        return candidate;
-    } catch (std::exception const & ex) {
-        ucilog("info string movepolicy error: {}\n", ex.what());
-        return current;
-    }
-}
 
 }
 
@@ -2088,21 +1974,6 @@ void search_position(Worker & worker)
         si.depth = depth;
         worker.root_move_nodes = {};
 
-        if constexpr (Constexpr::debug_threads)
-            std::print("<{}> thread: {}, depth: {}\n", __func__, worker.id, depth);
-
-#if 0
-        if (worker.id == 0) {
-            eventlog::log<eventlog::Log::error>(
-                "ITER begin: depth={} table[0][0]={} len[0]={} worker.bestmove={} pv='{}'\n",
-                depth,
-                worker.pvline.table[0][0],
-                static_cast<int>(worker.pvline.len[0]),
-                worker.bestmove,
-                worker.pvline.str());
-        }
-#endif
-
         // Snapshot the previous iteration's bestmove *before* the call.
         // Root negamax now publishes worker.bestmove incrementally on
         // every alpha-improvement (see NodeType::Root block below), so by
@@ -2111,34 +1982,9 @@ void search_position(Worker & worker)
         // down) needs the pre-iteration value to detect bestmove changes.
         const Move bestmove_before_iter = worker.bestmove;
 
-        // Optimism for the side to move at the root, from the score so
-        // far; its opponent gets the mirror image.
-        if (cfgmgr.eval_optimism_scale > 0) {
-            const int s = std::clamp(static_cast<int>(value), -2000, 2000);
-            const int opt = cfgmgr.eval_optimism_scale * s / (std::abs(s) + cfgmgr.eval_optimism_knee);
-            si.nnue.optimism[si.board.side] = opt;
-            si.nnue.optimism[~si.board.side] = -opt;
-        }
-
-        value = Constexpr::use_aspiration_window
-            ? (si.board.side == white
-                ? aspiration_window<white>(value, depth, worker, ss)
-                : aspiration_window<black>(value, depth, worker, ss))
-            : (si.board.side == white
-                ? negamax<white, NodeType::Root>(depth, worker, ss)
-                : negamax<black, NodeType::Root>(depth, worker, ss));
-
-#if 0
-        if (worker.id == 0) {
-            eventlog::log<eventlog::Log::error>(
-                "ITER end: depth={} value={} table[0][0]={} len[0]={} pv='{}'\n",
-                depth,
-                value,
-                worker.pvline.table[0][0],
-                static_cast<int>(worker.pvline.len[0]),
-                worker.pvline.str());
-        }
-#endif
+        value = si.board.side == white
+            ? aspiration_window<white>(value, depth, worker, ss)
+            : aspiration_window<black>(value, depth, worker, ss);
 
         if (worker.time_expired()) {
             restore_completed_bestmove();
@@ -2317,15 +2163,13 @@ void search_position(Worker & worker)
             out = fallback;
         }
 
-        const bool mate_score = std::abs(value) >= Value::mate_in_max_ply;
         if (tb_win_plan.move) {
-            // The plan is the guarantee; neither the search nor the move
-            // policy may override it with anything but a proven mate.
+            // The plan is the guarantee; the search may override it only
+            // with a proven mate.
             const char * reason = "";
             out = tablebase_win_choice(tb_win_plan, worker.bestmove, value, reason);
             ucilog("info string tbhit win plays {} ({})\n", out, reason);
-        } else if (!mate_score)
-            out = apply_move_policy_root_guard(board, worker, legal_fallback, out);
+        }
 
         if (!score_info_emitted) {
             ucilog("info depth 1 score cp 0 nodes {} nps {} time {} hashfull {} pv {}\n",

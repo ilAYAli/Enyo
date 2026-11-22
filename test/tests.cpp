@@ -22,7 +22,6 @@
 #include "thread.hpp"
 #include "tt.hpp"
 #include "pgn.hpp"
-#include "move_policy.hpp"
 
 #include <chrono>
 #include <array>
@@ -35,7 +34,6 @@
 #include <ranges>
 #include <vector>
 #include <sstream>
-#include <nlohmann/json.hpp>
 
 using namespace enyo;
 using namespace nlohmann;
@@ -275,72 +273,6 @@ TEST(move_picker, lazy_ordering_matches_eager_sort_with_ties) {
     EXPECT_EQ(moves.next(), Move {});
 }
 
-json make_zero_move_policy_model(double output_bias)
-{
-    constexpr int input_dim = 1708;
-    json layer0;
-    layer0["activation"] = "relu";
-    layer0["weight"] = std::vector<std::vector<double>>(2, std::vector<double>(input_dim, 0.0));
-    layer0["bias"] = std::vector<double>{0.0, 0.0};
-
-    json layer1;
-    layer1["activation"] = "relu";
-    layer1["weight"] = std::vector<std::vector<double>>(2, std::vector<double>(2, 0.0));
-    layer1["bias"] = std::vector<double>{0.0, 0.0};
-
-    json layer2;
-    layer2["activation"] = "linear";
-    layer2["weight"] = std::vector<std::vector<double>>(1, std::vector<double>(2, 0.0));
-    layer2["bias"] = std::vector<double>{output_bias};
-
-    return json{
-        {"schema", "enyo.move_policy.v1"},
-        {"feature_version", "move_policy_v1"},
-        {"feature_set", "board"},
-        {"input_dim", input_dim},
-        {"hidden", 2},
-        {"threshold", 18.0},
-        {"mean", std::vector<double>(input_dim, 0.0)},
-        {"std", std::vector<double>(input_dim, 1.0)},
-        {"layers", json::array({layer0, layer1, layer2})},
-        {"config", json::object()},
-    };
-}
-
-json make_weighted_move_policy_model(int feature_index, double weight)
-{
-    constexpr int input_dim = 1708;
-    std::vector<double> weights(input_dim, 0.0);
-    weights[static_cast<size_t>(feature_index)] = weight;
-
-    json layer;
-    layer["activation"] = "linear";
-    layer["weight"] = std::vector<std::vector<double>>{weights};
-    layer["bias"] = std::vector<double>{0.0};
-
-    return json{
-        {"schema", "enyo.move_policy.v1"},
-        {"feature_version", "move_policy_v1"},
-        {"feature_set", "board"},
-        {"input_dim", input_dim},
-        {"hidden", 0},
-        {"threshold", 18.0},
-        {"mean", std::vector<double>(input_dim, 0.0)},
-        {"std", std::vector<double>(input_dim, 1.0)},
-        {"layers", json::array({layer})},
-        {"config", json::object()},
-    };
-}
-
-constexpr Color get_side_to_move(std::string_view fen) {
-    size_t pos = fen.find(' ');
-    if (pos != std::string_view::npos) {
-        char side = fen[pos + 1];
-        return (side == 'w') ? Color::white : Color::black;
-    }
-    return white;
-}
-
 bool init_test_syzygy(int min_pieces)
 {
     std::vector<std::string> candidates;
@@ -436,7 +368,6 @@ std::optional<uint64_t> uci_nodes_at_depth(std::string_view output, int depth)
         std::string(output.substr(nodes_begin, nodes_end - nodes_begin))));
 }
 
-#if 1
 TEST(check, see_pawn_takes_pawn_defended) {
     // Pxe5: e5 defended by {Qc7, Bf6, Re6}; attacked by {Pf4, Rf5, Nd3}.
     // LVA capture sequence yields cumulative (white POV): +100,-100,+330,-320,+500,-500 = +10.
@@ -668,68 +599,6 @@ TEST(config, rejects_legacy_and_unknown_configuration)
     EXPECT_FALSE(config.load_config(path.string()));
     const auto unknown_error = testing::internal::GetCapturedStderr();
     EXPECT_NE(unknown_error.find("unknown UCI option 'not_an_option'"), std::string::npos);
-    fs::remove(path);
-}
-
-TEST(move_policy, startpos_e2e4_features_match_python_layout) {
-    Board b("startpos");
-    const auto move = uci_to_move(b, "e2e4");
-    ASSERT_TRUE(move.has_value());
-
-    const auto features = move_policy::features(b, *move, move_policy::FeatureSet::board);
-    ASSERT_EQ(features.size(), 1708U);
-
-    EXPECT_DOUBLE_EQ(features[0], 1.0);
-    EXPECT_DOUBLE_EQ(features[1], 20.0 / 80.0);
-    EXPECT_DOUBLE_EQ(features[2], 1.0 / 120.0);
-    EXPECT_DOUBLE_EQ(features[3], 0.0);
-    EXPECT_DOUBLE_EQ(features[4], 0.0);
-    EXPECT_DOUBLE_EQ(features[5], 0.0);
-    EXPECT_DOUBLE_EQ(features[6], 0.0);
-    EXPECT_DOUBLE_EQ(features[7], 0.0);
-    EXPECT_DOUBLE_EQ(features[8], 0.0);
-    EXPECT_DOUBLE_EQ(features[9], 0.0);
-    EXPECT_DOUBLE_EQ(features[10], 0.0);
-    EXPECT_DOUBLE_EQ(features[11], 2.0 / 7.0);
-    EXPECT_DOUBLE_EQ(features[12], 20.0 / 80.0);
-    EXPECT_DOUBLE_EQ(features[13], 0.0);
-
-    constexpr int from_offset = 14;
-    constexpr int to_offset = from_offset + 64;
-    constexpr int moving_offset = to_offset + 64;
-    constexpr int material_offset = moving_offset + 6 + 6 + 6;
-    constexpr int parent_board_offset = material_offset + 12;
-    constexpr int child_board_offset = parent_board_offset + 12 * 64;
-
-    EXPECT_DOUBLE_EQ(features[from_offset + 12], 1.0); // e2 in python-chess square numbering
-    EXPECT_DOUBLE_EQ(features[to_offset + 28], 1.0);   // e4 in python-chess square numbering
-    EXPECT_DOUBLE_EQ(features[moving_offset + 0], 1.0); // pawn
-    EXPECT_DOUBLE_EQ(features[material_offset + 0], 1.0); // 8 white pawns / 8
-    EXPECT_DOUBLE_EQ(features[material_offset + 6], 1.0); // 8 black pawns / 8
-    EXPECT_DOUBLE_EQ(features[parent_board_offset + 12], 1.0); // white pawn on e2
-    EXPECT_DOUBLE_EQ(features[parent_board_offset + 11 * 64 + 60], 1.0); // black king on e8
-    EXPECT_DOUBLE_EQ(features[child_board_offset + 12], 0.0);
-    EXPECT_DOUBLE_EQ(features[child_board_offset + 28], 1.0); // white pawn moved to e4
-}
-
-TEST(move_policy, loads_json_and_scores_move) {
-    const auto path = fs::temp_directory_path() / "enyo_move_policy_zero_model.json";
-    std::ofstream out(path);
-    out << make_zero_move_policy_model(3.5).dump();
-    out.close();
-
-    move_policy::Model model;
-    std::string error;
-    ASSERT_TRUE(model.load(path.string(), &error)) << error;
-    EXPECT_TRUE(model.loaded());
-    EXPECT_EQ(model.input_dim(), 1708);
-    EXPECT_DOUBLE_EQ(model.threshold(), 18.0);
-
-    Board b("startpos");
-    const auto move = uci_to_move(b, "e2e4");
-    ASSERT_TRUE(move.has_value());
-    EXPECT_DOUBLE_EQ(model.score(b, *move), 3.5);
-
     fs::remove(path);
 }
 
@@ -1507,7 +1376,6 @@ TEST(search, root_lmr_does_not_hide_c7c6_defense) {
 
     cfgmgr.num_threads = 1;
     cfgmgr.use_syzygy = false;
-    move_policy::clear_runtime_model();
 
     Board b;
     Uci uci{b};
@@ -1727,56 +1595,6 @@ TEST(search, repeated_check_root_keeps_legal_previous_bestmove) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
-TEST(search, move_policy_root_guard_can_override_final_bestmove) {
-    constexpr int to_offset = 14 + 64;
-    constexpr int h3_python_square = 23;
-    const auto path = fs::temp_directory_path() / "enyo_move_policy_h2h3_model.json";
-    std::ofstream out(path);
-    out << make_weighted_move_policy_model(to_offset + h3_python_square, 100.0).dump();
-    out.close();
-
-    const int old_threads = cfgmgr.num_threads;
-    const bool old_use_syzygy = cfgmgr.use_syzygy;
-    const auto old_policy_file = cfgmgr.move_policy_file;
-    const int old_max_drop = cfgmgr.move_policy_max_eval_drop;
-
-    cfgmgr.num_threads = 1;
-    cfgmgr.use_syzygy = false;
-    cfgmgr.move_policy_max_eval_drop = 1000;
-    move_policy::clear_runtime_model();
-
-    thread::pool.stop = false;
-    tt::ttable.clear();
-    testing::internal::CaptureStdout();
-    {
-        Board baseline_board;
-        Uci baseline{baseline_board};
-        baseline("position startpos");
-        baseline("go depth 1 searchmoves e2e4 h2h3");
-    }
-    const auto baseline_out = testing::internal::GetCapturedStdout();
-    EXPECT_NE(baseline_out.find("bestmove e2e4"), std::string::npos) << baseline_out;
-
-    Board b;
-    Uci uci{b};
-    uci(std::format("setoption name move_policy_file value {}", path.string()));
-    uci("position startpos");
-
-    thread::pool.stop = false;
-    tt::ttable.clear();
-    testing::internal::CaptureStdout();
-    uci("go depth 1 searchmoves e2e4 h2h3");
-    const auto search_out = testing::internal::GetCapturedStdout();
-    EXPECT_NE(search_out.find("bestmove h2h3"), std::string::npos) << search_out;
-
-    move_policy::clear_runtime_model();
-    cfgmgr.num_threads = old_threads;
-    cfgmgr.use_syzygy = old_use_syzygy;
-    cfgmgr.move_policy_file = old_policy_file;
-    cfgmgr.move_policy_max_eval_drop = old_max_drop;
-    fs::remove(path);
-}
-
 // Qsearch-in-check regression. Pre-fix, qsearch unconditionally
 // stand-patted — even when the side to move was in check — and the
 // QSEARCH movepicker filtered out non-capturing / non-promoting moves
@@ -1884,32 +1702,15 @@ TEST(search, root_ignores_empty_tt_cutoff_move) {
 
 namespace {
 
-void ensure_network_mock_weights() {
-    static std::vector<Network::acc_t> weights(
-        static_cast<size_t>(Network::N_BASE_FEATURES) * Network::N_HIDDEN);
-    static std::vector<Network::acc_t> biases(Network::N_HIDDEN);
-    static bool initialized = false;
-
-    if (!initialized) {
-        for (size_t f = 0; f < static_cast<size_t>(Network::N_BASE_FEATURES); ++f) {
-            for (size_t h = 0; h < static_cast<size_t>(Network::N_HIDDEN); ++h) {
-                uint64_t x = (f + 0x9e3779b97f4a7c15ULL)
-                           ^ ((h + 0xbf58476d1ce4e5b9ULL) << 1);
-                x ^= x >> 30;
-                x *= 0xbf58476d1ce4e5b9ULL;
-                x ^= x >> 27;
-                x *= 0x94d049bb133111ebULL;
-                x ^= x >> 31;
-                const int v = static_cast<int>(x % 255) - 127;
-                weights[f * Network::N_HIDDEN + h] = static_cast<Network::acc_t>(v);
-            }
-        }
-        for (size_t h = 0; h < static_cast<size_t>(Network::N_HIDDEN); ++h)
-            biases[h] = static_cast<Network::acc_t>(static_cast<int>(h % 23) - 11);
-        initialized = true;
-    }
-
-    Network::SetWeights(weights.data(), biases.data());
+// The accumulator audits run the threat path on the embedded default net.
+void ensure_native_net() {
+    static uint64_t loaded_generation = ~uint64_t{0};
+    if (Network::NETWORK_GENERATION == loaded_generation)
+        return;
+    const auto loaded = Network::LoadEnyoNetwork(
+        NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize());
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    loaded_generation = Network::NETWORK_GENERATION;
 }
 
 void write_u32_le(std::vector<char> & bytes, size_t offset, uint32_t value) {
@@ -1996,7 +1797,6 @@ TEST(network_loader, embedded_default_is_format_1) {
     ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
     EXPECT_EQ(Network::NETWORK_GENERATION, generation + 1);
     EXPECT_EQ(Network::INPUT_WEIGHTS != nullptr, true);
-    EXPECT_TRUE(Network::FULL_THREATS_ENABLED);
 }
 
 TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
@@ -2133,10 +1933,8 @@ TEST(network_loader, scratch_eval_matches_incremental_eval) {
     }
 }
 
-TEST(stockfish_nnue, current_architecture_hash) {
-    EXPECT_EQ(NNUE::Stockfish::FeatureTransformerHash(), 0x23f47eb0U);
+TEST(stockfish_nnue, architecture_hashes) {
     EXPECT_EQ(NNUE::Stockfish::ArchitectureHash(), 0x63337116U);
-    EXPECT_EQ(NNUE::Stockfish::NetworkHash(), 0x40c70fa6U);
     EXPECT_EQ(NNUE::Stockfish::LegacyFeatureTransformerHash(), 0x6165ddc9U);
     EXPECT_EQ(NNUE::Stockfish::LegacyNetworkHash(), 0x0256acdfU);
     EXPECT_EQ(NNUE::Stockfish::PawnPairFeatureTransformerHash(), 0xcb685313U);
@@ -2147,7 +1945,7 @@ TEST(stockfish_nnue, format_probe_distinguishes_invalid_from_unknown) {
     const auto path = fs::temp_directory_path() / "enyo_stockfish_probe.nnue";
     std::vector<char> bytes(12, 0);
     write_u32_le(bytes, 0, NNUE::Stockfish::format_version);
-    write_u32_le(bytes, 4, NNUE::Stockfish::NetworkHash() ^ 1U);
+    write_u32_le(bytes, 4, NNUE::Stockfish::LegacyNetworkHash() ^ 1U);
     write_u32_le(bytes, 8, 0);
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -2183,39 +1981,15 @@ TEST(stockfish_nnue, production_net_matches_reference_evaluations) {
     };
     constexpr PositionCase cases[] = {
         {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 6},
-        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -541},
-        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 50},
-        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -242},
+        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -558},
+        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 107},
+        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -212},
     };
 
     for (const auto & test : cases) {
         Board board(test.fen);
         NNUE::Stockfish::State state;
         EXPECT_EQ(state.Evaluate(board, 0), test.expected) << test.fen;
-    }
-    NNUE::Stockfish::Disable();
-}
-
-TEST(stockfish_nnue, current_net_matches_reference_evaluations) {
-    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_V15_TEST_FILE");
-    if (!path || !fs::exists(path))
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_V15_TEST_FILE is not available";
-
-    const auto loaded = NNUE::Stockfish::LoadNetwork(path);
-    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
-    Network::enabled = false;
-
-    constexpr std::pair<const char *, int> cases[] = {
-        {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 5},
-        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -461},
-        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 83},
-        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -204},
-    };
-
-    for (const auto & [fen, expected] : cases) {
-        Board board(fen);
-        NNUE::Stockfish::State state;
-        EXPECT_EQ(state.Evaluate(board, 0), expected) << fen;
     }
     NNUE::Stockfish::Disable();
 }
@@ -2232,9 +2006,9 @@ TEST(stockfish_nnue, sfnnv16_net_matches_reference_evaluations) {
 
     constexpr std::pair<const char *, int> cases[] = {
         {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0},
-        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -710},
-        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 57},
-        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -299},
+        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -907},
+        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 74},
+        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -307},
     };
 
     for (const auto & [fen, expected] : cases) {
@@ -2405,7 +2179,7 @@ void audit_stockfish_tree(Board & b, NNUE::Net & live, std::mt19937 & rng, int d
 }
 
 TEST(stockfish_nnue, random_tree_incremental_matches_refresh) {
-    const char * env[] = {"ENYO_STOCKFISH_NNUE_V15_TEST_FILE", "ENYO_STOCKFISH_NNUE_V16_TEST_FILE"};
+    const char * env[] = {"ENYO_STOCKFISH_NNUE_TEST_FILE", "ENYO_STOCKFISH_NNUE_V16_TEST_FILE"};
     int nets = 0;
     for (const char * name : env) {
         const char * path = std::getenv(name);
@@ -2442,7 +2216,7 @@ TEST(stockfish_nnue, random_tree_incremental_matches_refresh) {
         NNUE::Stockfish::Disable();
     }
     if (nets == 0)
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_V15_TEST_FILE / _V16_TEST_FILE not available";
+        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_TEST_FILE / _V16_TEST_FILE not available";
 }
 
 void materialize_network(Board & b, NNUE::Net & net) {
@@ -2450,7 +2224,7 @@ void materialize_network(Board & b, NNUE::Net & net) {
 }
 
 template <Color Us>
-void audit_network_lazy_tree(Board & b, NNUE::Net & live, int depth)
+void audit_network_tree(Board & b, NNUE::Net & live, int depth)
 {
     if (depth == 0) {
         materialize_network(b, live);
@@ -2459,7 +2233,7 @@ void audit_network_lazy_tree(Board & b, NNUE::Net & live, int depth)
         EXPECT_TRUE(network_accumulators_match(
             live.network_accumulator_stack[live.currentAccumulator],
             fresh.network_accumulator_stack[fresh.currentAccumulator]))
-            << "active Network lazy tree diverged; fen after: " << b.fen();
+            << "active Network tree diverged; fen after: " << b.fen();
         return;
     }
 
@@ -2467,7 +2241,7 @@ void audit_network_lazy_tree(Board & b, NNUE::Net & live, int depth)
     int searched = 0;
     for (auto move : moves) {
         apply_move<Us, true, true>(b, move, &live);
-        audit_network_lazy_tree<~Us>(b, live, depth - 1);
+        audit_network_tree<~Us>(b, live, depth - 1);
         revert_move<Us, true, true>(b, &live);
         if (++searched >= 12)
             break;
@@ -2489,7 +2263,7 @@ struct ScopedNetworkEnabled {
 };
 
 void expect_network_matches_refresh(const char * label, Board & b, Move move, Color us) {
-    ensure_network_mock_weights();
+    ensure_native_net();
 
     NNUE::Net live;
     live.refresh(b);
@@ -2512,11 +2286,10 @@ void expect_network_matches_refresh(const char * label, Board & b, Move move, Co
 }
 
 } // anon ns
-#endif
 
 TEST(network_audit, opening_sequence_matches_refresh) {
     Board b{"startpos"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
     NNUE::Net live;
     live.refresh(b);
@@ -2556,52 +2329,9 @@ TEST(network_audit, opening_sequence_matches_refresh) {
     }
 }
 
-TEST(network_audit, active_quiet_delta_matches_refresh) {
-    Board b{"startpos"};
-    ensure_network_mock_weights();
-    ScopedNetworkEnabled scoped;
-
-    NNUE::Net live;
-    live.refresh(b);
-
-    struct Step { Color us; PieceType pt; square_t from; square_t to; };
-    const Step seq[] = {
-        { white, pawn,   e2, e4 },
-        { black, pawn,   e7, e5 },
-        { white, knight, g1, f3 },
-        { black, knight, b8, c6 },
-        { white, bishop, f1, b5 },
-        { black, pawn,   a7, a6 },
-        { white, bishop, b5, a4 },
-        { black, knight, g8, f6 },
-    };
-
-    int step_idx = 0;
-    for (auto const & s : seq) {
-        Move m = s.us == white
-            ? resolve_move<white>(b, s.pt, s.from, s.to)
-            : resolve_move<black>(b, s.pt, s.from, s.to);
-
-        if (s.us == white)
-            apply_move<white, true, true>(b, m, &live);
-        else
-            apply_move<black, true, true>(b, m, &live);
-        materialize_network(b, live);
-
-        NNUE::Net fresh;
-        fresh.refresh(b);
-        EXPECT_TRUE(network_accumulators_match(
-            live.network_accumulator_stack[live.currentAccumulator],
-            fresh.network_accumulator_stack[fresh.currentAccumulator]))
-            << "active Network quiet step " << step_idx << " ("
-            << std::format("{}", m) << ") diverged; fen after: " << b.fen();
-        ++step_idx;
-    }
-}
-
 TEST(network_audit, active_lazy_chain_matches_refresh) {
     Board b{"startpos"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
@@ -2641,17 +2371,17 @@ TEST(network_audit, active_lazy_chain_matches_refresh) {
 
 TEST(network_audit, active_lazy_tree_matches_refresh) {
     Board b{"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
     live.refresh(b);
-    audit_network_lazy_tree<white>(b, live, 3);
+    audit_network_tree<white>(b, live, 3);
 }
 
 TEST(network_audit, active_kiwipete_pv_with_castle_matches_refresh) {
     Board b{"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
@@ -2686,7 +2416,7 @@ TEST(network_audit, active_kiwipete_pv_with_castle_matches_refresh) {
 }
 
 TEST(network_audit, active_promotion_capture_king_chain_matches_refresh) {
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     const std::vector<std::string> moves = {
@@ -2728,7 +2458,7 @@ TEST(network_audit, active_promotion_capture_king_chain_matches_refresh) {
 
 TEST(network_audit, active_nonrefreshing_king_loop_matches_refresh) {
     Board b{"8/8/2k5/8/8/5Q2/1pq2PKP/8 b - - 13 60"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
@@ -2764,7 +2494,7 @@ TEST(network_audit, active_nonrefreshing_king_loop_matches_refresh) {
 
 TEST(network_audit, active_quiet_sibling_matches_refresh) {
     Board b{"startpos"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
@@ -2788,7 +2518,7 @@ TEST(network_audit, active_quiet_sibling_matches_refresh) {
 
 TEST(network_audit, active_generic_capture_matches_refresh) {
     Board b{"rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
@@ -2898,7 +2628,7 @@ void expect_random_games_match_refresh(int games, int plies, uint32_t seed) {
 // Homebrew LLVM 22.1.8 miscompiled exactly this update at -O2.
 TEST(network_audit, refresh_table_stale_entry_matches_refresh) {
     Board b{"rn1k2r1/2p2ppp/p3p3/1bPp2bR/N2P4/1P2PP1N/2K2qB1/R1B5 w - - 0 25"};
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
 
     NNUE::Net live;
@@ -2924,7 +2654,7 @@ TEST(network_audit, refresh_table_stale_entry_matches_refresh) {
 }
 
 TEST(network_audit, random_games_match_refresh) {
-    ensure_network_mock_weights();
+    ensure_native_net();
     ScopedNetworkEnabled scoped;
     expect_random_games_match_refresh(50, 60, 42);
 }

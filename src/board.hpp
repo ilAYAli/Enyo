@@ -77,15 +77,8 @@ static inline constexpr void set_piece(Board & b, PieceType pt, square_t sq)
     b.color_bb[Us] |= sq_mask;
     b.pt_mb[sq] = pt;
 
-    if constexpr (UpdateZobrist) {
-        const auto before = b.hash;
+    if constexpr (UpdateZobrist)
         b.hash ^= b.zbrs.psq_[Us][pt][sq];
-
-        if constexpr (zobrist::debug) {
-            std::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
-                    __func__, Us, pt, sq2str(sq), before, b.hash, b.fen());
-        }
-    }
 }
 
 template <Color Us, bool UpdateZobrist>
@@ -94,22 +87,13 @@ static inline constexpr void clr_piece(Board & b, PieceType pt, square_t sq)
     assert(pt != no_piece_type);
     assert(sq < square_nb);
 
-    const auto before = b.hash;
-    if constexpr (UpdateZobrist) {
+    if constexpr (UpdateZobrist)
         b.hash ^= b.zbrs.psq_[Us][pt][sq];
-    }
 
     const auto not_sq_mask = ~(1ULL << sq);
     b.pt_bb[Us][pt] &= not_sq_mask;
     b.color_bb[Us] &= not_sq_mask;
     b.pt_mb[sq] = no_piece_type;
-
-    if constexpr (UpdateZobrist) {
-        if constexpr (zobrist::debug) {
-            std::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
-                    __func__, Us, pt, sq2str(sq), before, b.hash, b.fen());
-        }
-    }
 }
 
 
@@ -126,34 +110,6 @@ static inline PieceType get_piece_type(Board const & b, square_t sq) {
 }
 
 } // enyo
-
-static inline std::string visualize(enyo::bitboard_t const pb[enyo::color_nb][enyo::PieceType::piece_type_nb])
-{
-    using namespace enyo;
-
-    std::string s = "";
-    std::format_to(std::back_inserter(s), "\n{} ", 8);
-    for (auto sq = 63; sq >= 0; sq--) {
-        bitboard_t mask = 1ULL << sq;
-        if      (mask & pb[white][pawn])     std::format_to(std::back_inserter(s), "{}", "P ");
-        else if (mask & pb[white][rook])     std::format_to(std::back_inserter(s), "{}", "R ");
-        else if (mask & pb[white][knight])   std::format_to(std::back_inserter(s), "{}", "N ");
-        else if (mask & pb[white][bishop])   std::format_to(std::back_inserter(s), "{}", "B ");
-        else if (mask & pb[white][queen])    std::format_to(std::back_inserter(s), "{}", "Q ");
-        else if (mask & pb[white][king])     std::format_to(std::back_inserter(s), "{}", "K ");
-        else if (mask & pb[black][pawn])     std::format_to(std::back_inserter(s), "{}", "p ");
-        else if (mask & pb[black][rook])     std::format_to(std::back_inserter(s), "{}", "r ");
-        else if (mask & pb[black][knight])   std::format_to(std::back_inserter(s), "{}", "n ");
-        else if (mask & pb[black][bishop])   std::format_to(std::back_inserter(s), "{}", "b ");
-        else if (mask & pb[black][queen])    std::format_to(std::back_inserter(s), "{}", "q ");
-        else if (mask & pb[black][king])     std::format_to(std::back_inserter(s), "{}", "k ");
-        else std::format_to(std::back_inserter(s), ". ");
-        if (sq && (sq % 8 == 0))
-            std::format_to(std::back_inserter(s), "\n{} ", sq / 8);
-    }
-    std::format_to(std::back_inserter(s), "\n  A B C D E F G H\n");
-    return s;
-}
 
 namespace std {
 

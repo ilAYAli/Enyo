@@ -9,13 +9,9 @@
 
 #include "uci.hpp"
 #include "magic/magic.hpp"
-#if 1
 #include "precalc/pawn_attacks.hpp"
 #include "precalc/knight_attacks.hpp"
-#include "precalc/bishop_attacks.hpp"
-#include "precalc/rook_attacks.hpp"
 #include "precalc/king_attacks.hpp"
-#endif
 
 #include "config.hpp"
 #include "types.hpp"
@@ -25,11 +21,6 @@
 using namespace enyo;
 
 namespace {
-
-constexpr int ep_file(square_t sq)
-{
-    return 7 - (sq % 8);
-}
 
 template <Color Us>
 static constexpr bitboard_t knight_moves(Board const & b, square_t square) {
@@ -141,9 +132,6 @@ static inline void clear_captured_home_rook_right(Board & b, PieceType dst_piece
 template <Color Us, bool UpdateZobrist>
 static inline constexpr void apply_promotion(Board & b, enyo::Move move)
 {
-    if constexpr (false)
-        log<Log::debug>("[+] apply promotion: {}\n", move);
-
     constexpr auto Them = ~Us;
     const auto src_sq = move.src_sq();
     const auto dst_piece = move.dst_piece();
@@ -161,9 +149,6 @@ static inline constexpr void apply_promotion(Board & b, enyo::Move move)
 template <Color Us, bool UpdateZobrist>
 static inline constexpr void revert_promotion(Board & b, Undo const& undo)
 {
-    if constexpr(false)
-        log<Log::debug>("[-] revert promotion: {}\n", undo.move);
-
     constexpr auto Them = ~Us;
     const auto src_sq = undo.move.src_sq();
     const auto dst_piece = undo.move.dst_piece();
@@ -190,8 +175,6 @@ static constexpr bool apply_enpassant(Board & b, enyo::Move move, unsigned enpas
     const auto dst = move.dst_sq();
 
     square_t const target = static_cast<square_t>(enpassant_square + (Us == black ? 8 : -8U));
-    if constexpr (false)
-        std::print("[+] apply enpassant: {}{}, target: {}\n", sq2str(src), sq2str(dst), sq2str(target));
 
     clr_piece<Us, UpdateZobrist>(b, pawn, src);
     clr_piece<Them, UpdateZobrist>(b, pawn, target);
@@ -210,9 +193,6 @@ static constexpr bool revert_enpassant(Board & b, Undo const & undo)
     const auto dst = move.dst_sq();
 
     square_t const target = static_cast<square_t>(undo.gamestate.enpassant_square + (Us == black ? 8 : -8U));
-    if constexpr (false)
-        std::print("[-] revert enpassant: {}, target: {}\n",
-            move, sq2str(target));
 
     clr_piece<Us, UpdateZobrist>(b, pawn, dst);
     set_piece<Them, UpdateZobrist>(b, pawn, target);
@@ -253,9 +233,6 @@ inline void revert_castle(Board & b, Undo const & undo)
             b.gamestate.set_castle(cr, true);
             if constexpr (UpdateZobrist) {
                 b.hash ^= b.zbrs.castling_[zbr_idx];
-                if constexpr (zobrist::debug)
-                    std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                        __func__, b.hash, b.fen());
             }
         }
     };
@@ -314,9 +291,6 @@ inline void apply_castle(Board & b)
             b.gamestate.set_castle(cr, false);
             if constexpr (UpdateZobrist) {
                 b.hash ^= b.zbrs.castling_[zbr_idx];
-                if constexpr (zobrist::debug)
-                    std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                        __func__, b.hash, b.fen());
             }
         }
     };
@@ -359,8 +333,6 @@ inline void apply_castle(Board & b)
 template <Color Us>
 static inline void init_pinner_blocker_bb(Board & b)
 {
-    //return;
-    bool constexpr debug = false;
     constexpr auto Them = ~Us;
 
     square_t const ksq = lsb(b.pt_bb[Us][king]);
@@ -373,9 +345,6 @@ static inline void init_pinner_blocker_bb(Board & b)
     bitboard_t snipers = (get_rook_attacks(ksq, 0) & orth_attackers)
                        | (get_bishop_attacks(ksq, 0) & diag_attackers);
     if (!snipers) {
-        if constexpr (debug)
-            std::print("<{}> {} king at {} not sniped, fen: {}\n",
-                __func__, Us, sq2str(ksq), b.fen());
         return;
     }
 
@@ -384,22 +353,14 @@ static inline void init_pinner_blocker_bb(Board & b)
 
     while (snipers) {
         square_t sniper_sq = pop_lsb(snipers);
-        if constexpr (debug)
-            std::print("sniper: {}\n", sq2str(sniper_sq));
         bitboard_t bb = b.between_bb[sniper_sq][ksq] & occupancy;
-        //std::print("bb:{}\n", visualize(bb));
         bool const more_than_one = bb & (bb - 1);
-        // if constexpr (debug) std::print("more_than_one:{}\n", more_than_one);
         if (bb && !more_than_one) {
             // only add blocker if ours:
             b.blockers_bb[Us] |= bb & b.color_bb[Us];
             // add pinner:
             if (bb & b.color_bb[Us])
                 b.pinners_bb[Them] |= 1ULL << sniper_sq;
-            if constexpr (debug) {
-                std::print("<{}> {} pinners_bb:{}\n", __func__, Them, visualize(b.pinners_bb[Them]));
-                std::print("<{}> {} blockers_bb:{}\n", __func__, Us, visualize(b.blockers_bb[Us]));
-            }
         }
     }
 }
@@ -410,9 +371,6 @@ inline void init_attacks_bb(Board & b)
     bitboard_t const pieces = (b.color_bb[~c] | b.color_bb[c]) & ~b.pt_bb[~c][king];
     b.all_attacks_bb[c] = 0;
 
-    bool constexpr debug = false;
-    if constexpr (debug)
-        std::print("<{}> update {} attacks, fen: {}\n", __func__, c, b.fen());
     { // pawns:
         bitboard_t pawn_attacks = 0;
         auto opponent_pawns = b.pt_bb[c][pawn];
@@ -420,8 +378,6 @@ inline void init_attacks_bb(Board & b)
             const auto sq = pop_lsb(opponent_pawns);
             pawn_attacks |= pawn_attack_table[~c][sq];
         }
-        if constexpr (debug)
-            std::print("pawn_attacks:{}\n", visualize(pawn_attacks));
         b.all_attacks_bb[c] |= pawn_attacks;
     }
 
@@ -432,8 +388,6 @@ inline void init_attacks_bb(Board & b)
             const auto sq = pop_lsb(opponent_knights);
             knight_attackers |= knight_attack_table[sq];
         }
-        if constexpr (debug)
-            std::print("knight_attackers:{}\n", visualize(knight_attackers));
         b.all_attacks_bb[c] |= knight_attackers;
     }
 
@@ -445,8 +399,6 @@ inline void init_attacks_bb(Board & b)
             diag_attacks |= get_bishop_attacks(sq, pieces);
 
         }
-        if constexpr (debug)
-            std::print("diag_attacks:{}\n", visualize(diag_attacks));
         b.all_attacks_bb[c] |= diag_attacks;
     }
 
@@ -457,8 +409,6 @@ inline void init_attacks_bb(Board & b)
             auto sq = pop_lsb(orth_attackers);
             orth_attacks |= get_rook_attacks(sq, pieces);
         }
-        if constexpr (debug)
-            std::print("orth_attacks: {}\n", visualize(orth_attacks));
         b.all_attacks_bb[c] |= orth_attacks;
     }
 
@@ -466,48 +416,8 @@ inline void init_attacks_bb(Board & b)
     { // king:
         bitboard_t king_attacks = king_attack_table[lsb(b.pt_bb[c][king])];
         b.all_attacks_bb[c] |= king_attacks;
-        if constexpr (debug)
-            std::print("king_attacks: {}\n", visualize(king_attacks));
     }
 }
-
-// checkers to "our" king
-template <Color Us>
-static inline void init_checkers_bb(Board & b) {
-    constexpr auto Them = ~Us;
-    b.checkers_bb[Them] = 0;
-
-    bool constexpr debug = false;
-    if constexpr (debug)
-        std::print("<{}> update {} checkers, fen: {}\n", __func__, Them, b.fen());
-
-    //std::print("<{}> {} blockers_bb:{}\n", __func__, Us, visualize(b.blockers_bb[Us]));
-    //std::print("<{}> {} pinners_bb:{}\n", __func__, Us, visualize(b.pinners_bb[Them]));
-
-    square_t const ksq = lsb(b.pt_bb[Us][king]);
-    bitboard_t const pieces = b.color_bb[Us] | b.color_bb[Them];
-    for (square_t sq = 0; sq < square_nb; ++sq) {
-        if (b.attacks_bb[Them][sq] & (1ULL << ksq)) {
-            bitboard_t bb = b.between_bb[sq][ksq];
-            if constexpr (debug)
-                std::print("attacks from {} :{}\n", sq2str(sq), visualize(b.attacks_bb[Them][sq]));
-            //if constexpr (debug) std::print("bb:{}\n", visualize(bb));
-            if (bb & pieces) {
-                if constexpr (debug)
-                    std::print("piece at {} is blocking sniper at {}\n", sq2str(lsb(pieces & bb)), sq2str(sq));
-                if constexpr (debug)
-                    std::print("blockers_bb:{}\n", visualize(b.blockers_bb[Us]));
-                continue;
-            }
-            if constexpr (debug)
-                std::print("adding checker: {}, ksq: {}, fen: {}\n", sq2str(sq), sq2str(ksq), b.fen());
-            b.checkers_bb[Them] |= (1ULL << sq);
-        }
-    }
-    if constexpr (debug)
-        std::print("checkers:{}\n", visualize(b.checkers_bb[Them]));
-}
-
 
 template <Color Us, bool UpdateZobrist, bool UpdateNNUE = false>
 inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
@@ -517,15 +427,6 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
     const auto src_piece = mv.src_piece();
     const auto dst_piece = mv.dst_piece();
     constexpr auto Them = ~Us;
-#if 0
-    if (dst_piece == king) {
-        std::print("error: king can't be captured, move: {}, fen: {}\n", mv, b.fen());
-        print_pgn(b);
-        fflush(stdout);
-        exit(1);
-    }
-    assert(dst_piece != king && "king can't be captured"); // assert triggers on debug build
-#endif
 
     if constexpr (Us == white) {
         switch (src_piece) {
@@ -534,17 +435,11 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
                     if (b.gamestate.can_castle(CastlingRights::white_ooo)) {
                         b.gamestate.set_castle(CastlingRights::white_ooo, false);
                         b.hash ^= b.zbrs.castling_[0];
-                        if constexpr (zobrist::debug)
-                            std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                                __func__, b.hash, b.fen());
                     }
                 } else if (src == h1) {
                     if (b.gamestate.can_castle(CastlingRights::white_oo)) {
                         b.gamestate.set_castle(CastlingRights::white_oo, false);
                         b.hash ^= b.zbrs.castling_[1];
-                        if constexpr (zobrist::debug)
-                            std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                                __func__, b.hash, b.fen());
                     }
                 }
                 break;
@@ -553,16 +448,10 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
                 if (b.gamestate.can_castle(CastlingRights::white_ooo)) {
                     b.gamestate.set_castle(CastlingRights::white_ooo, false);
                     b.hash ^= b.zbrs.castling_[0];
-                    if constexpr (zobrist::debug)
-                        std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                            __func__, b.hash, b.fen());
                 }
                 if (b.gamestate.can_castle(CastlingRights::white_oo)) {
                     b.gamestate.set_castle(CastlingRights::white_oo, false);
                     b.hash ^= b.zbrs.castling_[1];
-                    if constexpr (zobrist::debug)
-                        std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                            __func__, b.hash, b.fen());
                 }
                 break;
             }
@@ -589,17 +478,11 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
                     if (b.gamestate.can_castle(CastlingRights::black_ooo)) {
                         b.gamestate.set_castle(CastlingRights::black_ooo, false);
                         b.hash ^= b.zbrs.castling_[2];
-                        if constexpr (zobrist::debug)
-                            std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                                __func__, b.hash, b.fen());
                     }
                 } else if (src == h8) {
                     if (b.gamestate.can_castle(CastlingRights::black_oo)) {
                         b.gamestate.set_castle(CastlingRights::black_oo, false);
                         b.hash ^= b.zbrs.castling_[3];
-                        if constexpr (zobrist::debug)
-                            std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                                __func__, b.hash, b.fen());
                     }
                 }
                 break;
@@ -608,16 +491,10 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
                 if (b.gamestate.can_castle(CastlingRights::black_ooo)) {
                     b.gamestate.set_castle(CastlingRights::black_ooo, false);
                     b.hash ^= b.zbrs.castling_[2]; // Queenside black
-                    if constexpr (zobrist::debug)
-                        std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                            __func__, b.hash, b.fen());
                 }
                 if (b.gamestate.can_castle(CastlingRights::black_oo)) {
                     b.gamestate.set_castle(CastlingRights::black_oo, false);
                     b.hash ^= b.zbrs.castling_[3]; // Kingside black
-                    if constexpr (zobrist::debug)
-                        std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                            __func__, b.hash, b.fen());
                 }
                 break;
             }
@@ -639,12 +516,6 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
 
     clear_captured_home_rook_right<Them, UpdateZobrist>(b, dst_piece, dst);
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
     clr_piece<Us, UpdateZobrist>(b, src_piece, src);
     if (dst_piece != no_piece_type)
         clr_piece<Them, UpdateZobrist>(b, dst_piece, dst);
@@ -652,7 +523,7 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
 
     if constexpr (UpdateNNUE) {
         assert(nnue && "apply_move_generic: nnue is null");
-        nnue->mark_network_lazy_move(mv, nosquare, w_ksq, b_ksq);
+        nnue->mark_network_move(mv, nosquare);
     }
     return true;
 }
@@ -665,31 +536,19 @@ inline void restore_castling_rights(Board & b, Undo const & undo)
         if (b.gamestate.can_castle(CastlingRights::white_oo) != undo.gamestate.can_castle(CastlingRights::white_oo)) {
             b.gamestate.set_castle(CastlingRights::white_oo, undo.gamestate.can_castle(CastlingRights::white_oo));
             b.hash ^= b.zbrs.castling_[1];
-            if constexpr (zobrist::debug)
-                std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                    __func__, b.hash, b.fen());
         }
         if (b.gamestate.can_castle(CastlingRights::white_ooo) != undo.gamestate.can_castle(CastlingRights::white_ooo)) {
             b.gamestate.set_castle(CastlingRights::white_ooo, undo.gamestate.can_castle(CastlingRights::white_ooo));
             b.hash ^= b.zbrs.castling_[0];
-            if constexpr (zobrist::debug)
-                std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                    __func__, b.hash, b.fen());
         }
     } else {
         if (b.gamestate.can_castle(CastlingRights::black_oo) != undo.gamestate.can_castle(CastlingRights::black_oo)) {
             b.gamestate.set_castle(CastlingRights::black_oo, undo.gamestate.can_castle(CastlingRights::black_oo));
             b.hash ^= b.zbrs.castling_[3];
-            if constexpr (zobrist::debug)
-                std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                    __func__, b.hash, b.fen());
         }
         if (b.gamestate.can_castle(CastlingRights::black_ooo) != undo.gamestate.can_castle(CastlingRights::black_ooo)) {
             b.gamestate.set_castle(CastlingRights::black_ooo, undo.gamestate.can_castle(CastlingRights::black_ooo));
             b.hash ^= b.zbrs.castling_[2];
-            if constexpr (zobrist::debug)
-                std::print("<{}> zobrist: hash: {:016X}, fen: {}\n",
-                    __func__, b.hash, b.fen());
         }
     }
 }
@@ -723,9 +582,7 @@ inline void revert_move_generic(Board & b, Undo const & undo) {
 template<Color Us>
 inline static bool is_check(const Board & b) {
     const bitboard_t km = b.pt_bb[Us][king];
-    if constexpr (Constexpr::check_ksq) {
-        if (!km) BREAKPOINT(std::format("missing {} king", Us));
-    }
+    if (!km) BREAKPOINT(std::format("missing {} king", Us));
     const square_t ksq = lsb(km);
     return is_square_attacked<Us>(b, ksq);
 }
@@ -743,10 +600,6 @@ inline void reset_halfmove_clock(Board & b) {
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = false>
 inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue = nullptr)
 {
-    if constexpr (Constexpr::debug_move)
-        std::print("[{}] {}<{}>: {} fen: {} side: {}, hash: {:016X}\n",
-            b.histply, __func__, Us, move, b.fen(), b.side, b.hash);
-
     const auto src_piece = move.src_piece();
     const auto dst_piece = move.dst_piece();
     assert((src_piece != PieceType::no_piece_type) && "error, source position not specified");
@@ -770,17 +623,15 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
     b.side = Us;
 
     // The native network marks the move on the pushed accumulator and applies
-    // it lazily; Stockfish nets derive their update from the board.
+    // it on demand; Stockfish nets derive their update from the board.
     switch (move.flags()) {
         case Move::Flags::castle: {
-            const square_t w_ksq = lsb(b.pt_bb[white][king]);
-            const square_t b_ksq = lsb(b.pt_bb[black][king]);
             if (move.dst_sq() < move.src_sq())
                 apply_castle<Us, CastleSide::Kingside, UpdateZobrist>(b);
             else
                 apply_castle<Us, CastleSide::Queenside, UpdateZobrist>(b);
             if (network_active)
-                nnue->mark_network_lazy_move(move, nosquare, w_ksq, b_ksq);
+                nnue->mark_network_move(move, nosquare);
             // Castling is neither a capture nor a pawn move, so the
             // FIDE 50-move counter is not reset — it increments like any
             // other quiet king/rook move. Zeroing it here also truncated
@@ -793,8 +644,7 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
         case Move::Flags::promote:
             apply_promotion<Us, UpdateZobrist>(b, move);
             if (network_active)
-                nnue->mark_network_lazy_move(move, nosquare,
-                    lsb(b.pt_bb[white][king]), lsb(b.pt_bb[black][king]));
+                nnue->mark_network_move(move, nosquare);
             reset_halfmove_clock(b);
             break;
         case Move::Flags::enpassant: {
@@ -802,8 +652,7 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
                 undo.gamestate.enpassant_square + (Us == black ? 8 : -8U));
             apply_enpassant<Us, UpdateZobrist>(b, move, undo.gamestate.enpassant_square);
             if (network_active)
-                nnue->mark_network_lazy_move(move, target,
-                    lsb(b.pt_bb[white][king]), lsb(b.pt_bb[black][king]));
+                nnue->mark_network_move(move, target);
             reset_halfmove_clock(b);
             break;
         }
@@ -829,10 +678,6 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
 
     b.hash ^= b.zbrs.side_;
     undo.hash = b.hash;
-
-    if constexpr (zobrist::debug)
-        std::print("<{}> zobrist: {} move, hash: {:016X}, fen: {}\n",
-            __func__, Us, b.hash, b.fen());
 
     b.side = ~Us;
 }
@@ -870,11 +715,6 @@ inline void revert_move(Board & b, [[maybe_unused]] NNUE::Net * nnue = nullptr)
         }
     }
 
-    if constexpr (Constexpr::debug_move) {
-        std::print("[{}] {}<{}>: {} fen: {} side: {}, hash: {:016X}\n",
-            b.histply, __func__, Us, undo.move, b.fen(), b.side, b.hash);
-    }
-
     if constexpr (UpdateZobrist) {
         if (b.gamestate.enpassant_square)
             b.hash ^= b.zbrs.enpassant_[b.gamestate.enpassant_square % 8];
@@ -883,9 +723,6 @@ inline void revert_move(Board & b, [[maybe_unused]] NNUE::Net * nnue = nullptr)
     }
 
     b.hash ^= b.zbrs.side_;
-    if constexpr (zobrist::debug)
-        std::print("<{}> zobrist: {} move, hash: {:016X}\n",
-            __func__, Us, b.hash);
 
     // The NNUE accumulator is already rolled back by pop() above; the
     // inner revert_* helpers roll back board/zobrist state only.
@@ -963,10 +800,6 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
     const bitboard_t empty_squares = ~(b.color_bb[Us] | b.color_bb[Them]);
     const bitboard_t enemies = b.color_bb[Them];
 
-    constexpr bool debug_attack = false;
-    constexpr bool debug_enpassant = false;
-    constexpr bool debug_promo = false;
-
     bitboard_t quiet_moves = 0;
     if constexpr (!TacticalOnly) {
         constexpr bitboard_t double_step_rank = (Us == white ? rank_3 : rank_6);
@@ -989,32 +822,24 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
     { // normal attacks (left):
         bitboard_t b1 = shift<UpLeft>(back_pawns);
         b1 &= enemies;
-        if constexpr (debug_attack)
-            std::print("attack l: {}\n", visualize(b1));
         while (b1) {
             const auto dst = pop_lsb(b1);
             const auto dst_piece = get_piece_type<Them>(b, dst);
             regular_attacks |= 1ULL << dst;
             Move move{static_cast<square_t>(dst - UpLeft), Us, pawn, dst, dst_piece};
             moves.emplace(move);
-            if constexpr (debug_attack)
-                std::print("attack l: {}\n", move);
         }
     }
 
     { // normal attacks (right):
         bitboard_t b1 = shift<UpRight>(back_pawns);
         b1 &= enemies;
-        if constexpr (debug_attack)
-            std::print("attack r: {}\n", visualize(b1));
         while (b1) {
             const auto dst = pop_lsb(b1);
             const auto dst_piece = get_piece_type<Them>(b, dst);
             regular_attacks |= 1ULL << dst;
             Move move{static_cast<square_t>(dst - UpRight), Us, pawn, dst, dst_piece};
             moves.emplace(move);
-            if constexpr (debug_attack)
-                std::print("attack r: {}\n", move);
         }
     }
 
@@ -1033,8 +858,6 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
                 Move move{src, Us, pawn, dst, pawn};
                 move.set_flags(static_cast<Move::Flags>(Move::Flags::enpassant));
                 moves.emplace(move);
-                if constexpr (debug_enpassant)
-                    std::print("empass l: {}\n", move);
             }
 
             bitboard_t b2 = shift<DownRight>(ep_mask) & pawns_on_ep_attack_rank;
@@ -1045,12 +868,7 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
                 Move move{src, Us, pawn, dst, pawn};
                 move.set_flags(static_cast<Move::Flags>(Move::Flags::enpassant));
                 moves.emplace(move);
-                if constexpr (debug_enpassant)
-                    std::print("empass r: {}\n", move);
             }
-
-            if constexpr (debug_enpassant)
-                std::print("pawn enpassant: {}\n", visualize(enpassant_attacks));
         }
     }
 
@@ -1072,8 +890,6 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
                 move.set_flags(static_cast<Move::Flags>(Move::Flags::promote));
                 move.set_promo_piece(promotion_piece);
                 moves.emplace(move);
-                if constexpr (debug_promo)
-                    std::print("promo l: {}\n", move);
             }
             while (b2) { // attack promo right:
                 const auto dst = pop_lsb(b2);
@@ -1082,8 +898,6 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
                 move.set_flags(static_cast<Move::Flags>(Move::Flags::promote));
                 move.set_promo_piece(promotion_piece);
                 moves.emplace(move);
-                if constexpr (debug_promo)
-                    std::print("promo r: {}\n", move);
             }
 
             // push promotions:
@@ -1093,8 +907,6 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
                 move.set_flags(static_cast<Move::Flags>(Move::Flags::promote));
                 move.set_promo_piece(promotion_piece);
                 moves.emplace(move);
-                if constexpr (debug_promo)
-                    std::print("promo p:  {}\n", move);
            }
         }
     }
@@ -1190,7 +1002,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
 
     { // bishops:
         if (!king_in_check) {
-            bool constexpr debug = false;
             bitboard_t src_mask = b.pt_bb[Us][bishop];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
@@ -1206,8 +1017,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                         legal_moves.emplace(mv);
                     }
                 } else { // allow movement in pin direction:
-                    if constexpr (debug)
-                        std::print("blocker: {}, fen: {}\n", sq2str(src_sq), b.fen());
                     bitboard_t blocker_move_mask = 0;
                     bitboard_t pinners = b.pinners_bb[Them];
                     while (pinners) {
@@ -1251,7 +1060,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
 
     { // rooks:
         if (!king_in_check) {
-            bool constexpr debug = false;
             bitboard_t src_mask = b.pt_bb[Us][rook];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
@@ -1268,8 +1076,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                         legal_moves.emplace(mv);
                     }
                 } else { // blocker: allow movement in pin direction:
-                    if constexpr (debug)
-                        std::print("blocker: {}, fen: {}\n", sq2str(src_sq), b.fen());
                     bitboard_t blocker_move_mask = 0;
                     bitboard_t pinners = b.pinners_bb[Them];
                     while (pinners) {
@@ -1315,7 +1121,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
 
     { // queens:
         if (!king_in_check) {
-            bool constexpr debug = false;
             bitboard_t src_mask = b.pt_bb[Us][queen];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
@@ -1333,8 +1138,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                         legal_moves.emplace(mv);
                     }
                 } else { // blocker: allow movement in pin direction:
-                    if constexpr (debug)
-                        std::print("blocker: {}, fen: {}\n", sq2str(src_sq), b.fen());
                     bitboard_t blocker_move_mask = 0;
                     bitboard_t pinners = b.pinners_bb[Them];
                     while (pinners) {
@@ -1418,10 +1221,8 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             }
         }
     }
-    if constexpr (Constexpr::check_ksq) {
-        if (!b.pt_bb[white][king]) BREAKPOINT("missing white king");
-        if (!b.pt_bb[black][king]) BREAKPOINT("missing black king");
-    }
+    if (!b.pt_bb[white][king]) BREAKPOINT("missing white king");
+    if (!b.pt_bb[black][king]) BREAKPOINT("missing black king");
 }
 
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true>

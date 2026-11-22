@@ -33,7 +33,6 @@ struct PlyState {
     uint64_t hash = 0;
     uint64_t generation = 0;
     int eval = 0;
-    int optimism_gain = 0;
     bool valid = false;
     bool eval_valid = false;
 };
@@ -264,17 +263,12 @@ uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState & root) {
 
 constexpr double stockfish_pawn_value = 208.0;
 
-int NormalizeForEnyo(NetworkOutput output) {
-    return static_cast<int>(std::lround(
-        (output.psqt + output.positional) * 100.0 / stockfish_pawn_value));
-}
-
 // Shapes the raw net output into a search score (the idea follows
 // Stockfish's evaluate(), without optimism): weight the two output terms,
 // damp positions where they disagree, and scale with material so an
 // advantage weighs more with pieces on. The knobs are UCI options so
 // SPSA can fit them to Enyo's search.
-int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int & optimism_gain) {
+int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
     using enyo::white, enyo::black;
     const auto & cfg = enyo::cfgmgr;
     const int64_t weighted =
@@ -289,13 +283,7 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int & optimi
         + 781 * count(enyo::knight) + 825 * count(enyo::bishop)
         + 1276 * count(enyo::rook) + 2538 * count(enyo::queen);
     const int64_t v = damped * (cfg.eval_material_base + material) / cfg.eval_material_base;
-    // How strongly the search's optimism counts here (x1024): more in
-    // unclear positions and with more material on the board.
-    optimism_gain = static_cast<int>(
-        1024 * (cfg.eval_optimism_complexity_div + disagreement)
-        * (cfg.eval_optimism_material_base + material)
-        / (int64_t{cfg.eval_optimism_complexity_div} * cfg.eval_material_base));
-    return static_cast<int>(std::lround(v * 100.0 / stockfish_pawn_value));
+    return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / stockfish_pawn_value));
 }
 
 } // namespace
@@ -390,27 +378,19 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
     state.eval_valid = false;
 }
 
-int State::Evaluate(const enyo::Board & board, size_t ply, int * optimism_gain) {
+int State::Evaluate(const enyo::Board & board, size_t ply) {
     if (!active_model)
         return 0;
     Prepare(board, ply);
 
     PlyState & state = impl_->plies[ply];
-    if (state.eval_valid) {
-        if (optimism_gain)
-            *optimism_gain = state.optimism_gain;
+    if (state.eval_valid)
         return state.eval;
-    }
 
     const int pieces = enyo::count_bits(board.color_bb[enyo::white] | board.color_bb[enyo::black]);
     const NetworkOutput output = active_model->Evaluate(state.accumulators, board.side, pieces);
-    state.optimism_gain = 0;
-    state.eval = enyo::cfgmgr.eval_scaling
-        ? ScaleNetOutput(output, board, state.optimism_gain)
-        : NormalizeForEnyo(output);
+    state.eval = ScaleNetOutput(output, board);
     state.eval_valid = true;
-    if (optimism_gain)
-        *optimism_gain = state.optimism_gain;
     return state.eval;
 }
 

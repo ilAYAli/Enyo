@@ -10,9 +10,6 @@
 #include <cstring>
 #include <vector>
 
-// PWA: remove this:
-#pragma GCC diagnostic ignored "-Wsign-conversion"
-
 namespace enyo {
     class Board;
 }
@@ -23,7 +20,6 @@ struct Net {
     struct NetworkEvalCacheEntry {
         uint64_t hash {};
         int32_t eval {};
-        int32_t optimism_gain {};
         uint8_t valid {};
     };
 
@@ -60,8 +56,9 @@ struct Net {
 
     Net();
 
-    // The native network marks the child accumulator lazily after the move,
-    // so a push only advances the stack; Stockfish snapshots its own state.
+    // The native network marks the move on the child accumulator and applies
+    // it on demand, so a push only advances the stack; Stockfish snapshots
+    // its own state.
     inline void push(const enyo::Board & board) {
         if (Stockfish::Enabled())
             stockfish_state.Prepare(board, currentAccumulator);
@@ -73,42 +70,20 @@ struct Net {
         assert(currentAccumulator > 0 && "currentAccumulator < 0");
         currentAccumulator--;
     }
-    inline void reset_accumulators() {
-        currentAccumulator = 0;
-        if (Stockfish::Enabled())
-            stockfish_state.Clear();
-    }
 
     void refresh(enyo::Board &board);
     void refresh_network(enyo::Board &board);
     void refresh_network(enyo::Board &board, enyo::Color side);
 
-    void mark_network_lazy_move(enyo::Move move,
-                              enyo::square_t captured_square,
-                              enyo::square_t kingSquare_White,
-                              enyo::square_t kingSquare_Black);
+    void mark_network_move(enyo::Move move, enyo::square_t captured_square);
     void ensure_network(enyo::Board &board);
 
     int Evaluate2(enyo::Board &board, enyo::Color side);
     int EvaluateStockfish(const enyo::Board & board);
-    // Search optimism per side to move, in centipawns; added after the
-    // caches so a new iteration's value applies at once.
-    int optimism[2] {};
 };
 
 // The build-time INCBIN blob of net/default.nn (a format-1 Enyo net).
 const unsigned char * EmbeddedNetworkData();
 size_t EmbeddedNetworkSize();
-
-// Enumerate active native feature indices for a given perspective (view).
-// Each index is a row of Network::INPUT_WEIGHTS. Order matches Board's
-// piece iteration: pop_lsb over color_bb[white] | color_bb[black], which is
-// H1-indexed and LSB-first.
-//
-// Used by the `eval dump` UCI extension and by the Python parity test to
-// verify that C++ and Python compute the same feature set.
-void feature_indices(const enyo::Board & board,
-                     enyo::Color view,
-                     std::vector<int> & out);
 
 } // namespace NNUE

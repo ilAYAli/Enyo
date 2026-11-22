@@ -3,7 +3,6 @@
 #include "types.hpp"
 #include <cstdint>
 #include <chrono>
-#include <thread>
 #include <format>
 #include <print>
 #include "board.hpp"
@@ -80,7 +79,6 @@ struct SearchInfo {
     bool has_searchmoves = false;
     bool suppress_tablebase_cutoffs = false;
 
-    uint64_t tbhits = 0; //
     uint64_t nodes {};
     uint64_t nodes_limit {};
 };
@@ -203,14 +201,6 @@ Value negamax(
 template <Color Us, NodeType node>
 Value qsearch(Board &, Worker &, Stack *, int depth, int alpha, int beta);
 
-template <Color Us>
-Value evaluate(Board & b, int depth = 0);
-
-void clear_stats(Worker &);
-
 void search_position(Worker &);
-void search_thread_main(Board &, SearchInfo &);
-std::thread create_search_thread(Board & b, SearchInfo &);
-void join_search_thread(std::thread & search_thread);
 
 } // enyo

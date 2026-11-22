@@ -10,21 +10,6 @@
 namespace enyo {
 
 //---[ bit manipulation ]-------------------------------------------------------
-template <typename T>
-static inline __attribute__((always_inline)) uint64_t get_bit(const uint64_t b, T index) {
-   return (b & (1ULL << index));
-}
-
-template <typename T>
-static inline __attribute__((always_inline)) void set_bit(uint64_t & b, T index) {
-    b |= (1ULL << index);
-}
-
-template <typename T>
-static inline __attribute__((always_inline)) void clear_bit(uint64_t & b, T index) {
-    b &= ~(1ULL << index);
-}
-
 static inline __attribute__((always_inline)) int count_bits(const uint64_t b) {
     return __builtin_popcountll(b);
 }
@@ -84,16 +69,6 @@ static inline constexpr square_t sqconv(square_t sq)
     return flip_file(sq);
 }
 
-static inline constexpr square_t h1a1(square_t sq)
-{
-    return flip_file(sq);
-}
-
-static inline constexpr square_t a1h1(square_t sq)
-{
-    return flip_file(sq);
-}
-
 static inline constexpr uint64_t bbconv(uint64_t bb)
 {
     bb = ((bb & 0x5555555555555555ULL) << 1)
@@ -103,61 +78,6 @@ static inline constexpr uint64_t bbconv(uint64_t bb)
     bb = ((bb & 0x0F0F0F0F0F0F0F0FULL) << 4)
        | ((bb >> 4) & 0x0F0F0F0F0F0F0F0FULL);
     return bb;
-}
-
-constexpr inline int pt2p(Color c, PieceType pt) {
-    if (c == white) {
-        switch (pt) {
-            case pawn:    return 0;
-            case knight:  return 2;
-            case bishop:  return 4;
-            case rook:    return 6;
-            case queen:   return 8;
-            case king:    return 10;
-            default:            return 12;
-        }
-    } else {
-        switch (pt) { // white
-            case pawn:    return 1;
-            case knight:  return 3;
-            case bishop:  return 5;
-            case rook:    return 7;
-            case queen:   return 9;
-            case king:    return 11;
-            default:            return 13;
-        }
-    }
-}
-
-//const int piece_color = !(piece_type & 1); // is 0 for white pieces
-//const int piece_type = piece >> 1; // remove color
-constexpr inline int get_color(int piece) {
-    return !(piece & 1); // is 0 for white pieces
-}
-
-constexpr PieceType get_piece_type(int piece) {
-    int color = piece & 1;
-    int piece_type = piece >> 1;
-    if (color == white) {
-        switch (piece_type) {
-            case 1:  return pawn;
-            case 3:  return knight;
-            case 5:  return bishop;
-            case 7:  return rook;
-            case 9:  return queen;
-            case 11: return king;
-        }
-    } else {
-        switch (piece_type) {
-            case 0:  return pawn;
-            case 2:  return knight;
-            case 4:  return bishop;
-            case 6:  return rook;
-            case 8:  return queen;
-            case 10: return king;
-        }
-    }
-    return no_piece_type;
 }
 
 constexpr inline const char * sq2str(square_t sq) {
@@ -172,25 +92,6 @@ constexpr inline const char * sq2str(square_t sq) {
         "h8", "g8", "f8", "e8", "d8", "c8", "b8", "a8"
     };
     return sym[static_cast<std::size_t>(sq) & 0x3f];
-}
-
-static inline std::string visualize(uint64_t bitboard)
-{
-    if (!bitboard) return " \"empty\"";
-    std::string s = "";
-    std::format_to(std::back_inserter(s), "\n");
-    for (int rank = 0; rank < 8; rank++) {
-        for (int file = 0; file < 8; file++) {
-            int square = (7-rank) * 8 + (7-file);
-            if (!file)
-                std::format_to(std::back_inserter(s),"  {} ", 8 - rank);
-            std::format_to(std::back_inserter(s), " {}", get_bit(bitboard, static_cast<uint8_t>(square)) ? "1" : ".");
-        }
-        std::format_to(std::back_inserter(s), "\n");
-    }
-    std::format_to(std::back_inserter(s), "\n     A B C D E F G H\n");
-    std::format_to(std::back_inserter(s), "     bitboard: {:#018x}\n\n", bitboard);
-    return s;
 }
 
 } // enyo ns

@@ -17,20 +17,25 @@
 #endif
 
 
-#ifdef Release
-    #define BREAKPOINT(message)
+// Release builds (NDEBUG) compile the checks out; debug builds stop in the
+// debugger.
+#ifdef NDEBUG
+    #define BREAKPOINT(message) do {} while (0)
+#elif defined(__aarch64__) || defined(__arm64__)
+    #define BREAKPOINT(message) do { \
+        std::print(stderr, "BREAKPOINT: {}\n", message); \
+        asm volatile("BRK 0"); \
+    } while (0)
+#elif defined(__x86_64__) || defined(__i386__)
+    #define BREAKPOINT(message) do { \
+        std::print(stderr, "BREAKPOINT: {}\n", message); \
+        __asm__("int3"); \
+    } while (0)
 #else
-    #ifdef __arm64__
-        #define BREAKPOINT(message) do { \
-            std::print("BREAKPOINT: {}\n", message); \
-            asm volatile("BRK 0"); \
-        } while (0)
-    #elif defined(__GNUC__)
-        #define BREAKPOINT(message) do { \
-            std::print("BREAKPOINT: {}\n", message); \
-            __asm__("int3"); \
-        } while (0)
-    #endif
+    #define BREAKPOINT(message) do { \
+        std::print(stderr, "BREAKPOINT: {}\n", message); \
+        __builtin_trap(); \
+    } while (0)
 #endif
 
 
@@ -41,39 +46,13 @@ namespace enyo {
 
 
 namespace Constexpr {
-    // toggles:
-    static constexpr bool use_nullmove               = true; // +195.2 Elo
-    static constexpr bool use_aspiration_window      = true; // +274.6 Elo
-    static constexpr bool use_razoring               = true; // +135.5 Elo
-    static constexpr bool use_probcut                = true;
     static constexpr bool use_syzygy                 = ENYO_USE_SYZYGY != 0;
-    // testing:
-    static constexpr bool use_iir                    = true; //
-    // looses elo:
-    static constexpr bool use_rfp                    = true;
-    //static constexpr bool use_pvs                    = false; //
-
-    // constants:
-    static constexpr int max_moves                   = 256; // max # moves in a given position
-    static constexpr int value_none                  = 32767;
-    static constexpr int infinite                    = 32766;
     static constexpr int mate_value                  = 30000;
-    static constexpr int mate_in_ply                 = mate_value - MAX_PLY;
-    static constexpr int mated_in_ply                = -mate_in_ply;
-    static constexpr int draw_value                  = 0;
 
-    // debug:
     #ifndef CONSTEXPR_ASSERT
         #define CONSTEXPR_ASSERT false
     #endif
     constexpr bool constexpr_assert                  = CONSTEXPR_ASSERT;
-    static constexpr bool debug_eval                 = false;
-    static constexpr bool debug_move                 = false;
-    static constexpr bool debug_threads              = false;
-    static constexpr bool debug_tt                   = false;
-    static constexpr bool debug_qsearch              = false;
-    static constexpr bool debug_threefold_repetition = false;
-    static constexpr bool check_ksq                  = true;
 }
 
 inline constexpr Value mate_in(int ply)
@@ -118,20 +97,11 @@ public:
     int tm_inc_time_div = 30;
     int tm_inc_frac = 75;
     // Shaping of a Stockfish-format net's output (see ScaleNetOutput).
-    // eval_scaling 0 uses the raw output.
-    int eval_scaling = 1;
     int eval_psqt_weight = 125;          // /128
     int eval_positional_weight = 131;    // /128
     int eval_complexity_div = 18000;
     int eval_material_base = 77777;
     int eval_material_pawn = 535;
-    // Search optimism: the root side's previous iteration score s (cp)
-    // becomes optimism = scale * s / (|s| + knee) for that side and the
-    // negative for the other. eval_optimism_scale 0 turns it off.
-    int eval_optimism_scale = 0;
-    int eval_optimism_knee = 44;
-    int eval_optimism_complexity_div = 476;
-    int eval_optimism_material_base = 7191;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
@@ -183,11 +153,8 @@ public:
     int node_tm_depth_gate = 8;
     int node_tm_scale_base = 150;
     int node_tm_scale_mult = 120;
-    bool use_chess_960      = false;
     bool use_syzygy         = true;
     std::string nnue_file     = "";  // empty = embedded default
-    std::string move_policy_file = "";
-    int move_policy_max_eval_drop = 80;
     std::string logfile     = "/tmp/enyo.log";
     std::string syzygy_path = "";
     std::vector<std::pair<std::string, std::string>> uci_options;
@@ -261,16 +228,11 @@ public:
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
             concat("tm_inc_time_div", "spin", tm_inc_time_div, int(8), int(200)) +
             concat("tm_inc_frac", "spin", tm_inc_frac, int(0), int(100)) +
-            concat("eval_scaling", "spin", eval_scaling, int(0), int(1)) +
             concat("eval_psqt_weight", "spin", eval_psqt_weight, int(64), int(192)) +
             concat("eval_positional_weight", "spin", eval_positional_weight, int(64), int(192)) +
             concat("eval_complexity_div", "spin", eval_complexity_div, int(2000), int(100000)) +
             concat("eval_material_base", "spin", eval_material_base, int(10000), int(400000)) +
             concat("eval_material_pawn", "spin", eval_material_pawn, int(0), int(2000)) +
-            concat("eval_optimism_scale", "spin", eval_optimism_scale, int(0), int(300)) +
-            concat("eval_optimism_knee", "spin", eval_optimism_knee, int(1), int(500)) +
-            concat("eval_optimism_complexity_div", "spin", eval_optimism_complexity_div, int(50), int(5000)) +
-            concat("eval_optimism_material_base", "spin", eval_optimism_material_base, int(0), int(100000)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
             concat("razor_depth", "spin", razor_depth, int(1), int(10)) +
@@ -308,10 +270,7 @@ public:
             concat("node_tm_scale_base", "spin", node_tm_scale_base, int(100), int(300)) +
             concat("node_tm_scale_mult", "spin", node_tm_scale_mult, int(0), int(300)) +
             concat("use_syzygy",    "check", use_syzygy) +
-            //concat("UCI_Chess960",  "check", use_chess_960) +
             concat("nnue_file",     "string", nnue_file) +
-            concat("move_policy_file", "string", move_policy_file) +
-            concat("move_policy_max_eval_drop", "spin", move_policy_max_eval_drop, int(0), int(1000)) +
             concat("logfile",       "string", logfile) +
             concat("SyzygyPath",    "string", syzygy_path);
     }
@@ -338,8 +297,6 @@ public:
             tm_inc_time_div = std::clamp(std::stoi(value), 8, 200);
         else if (lc == "tm_inc_frac")
             tm_inc_frac = std::clamp(std::stoi(value), 0, 100);
-        else if (lc == "eval_scaling")
-            eval_scaling = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "eval_psqt_weight")
             eval_psqt_weight = std::clamp(std::stoi(value), 64, 192);
         else if (lc == "eval_positional_weight")
@@ -350,14 +307,6 @@ public:
             eval_material_base = std::clamp(std::stoi(value), 10000, 400000);
         else if (lc == "eval_material_pawn")
             eval_material_pawn = std::clamp(std::stoi(value), 0, 2000);
-        else if (lc == "eval_optimism_scale")
-            eval_optimism_scale = std::clamp(std::stoi(value), 0, 300);
-        else if (lc == "eval_optimism_knee")
-            eval_optimism_knee = std::clamp(std::stoi(value), 1, 500);
-        else if (lc == "eval_optimism_complexity_div")
-            eval_optimism_complexity_div = std::clamp(std::stoi(value), 50, 5000);
-        else if (lc == "eval_optimism_material_base")
-            eval_optimism_material_base = std::clamp(std::stoi(value), 0, 100000);
         else if (lc == "lmr_base") {
             lmr_base = std::max(1, std::stoi(value));
             lmr_dirty = true;
@@ -434,16 +383,10 @@ public:
             node_tm_scale_base = std::max(100, std::stoi(value));
         else if (lc == "node_tm_scale_mult")
             node_tm_scale_mult = std::max(0, std::stoi(value));
-        else if (lc == "uci_chess960")
-            use_chess_960 = true;
         else if (lc == "use_syzygy")
             use_syzygy = (value == "true");
         else if (lc == "nnue_file")
             nnue_file = value;
-        else if (lc == "move_policy_file")
-            move_policy_file = value;
-        else if (lc == "move_policy_max_eval_drop")
-            move_policy_max_eval_drop = std::max(0, std::stoi(value));
         else if (lc == "logfile" || lc == "debug log file")
             logfile = value;
         else if (lc == "syzygypath")

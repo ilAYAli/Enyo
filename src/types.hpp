@@ -37,9 +37,6 @@ constexpr bitboard_t file_f = 0x0404040404040404;
 constexpr bitboard_t file_g = 0x0202020202020202;
 constexpr bitboard_t file_h = 0x0101010101010101;
 
-constexpr bitboard_t not_file_a  = 0x7f7f7f7f7f7f7f7f;
-constexpr bitboard_t not_file_h  = 0xfefefefefefefefe;
-
 // h1 indexed
 enum square : square_t {
     h1, g1, f1, e1, d1, c1, b1, a1,
@@ -53,53 +50,6 @@ enum square : square_t {
     square_nb = 64,
     nosquare = 0xff,
 };
-
-static constexpr inline bitboard_t get_file_bb(int file)
-{
-    return file == 0 ? file_a
-         : file == 1 ? file_b
-         : file == 2 ? file_c
-         : file == 3 ? file_d
-         : file == 4 ? file_e
-         : file == 5 ? file_f
-         : file == 6 ? file_g
-         : file == 7 ? file_h
-         : 0;
-}
-
-static constexpr inline bitboard_t get_rank_bb(int rank)
-{
-    return rank == 0 ? rank_1
-         : rank == 1 ? rank_2
-         : rank == 2 ? rank_3
-         : rank == 3 ? rank_4
-         : rank == 4 ? rank_5
-         : rank == 5 ? rank_6
-         : rank == 6 ? rank_7
-         : rank == 7 ? rank_8
-         : 0;
-}
-
-static constexpr bitboard_t get_adjacent_files(int file)
-{
-    constexpr bitboard_t adjacent_files[8] = {
-        file_b,
-        file_a | file_c,
-        file_b | file_d,
-        file_c | file_e,
-        file_d | file_f,
-        file_e | file_g,
-        file_f | file_h,
-        file_g
-    };
-
-    return adjacent_files[file];
-}
-
-static constexpr bitboard_t square_bb(int square)
-{
-    return 1ULL << (63 - square);
-}
 
 // get file and rank from square w/ color. Todo: consider color
 static constexpr bitboard_t frtab[64][2] = { // [file][rank]

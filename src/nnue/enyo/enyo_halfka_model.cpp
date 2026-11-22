@@ -17,17 +17,7 @@ alignas(64) int32_t INT_OUTPUT_BIASES[N_OUTPUT_BUCKETS];
 alignas(64) int32_t INT_SKIP_WEIGHTS[N_OUTPUT_BUCKETS * N_L2];
 int      INT_L1_SHIFT = 0;
 int      INT_L2_SHIFT = 6;
-bool     INPUT_LAYOUT_SCRAMBLED = false;
-bool     FULL_THREATS_ENABLED = false;
 uint64_t NETWORK_GENERATION = 0;
 bool     enabled = false;
-
-void SetWeights(const acc_t* weights, const acc_t* biases) {
-    INPUT_WEIGHTS = weights;
-    INPUT_BIASES  = biases;
-    INPUT_LAYOUT_SCRAMBLED = false;
-    FULL_THREATS_ENABLED = false;
-    ++NETWORK_GENERATION;
-}
 
 } // namespace Network

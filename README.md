@@ -13,18 +13,23 @@
 # Enyo
 
 Enyo is a C++23 UCI chess engine combining iterative-deepening principal
-variation search with custom HalfKAv2-style factorised NNUE, trained from
-scratch.
+variation search with its own NNUE, trained from scratch.
 
 It has been developed over several years — predating the generative-AI era.
 
 ## Evaluation
 
-Enyo uses a HalfKAv2-style factorised NNUE trained from scratch for Enyo.
-Training uses self-play/generated positions and binpack datasets, with
-Stockfish used only as a labeling oracle.
+The default evaluator is Enyo's own NNUE, embedded in the binary from
+`net/default.nn` (Enyo net format 1, architecture 25): HalfKA inputs over 32
+king buckets plus FullThreats inputs feed a 1024-wide accumulator per side,
+followed by an integer 2048->16->32->1 head with 8 material output buckets.
+It is trained from scratch; training uses self-play/generated positions and
+binpack datasets, with Stockfish used only as a labeling oracle.
 
-No foreign weights are used.
+The `nnue_file` option also loads Stockfish NNUE files with HalfKAv2_hm inputs
+plus either the older FullThreats encoding (e.g. `nn-0ee0657fb25e.nnue`) or
+FullThreats with pawn pairs (e.g. `nn-1a298aa575a0.nnue`). An empty
+`nnue_file` selects the embedded net.
 
 Related project: [Enyo NNUE](https://github.com/ilAYAli/nnue).
 
@@ -65,7 +70,8 @@ H1 indexed: white king = 3, black king = 59
 - Move ordering using transposition-table moves, tactical ordering, killer
   moves, countermoves, history, and continuation history.
 - Syzygy WDL/DTZ probing through Pyrrhic when tablebases are enabled.
-- Enyo-owned HalfKAv2-style factorised NNUE evaluation.
+- Native NNUE evaluation (HalfKA + FullThreats inputs); Stockfish NNUE files
+  can be loaded instead.
 
 ## Build
 
@@ -105,7 +111,7 @@ and later UCI commands take precedence.
 Example UCI override:
 
 ```text
-setoption name nnue_file value ~/assets/nnue/enyo-1.30.0-rc3.nn
+setoption name nnue_file value ~/assets/nets/nn-0ee0657fb25e.nnue
 ```
 
 

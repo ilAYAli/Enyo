@@ -22,8 +22,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ENYO_USE_SYZYGY "Enable Syzygy tablebase probing via Pyrrhic" ON)
-option(ENYO_ENABLE_STOCKFISH_STATIC_DATAGEN "Build optional Stockfish static NNUE datagen tool" OFF)
-set(ENYO_STOCKFISH_SOURCE_DIR "" CACHE PATH "Stockfish source tree for optional static NNUE datagen")
 
 #---[ git versioning/output ]--------------------------------------------------
 string(ASCII 27 Esc)
@@ -71,7 +69,9 @@ string(TIMESTAMP BUILD_DATE "%d/%m-%y")
 # Append, never replace: CMAKE_CXX_FLAGS may carry flags the user passed on the
 # command line. This stays a normal (directory-scope) variable so it does not
 # write back into the cache and re-accumulate on the next configure.
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wconversion -Wfatal-errors")
+# -Wno-sign-conversion: clang's -Wconversion implies -Wsign-conversion (GCC's
+# does not), which flags every container index taken from an enum or int.
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wconversion -Wno-sign-conversion -Wfatal-errors")
 
 # Set the default build type to Release
 if(NOT CMAKE_BUILD_TYPE)
@@ -244,7 +244,6 @@ set(ENYO_ENGINE_SOURCES
     src/uci.cpp
     src/nnue.cpp
     ${ENYO_NNUE_MODEL_SOURCES}
-    src/move_policy.cpp
     src/search.cpp
     src/probe.cpp
 )
@@ -317,83 +316,6 @@ target_include_directories(enyo PRIVATE
     ${CMAKE_BINARY_DIR}
     3rdparty/Pyrrhic)
 
-if(ENYO_ENABLE_STOCKFISH_STATIC_DATAGEN)
-    if(NOT ENYO_STOCKFISH_SOURCE_DIR)
-        message(FATAL_ERROR "ENYO_STOCKFISH_SOURCE_DIR is required when ENYO_ENABLE_STOCKFISH_STATIC_DATAGEN=ON")
-    endif()
-
-    set(STOCKFISH_SRC_DIR "${ENYO_STOCKFISH_SOURCE_DIR}/src")
-    if(NOT EXISTS "${STOCKFISH_SRC_DIR}/nnue/network.h")
-        message(FATAL_ERROR "ENYO_STOCKFISH_SOURCE_DIR must point to a Stockfish source tree")
-    endif()
-
-    set(STOCKFISH_STATIC_EVAL_SOURCES
-        ${STOCKFISH_SRC_DIR}/attacks.cpp
-        ${STOCKFISH_SRC_DIR}/bitboard.cpp
-        ${STOCKFISH_SRC_DIR}/memory.cpp
-        ${STOCKFISH_SRC_DIR}/misc.cpp
-        ${STOCKFISH_SRC_DIR}/movegen.cpp
-        ${STOCKFISH_SRC_DIR}/position.cpp
-        ${STOCKFISH_SRC_DIR}/nnue/network.cpp
-        ${STOCKFISH_SRC_DIR}/nnue/nnue_accumulator.cpp
-        ${STOCKFISH_SRC_DIR}/nnue/features/half_ka_v2_hm.cpp
-        ${STOCKFISH_SRC_DIR}/nnue/features/full_threats.cpp
-        ${STOCKFISH_SRC_DIR}/syzygy/tbprobe.cpp
-    )
-
-    set(STOCKFISH_SIMD_FLAGS)
-    set(STOCKFISH_SIMD_DEFINES)
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64|ARM64|AARCH64")
-        list(APPEND STOCKFISH_SIMD_DEFINES USE_NEON=1)
-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
-        list(APPEND STOCKFISH_SIMD_FLAGS -mavx2 -mssse3 -msse2)
-        list(APPEND STOCKFISH_SIMD_DEFINES USE_AVX2=1 USE_SSSE3=1 USE_SSE2=1)
-    endif()
-
-    add_library(stockfish_static_eval STATIC
-        ${STOCKFISH_STATIC_EVAL_SOURCES}
-    )
-    target_compile_features(stockfish_static_eval PRIVATE cxx_std_23)
-    target_compile_definitions(stockfish_static_eval PRIVATE
-        IS_64BIT
-        NNUE_EMBEDDING_OFF
-        NOMINMAX
-        ${STOCKFISH_SIMD_DEFINES}
-    )
-    target_include_directories(stockfish_static_eval PUBLIC
-        ${STOCKFISH_SRC_DIR}
-    )
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(stockfish_static_eval PRIVATE
-            -Wno-conversion
-            -Wno-sign-conversion
-            ${STOCKFISH_SIMD_FLAGS}
-            -Wno-unused-parameter
-        )
-    endif()
-
-    add_executable(enyo_sf_static_datagen
-        tools/sf_static_datagen.cpp
-        ${ENYO_NNUE_MODEL_SOURCES}
-    )
-    target_compile_features(enyo_sf_static_datagen PRIVATE cxx_std_23)
-    set_source_files_properties(tools/sf_static_datagen.cpp PROPERTIES
-        COMPILE_DEFINITIONS "${STOCKFISH_SIMD_DEFINES}"
-    )
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(enyo_sf_static_datagen PRIVATE
-            -Wno-conversion
-            ${STOCKFISH_SIMD_FLAGS}
-            -Wno-sign-conversion
-        )
-    endif()
-    target_link_libraries(enyo_sf_static_datagen PRIVATE
-        stockfish_static_eval
-        enyo_chess
-            nlohmann_json::nlohmann_json
-    )
-endif()
-
 option(BUILD_TESTS "Build the gtest target" ON)
 if(BUILD_TESTS)
     find_package(GTest CONFIG QUIET)
@@ -419,8 +341,7 @@ if(BUILD_TESTS)
         src/uci.cpp
         src/nnue.cpp
         ${ENYO_NNUE_MODEL_SOURCES}
-        src/move_policy.cpp
-        src/search.cpp
+            src/search.cpp
         src/probe.cpp
     )
 

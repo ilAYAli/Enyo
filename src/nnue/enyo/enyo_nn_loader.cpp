@@ -138,7 +138,6 @@ void ShuffleInputLayout(size_t feature_rows) {
     };
     shuffle(reinterpret_cast<__m512i*>(input_weights), feature_rows * N_HIDDEN / width);
     shuffle(reinterpret_cast<__m512i*>(input_biases), N_HIDDEN / width);
-    INPUT_LAYOUT_SCRAMBLED = true;
 #elif defined(__AVX2__)
     constexpr size_t width = sizeof(__m256i) / sizeof(int16_t);
     const auto shuffle = [](__m256i * chunks, size_t count) {
@@ -155,10 +154,8 @@ void ShuffleInputLayout(size_t feature_rows) {
     };
     shuffle(reinterpret_cast<__m256i*>(input_weights), feature_rows * N_HIDDEN / width);
     shuffle(reinterpret_cast<__m256i*>(input_biases), N_HIDDEN / width);
-    INPUT_LAYOUT_SCRAMBLED = true;
 #else
     (void)feature_rows;
-    INPUT_LAYOUT_SCRAMBLED = false;
 #endif
 }
 
@@ -222,7 +219,6 @@ void Activate(const unsigned char * payload, size_t leb_size, int l1_shift, int 
     ShuffleInputLayout(N_FEATURES);
     INT_L1_SHIFT = l1_shift;
     INT_L2_SHIFT = l2_shift;
-    FULL_THREATS_ENABLED = true;
     INPUT_WEIGHTS = input_weights;
     INPUT_BIASES = input_biases;
     ++NETWORK_GENERATION;

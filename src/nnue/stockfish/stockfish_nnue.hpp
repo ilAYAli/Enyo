@@ -29,9 +29,7 @@ public:
     State & operator=(State && other) noexcept;
 
     void Prepare(const enyo::Board & board, size_t ply);
-    // optimism_gain (x1024), if given, receives how much the search's
-    // optimism should count in this position.
-    int Evaluate(const enyo::Board & board, size_t ply, int * optimism_gain = nullptr);
+    int Evaluate(const enyo::Board & board, size_t ply);
     void Clear();
 
 private:

@@ -325,8 +325,6 @@ int main(int argc, char **argv)
         return uci(std::format("go perft {}", depth > 0 ? depth : 1));
 
     uci(std::format("setoption name Threads value {}", cfgmgr.num_threads));
-    if (!cfgmgr.move_policy_file.empty())
-        uci(std::format("setoption name move_policy_file value {}", cfgmgr.move_policy_file));
 
     apply_configured_uci_options(uci);
     if (!net_file.empty())

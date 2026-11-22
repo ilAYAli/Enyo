@@ -2,7 +2,6 @@
 
 #include <fstream>
 #include <sstream>
-#include <thread>
 #include <string>
 #include <string_view>
 
@@ -11,7 +10,6 @@
 #include "thread.hpp"
 #include "movelist.hpp"
 #include "version.hpp"
-#include "eventlog.hpp"
 
 extern bool UCILogEnabled;
 
@@ -28,8 +26,6 @@ public:
     void prepare_benchmark();
     uint64_t benchmark_position(std::string_view fen, int depth);
 
-    std::chrono::milliseconds time_limit {};
-    std::thread main_search_thread {};
     Board & b;
     std::string white_player = "?";
     std::string black_player = "?";
