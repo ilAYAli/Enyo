@@ -591,6 +591,14 @@ int Uci::operator()(const std::string& command)
             NNUE::Stockfish::State fresh;
             std::print("evalnet {} cp (stm={})\n", fresh.Evaluate(b, 0),
                        b.side == white ? "white" : "black");
+        } else if (token == "evalraw") {
+            // The unscaled net terms, comparable with the trainer's graph
+            // output times 600 (tools/bullet/train eval).
+            ensure_eval_loaded();
+            NNUE::Stockfish::State fresh;
+            const auto [psqt, positional] = fresh.EvaluateTerms(b, 0);
+            std::print("evalraw psqt {} positional {} (stm={})\n", psqt, positional,
+                       b.side == white ? "white" : "black");
         } else if (token == "pgn") {
             pgn();
         } else if (token == "move") { // non-UCI command

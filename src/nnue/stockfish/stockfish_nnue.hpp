@@ -2,6 +2,7 @@
 
 #include "nnue/load_result.hpp"
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <string_view>
@@ -33,6 +34,9 @@ public:
 
     void Prepare(const enyo::Board & board, size_t ply);
     int Evaluate(const enyo::Board & board, size_t ply);
+    // The net's PSQT and positional terms for the side to move, in Stockfish
+    // internal units, before Evaluate's scaling (trainer parity checks).
+    std::array<int, 2> EvaluateTerms(const enyo::Board & board, size_t ply);
     void Clear();
 
 private:

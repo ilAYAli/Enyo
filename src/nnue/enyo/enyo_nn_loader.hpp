@@ -15,10 +15,11 @@ inline constexpr uint32_t ARCHITECTURE = 26;
 inline constexpr size_t   NET_HEADER_SIZE = 40;
 
 // The block that opens an architecture-26 payload and says which network the
-// weights after it belong to. Only SUPPORTED_LAYOUT loads; the other values
-// are reserved so a new variant is a contained change.
+// weights after it belong to. Only SUPPORTED_LAYOUT loads, with input_set
+// INPUT_SET_HALFKAV2_HM or INPUT_SET_ENYO_HALFKA; the other values are
+// reserved so a new variant is a contained change.
 struct NetLayout {
-    uint32_t input_set;      // 0 HalfKAv2_hm as Stockfish; 1 HalfKA 32 king buckets x 12 planes
+    uint32_t input_set;      // 0 HalfKAv2_hm as Stockfish; 1 Enyo HalfKA 32 king buckets x 12 planes
     uint32_t threats;        // 1 Stockfish FullThreats
     uint32_t hidden;
     uint32_t psqt_buckets;
@@ -32,6 +33,9 @@ struct NetLayout {
 
 inline constexpr size_t    NET_LAYOUT_SIZE = 8 * sizeof(uint32_t);
 inline constexpr NetLayout SUPPORTED_LAYOUT{0, 1, 1024, 8, 8, 32, 32, 0};
+inline constexpr uint32_t  INPUT_SET_HALFKAV2_HM = 0;
+// Definition in nnue/enyo/enyo_halfka.hpp.
+inline constexpr uint32_t  INPUT_SET_ENYO_HALFKA = 1;
 
 struct NetMetadata {
     std::string name;

@@ -15,7 +15,9 @@
 #include "nnue.hpp"
 #include "nnue/stockfish/stockfish_nnue_model.hpp"
 #include "nnue/stockfish/full_threats.hpp"
+#include "nnue/enyo/enyo_halfka.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
+#include "nnue/stockfish/halfka_v2_hm.hpp"
 #include "probe.hpp"
 #include "search.hpp"
 #include "movepicker.hpp"
@@ -23,6 +25,7 @@
 #include "tt.hpp"
 #include "pgn.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <array>
 #include <bit>
@@ -32,6 +35,7 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <tuple>
 #include <vector>
 #include <sstream>
 
@@ -1826,7 +1830,7 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     const size_t payload = payload_offset(good);
     const std::string supported =
-        "input_set=0 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 fc1_out=32 bucket_scheme=0";
+        "input_set=0|1 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 fc1_out=32 bucket_scheme=0";
     bytes = good;
     patch_u32(bytes, payload + 8, 512);
     reseal(bytes);
@@ -1835,10 +1839,10 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
         "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
 
     bytes = good;
-    patch_u32(bytes, payload, 1);
+    patch_u32(bytes, payload, 2);
     reseal(bytes);
     expect_invalid(bytes, std::format(
-        "unsupported layout input_set=1 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
+        "unsupported layout input_set=2 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
         "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
 
     bytes.assign(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(payload + 16));
@@ -2250,6 +2254,251 @@ TEST(native_net, matches_its_stockfish_source) {
     for (size_t i = 0; i < fens.size(); ++i)
         ASSERT_EQ(actual[i], expected[i]) << fens[i];
     EXPECT_GT(audit_random_trees(), 1000);
+}
+
+// --- Architecture-26 input_set 1 (Enyo HalfKA 32x12) --------------------------
+
+// FeatureIdxFormula of architectures 24/25 (src/nnue/enyo/enyo_halfka_model.hpp
+// at 6fba1be), verbatim: input_set 1 is defined to reproduce it.
+constexpr std::array<uint16_t, 64> ARCH25_KING_BUCKETS = {
+    31, 30, 29, 28, 28, 29, 30, 31,
+    27, 26, 25, 24, 24, 25, 26, 27,
+    23, 22, 21, 20, 20, 21, 22, 23,
+    19, 18, 17, 16, 16, 17, 18, 19,
+    15, 14, 13, 12, 12, 13, 14, 15,
+    11, 10,  9,  8,  8,  9, 10, 11,
+     7,  6,  5,  4,  4,  5,  6,  7,
+     3,  2,  1,  0,  0,  1,  2,  3,
+};
+
+constexpr int arch25_feature_index(int pt, int piece_color, int enyo_sq, int enyo_kingsq, int view) {
+    const int sq      = enyo_sq ^ 63;
+    const int kingsq  = enyo_kingsq ^ 63;
+    const int piece   = ((pt - 1) << 1) | piece_color;
+    const int channel = 6 * ((piece ^ view) & 0x1) + (piece >> 1);
+    const int orient  = (7 * !(kingsq & 4)) ^ (56 * view);
+    return ARCH25_KING_BUCKETS[static_cast<size_t>(orient ^ kingsq)] * 12 * 64
+        + channel * 64 + (orient ^ sq);
+}
+
+TEST(enyo_halfka, matches_the_architecture_25_feature_index) {
+    using NNUE::Enyo::HalfKa::MakeIndex;
+    int mismatches = 0;
+    for (int view = white; view <= black; ++view)
+        for (int king_sq = 0; king_sq < 64; ++king_sq)
+            for (int color = white; color <= black; ++color)
+                for (int pt = pawn; pt <= static_cast<int>(king); ++pt)
+                    for (int sq = 0; sq < 64; ++sq) {
+                        const auto index = MakeIndex(
+                            static_cast<Color>(view), static_cast<square_t>(sq),
+                            static_cast<PieceType>(pt), static_cast<Color>(color),
+                            static_cast<square_t>(king_sq));
+                        mismatches += static_cast<int>(index)
+                            != arch25_feature_index(pt, color, sq, king_sq, view);
+                        EXPECT_LT(index, NNUE::Enyo::HalfKa::dimensions);
+                    }
+    EXPECT_EQ(mismatches, 0);
+    EXPECT_EQ(NNUE::Enyo::HalfKa::dimensions, 24'576U);
+}
+
+TEST(enyo_halfka, worked_examples) {
+    using NNUE::Enyo::HalfKa::MakeIndex;
+    // White pawn e2, white king e1, white's view: bucket 0, own pawn plane,
+    // square e2 (a8 = 0) = 52.
+    EXPECT_EQ(MakeIndex(white, e2, pawn, white, e1), 52U);
+    // Black's view mirrors it: black pawn e7, black king e8.
+    EXPECT_EQ(MakeIndex(black, e7, pawn, black, e8), 52U);
+    // Opponent pieces sit six planes up.
+    EXPECT_EQ(MakeIndex(white, e7, pawn, black, e1), 6U * 64 + 12);
+    // King on d1: files mirror (e2 -> d2 = 51), bucket stays 0.
+    EXPECT_EQ(MakeIndex(white, e2, pawn, white, d1), 51U);
+    // King g3: rank 3 from white's side, file g -> bucket 4 * 2 + 2 = 10;
+    // the two kings keep separate planes (own 5, opponent 11).
+    EXPECT_EQ(MakeIndex(white, g3, king, white, g3), 10U * 768 + 5 * 64 + 46);
+    EXPECT_EQ(MakeIndex(white, g8, king, black, g3), 10U * 768 + 11 * 64 + 6);
+    // The same position from black's side (king g6): bucket 10 again.
+    EXPECT_EQ(MakeIndex(black, g6, king, black, g6), 10U * 768 + 5 * 64 + 46);
+}
+
+namespace {
+
+template<typename T>
+std::vector<T> decode_leb128(const unsigned char * p, size_t size, size_t count) {
+    std::vector<T> values;
+    values.reserve(count);
+    size_t i = 0;
+    while (i < size) {
+        int64_t value = 0;
+        int shift = 0;
+        unsigned byte = 0;
+        do {
+            byte = p[i++];
+            value |= static_cast<int64_t>(byte & 0x7f) << shift;
+            shift += 7;
+        } while (byte & 0x80);
+        if (byte & 0x40)
+            value -= int64_t{1} << shift;
+        values.push_back(static_cast<T>(value));
+    }
+    EXPECT_EQ(values.size(), count);
+    return values;
+}
+
+template<typename T>
+void append_leb128(std::vector<unsigned char> & out, const std::vector<T> & values) {
+    std::vector<unsigned char> encoded;
+    for (const T v : values) {
+        int64_t value = v;
+        for (;;) {
+            const auto byte = static_cast<unsigned char>(value & 0x7f);
+            value >>= 7;
+            if ((value == 0 && !(byte & 0x40)) || (value == -1 && (byte & 0x40))) {
+                encoded.push_back(byte);
+                break;
+            }
+            encoded.push_back(byte | 0x80);
+        }
+    }
+    const auto size = static_cast<uint32_t>(encoded.size());
+    for (size_t i = 0; i < 4; ++i)
+        out.push_back(static_cast<unsigned char>((size >> (8 * i)) & 0xff));
+    out.insert(out.end(), encoded.begin(), encoded.end());
+}
+
+// The embedded default (input_set 0) rewritten as an input_set-1 net: every
+// Enyo HalfKA row takes the HalfKAv2_hm row of the same (oriented king,
+// piece, square), both kings the shared king plane. The two nets compute the
+// same function, so the twin must evaluate every position as its source.
+const std::vector<unsigned char> & enyo_halfka_twin_of_default() {
+    static const std::vector<unsigned char> twin = [] {
+        namespace sf = NNUE::Stockfish;
+        constexpr size_t hidden = sf::hidden_size;
+        constexpr size_t buckets = sf::output_buckets;
+        const auto good = embedded_net_bytes();
+        const size_t layout = payload_offset(good);
+        const size_t biases = layout + Network::NET_LAYOUT_SIZE;
+        size_t offset = biases + 2 * hidden;
+
+        const uint32_t weights_size = read_u32(good, offset);
+        const auto weights = decode_leb128<int16_t>(
+            good.data() + offset + 4, weights_size, sf::HalfKAv2Hm::dimensions * hidden);
+        offset += 4 + weights_size;
+        const uint32_t psqt_size = read_u32(good, offset);
+        const auto psqt = decode_leb128<int32_t>(
+            good.data() + offset + 4, psqt_size, sf::HalfKAv2Hm::dimensions * buckets);
+        offset += 4 + psqt_size;
+
+        constexpr size_t rows = NNUE::Enyo::HalfKa::dimensions;
+        std::vector<int64_t> source(rows, -1);
+        int conflicts = 0;
+        for (int view = white; view <= black; ++view)
+            for (int king_sq = 0; king_sq < 64; ++king_sq)
+                for (int color = white; color <= black; ++color)
+                    for (int pt = pawn; pt <= static_cast<int>(king); ++pt)
+                        for (int sq = 0; sq < 64; ++sq) {
+                            const auto args = std::tuple{
+                                static_cast<Color>(view), static_cast<square_t>(sq),
+                                static_cast<PieceType>(pt), static_cast<Color>(color),
+                                static_cast<square_t>(king_sq)};
+                            const auto e = std::apply(NNUE::Enyo::HalfKa::MakeIndex, args);
+                            const auto f = std::apply(sf::HalfKAv2Hm::MakeIndex, args);
+                            if (source[e] >= 0 && source[e] != f)
+                                ++conflicts;
+                            source[e] = f;
+                        }
+        EXPECT_EQ(conflicts, 0);
+        EXPECT_EQ(std::ranges::count(source, -1), 0);
+
+        std::vector<int16_t> twin_weights(rows * hidden);
+        std::vector<int32_t> twin_psqt(rows * buckets);
+        for (size_t row = 0; row < rows; ++row) {
+            const auto from = static_cast<size_t>(source[row]);
+            std::copy_n(weights.begin() + static_cast<std::ptrdiff_t>(from * hidden), hidden,
+                        twin_weights.begin() + static_cast<std::ptrdiff_t>(row * hidden));
+            std::copy_n(psqt.begin() + static_cast<std::ptrdiff_t>(from * buckets), buckets,
+                        twin_psqt.begin() + static_cast<std::ptrdiff_t>(row * buckets));
+        }
+
+        std::vector<unsigned char> net(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(offset - 4 - psqt_size - 4 - weights_size));
+        patch_u32(net, layout, Network::INPUT_SET_ENYO_HALFKA);
+        append_leb128(net, twin_weights);
+        append_leb128(net, twin_psqt);
+        net.insert(net.end(), good.begin() + static_cast<std::ptrdiff_t>(offset), good.end());
+        reseal(net);
+        return net;
+    }();
+    return twin;
+}
+
+} // namespace
+
+TEST(native_net, enyo_halfka_twin_evaluates_as_its_source) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto expected = fresh_evaluations(fens);
+
+    const auto & twin = enyo_halfka_twin_of_default();
+    const auto loaded = load_net_bytes(twin);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    EXPECT_GT(twin.size(), embedded_net_bytes().size());
+    const auto actual = fresh_evaluations(fens);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < fens.size(); ++i)
+        ASSERT_EQ(actual[i], expected[i]) << fens[i];
+}
+
+TEST(native_net, enyo_halfka_random_tree_incremental_matches_refresh) {
+    const RestoreDefaultNet restore;
+    const auto loaded = load_net_bytes(enyo_halfka_twin_of_default());
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    EXPECT_GT(audit_random_trees(), 1000);
+    // King moves that keep the bucket but flip the files (d1-e1), cross the
+    // board's centre, castle and capture.
+    const char * fens[] = {
+        "4k3/8/8/8/8/8/3PPP2/3K4 w - - 0 1",
+        "r3k2r/pppqppbp/2np1np1/8/8/2NP1NP1/PPPQPPBP/R3K2R w KQkq - 0 1",
+        "8/8/2k5/3pP3/3Kp3/8/8/8 w - - 0 1",
+    };
+    for (const char * fen : fens) {
+        Board b{fen};
+        const auto live = std::make_unique<NNUE::Net>();
+        live->refresh();
+        int checked = 0;
+        std::mt19937 rng(5);
+        if (b.side == white)
+            audit_stockfish_tree<white>(b, *live, rng, 4, checked);
+        else
+            audit_stockfish_tree<black>(b, *live, rng, 4, checked);
+        EXPECT_GT(checked, 0) << fen;
+    }
+}
+
+// A trained input_set-1 net (e.g. the trainer's smoke export) through the
+// same search-shaped incremental audit.
+TEST(native_net, trained_enyo_halfka_net_incremental_matches_refresh) {
+    const char * path = std::getenv("ENYO_NNUE_INPUT_SET1_TEST_FILE");
+    if (!path || !fs::exists(path))
+        GTEST_SKIP() << "ENYO_NNUE_INPUT_SET1_TEST_FILE (an architecture-26 input_set-1 net) is not available";
+    const RestoreDefaultNet restore;
+    const auto loaded = Network::LoadEnyoNetwork(path);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    EXPECT_GT(audit_random_trees(), 1000);
+}
+
+// A net that is input_set 1 on disk must not load as input_set 0, and the
+// reverse: the HalfKA row counts differ, so the payload cannot fit.
+TEST(network_loader, input_set_must_match_the_payload) {
+    const RestoreDefaultNet restore;
+    auto twin = enyo_halfka_twin_of_default();
+    patch_u32(twin, payload_offset(twin), Network::INPUT_SET_HALFKAV2_HM);
+    reseal(twin);
+    EXPECT_EQ(load_net_bytes(twin).status, NNUE::LoadStatus::invalid);
+
+    auto good = embedded_net_bytes();
+    patch_u32(good, payload_offset(good), Network::INPUT_SET_ENYO_HALFKA);
+    reseal(good);
+    EXPECT_EQ(load_net_bytes(good).status, NNUE::LoadStatus::invalid);
 }
 
 } // anon ns

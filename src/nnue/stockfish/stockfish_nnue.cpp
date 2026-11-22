@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "full_threats.hpp"
 #include "halfka_v2_hm.hpp"
+#include "nnue/enyo/enyo_halfka.hpp"
 #include "stockfish_nnue_model.hpp"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -21,6 +23,32 @@ namespace {
 
 std::unique_ptr<Model> active_model;
 uint64_t model_generation = 0;
+
+static_assert(std::is_same_v<HalfKAv2Hm::ActiveFeatures, Enyo::HalfKa::ActiveFeatures>);
+
+// The HalfKA feature set, fixed per net: chosen once per Prepare so the
+// update paths are compiled for each set without a per-feature branch.
+template<KingInputs Inputs>
+FeatureIndex KingFeature(
+    enyo::Color perspective,
+    enyo::square_t square,
+    enyo::PieceType piece,
+    enyo::Color piece_color,
+    enyo::square_t king_square)
+{
+    if constexpr (Inputs == KingInputs::halfkav2_hm)
+        return HalfKAv2Hm::MakeIndex(perspective, square, piece, piece_color, king_square);
+    else
+        return Enyo::HalfKa::MakeIndex(perspective, square, piece, piece_color, king_square);
+}
+
+template<KingInputs Inputs>
+HalfKAv2Hm::ActiveFeatures KingFeatures(const enyo::Board & board, enyo::Color perspective) {
+    if constexpr (Inputs == KingInputs::halfkav2_hm)
+        return HalfKAv2Hm::GetActiveFeatures(board, perspective);
+    else
+        return Enyo::HalfKa::GetActiveFeatures(board, perspective);
+}
 
 struct PerspectiveFeatures {
     HalfKAv2Hm::ActiveFeatures halfka;
@@ -60,6 +88,7 @@ void ApplyFeatureDifference(
     }
 }
 
+template<KingInputs Inputs>
 void GetFeatures(
     const enyo::Board & board, std::array<PerspectiveFeatures, 2> & features)
 {
@@ -67,7 +96,7 @@ void GetFeatures(
     active_model->GetThreatFeatures(board, threats);
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
         const auto color = static_cast<enyo::Color>(perspective);
-        features[color].halfka = HalfKAv2Hm::GetActiveFeatures(board, color);
+        features[color].halfka = KingFeatures<Inputs>(board, color);
         features[color].threats = threats[color];
     }
 }
@@ -152,6 +181,7 @@ void PatchFeatures(
 // orientation and HalfKA bucket, rewriting every feature of that perspective,
 // so it is left to the full path, as is a feature set without a move-driven
 // threat update. Returns false without touching `state` in those cases.
+template<KingInputs Inputs>
 bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState & parent) {
     if (board.histply < 1)
         return false;
@@ -214,7 +244,7 @@ bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState 
         if (king_move && color == mover) {
             // This perspective's king bucket changed: every piece-square
             // feature does.
-            state.features[color].halfka = HalfKAv2Hm::GetActiveFeatures(board, color);
+            state.features[color].halfka = KingFeatures<Inputs>(board, color);
             ApplyFeatureDifference(
                 parent.features[color].halfka,
                 state.features[color].halfka,
@@ -226,16 +256,16 @@ bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState 
             // a square and two arrive.
             const auto king_square = static_cast<enyo::square_t>(
                 enyo::lsb(board.pt_bb[color][enyo::king]));
-            halfka.remove(HalfKAv2Hm::MakeIndex(
+            halfka.remove(KingFeature<Inputs>(
                 color, move.src_sq(), move.src_piece(), mover, king_square));
             if (captured_piece != enyo::no_piece_type)
-                halfka.remove(HalfKAv2Hm::MakeIndex(
+                halfka.remove(KingFeature<Inputs>(
                     color, captured_square, captured_piece, ~mover, king_square));
             if (rook_from != enyo::nosquare)
-                halfka.remove(HalfKAv2Hm::MakeIndex(color, rook_from, enyo::rook, mover, king_square));
-            halfka.add(HalfKAv2Hm::MakeIndex(color, move.dst_sq(), arrived, mover, king_square));
+                halfka.remove(KingFeature<Inputs>(color, rook_from, enyo::rook, mover, king_square));
+            halfka.add(KingFeature<Inputs>(color, move.dst_sq(), arrived, mover, king_square));
             if (rook_to != enyo::nosquare)
-                halfka.add(HalfKAv2Hm::MakeIndex(color, rook_to, enyo::rook, mover, king_square));
+                halfka.add(KingFeature<Inputs>(color, rook_to, enyo::rook, mover, king_square));
             order(halfka.removed, halfka.removed_size);
             order(halfka.added, halfka.added_size);
             PatchFeatures(
@@ -284,6 +314,37 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
         + 1276 * count(enyo::rook) + 2538 * count(enyo::queen);
     const int64_t v = damped * (cfg.eval_material_base + material) / cfg.eval_material_base;
     return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / stockfish_pawn_value));
+}
+
+// Brings plies[ply] up to date with `board`: from its parent when that holds
+// the previous position, from scratch otherwise.
+template<KingInputs Inputs>
+void Rebuild(std::vector<PlyState> & plies, const enyo::Board & board, size_t ply) {
+    PlyState & state = plies[ply];
+    bool updated = false;
+    if (ply > 0) {
+        const PlyState & parent = plies[ply - 1];
+        const PlyState & root = plies[0];
+        if (parent.valid
+            && parent.generation == model_generation
+            && parent.hash == ExpectedParentHash(board, root)) {
+            updated = UpdateFromMove<Inputs>(board, state, parent);
+            if (!updated) {
+                GetFeatures<Inputs>(board, state.features);
+                UpdateFromParent(state, parent, state.features);
+                updated = true;
+            }
+        }
+    }
+    if (!updated) {
+        GetFeatures<Inputs>(board, state.features);
+        Refresh(state, state.features);
+    }
+
+    state.hash = board.hash;
+    state.generation = model_generation;
+    state.valid = true;
+    state.eval_valid = false;
 }
 
 } // namespace
@@ -351,30 +412,10 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
     if (state.valid && state.generation == model_generation && state.hash == board.hash)
         return;
 
-    bool updated = false;
-    if (ply > 0) {
-        const PlyState & parent = impl_->plies[ply - 1];
-        const PlyState & root = impl_->plies[0];
-        if (parent.valid
-            && parent.generation == model_generation
-            && parent.hash == ExpectedParentHash(board, root)) {
-            updated = UpdateFromMove(board, state, parent);
-            if (!updated) {
-                GetFeatures(board, state.features);
-                UpdateFromParent(state, parent, state.features);
-                updated = true;
-            }
-        }
-    }
-    if (!updated) {
-        GetFeatures(board, state.features);
-        Refresh(state, state.features);
-    }
-
-    state.hash = board.hash;
-    state.generation = model_generation;
-    state.valid = true;
-    state.eval_valid = false;
+    if (active_model->king_inputs() == KingInputs::halfkav2_hm)
+        Rebuild<KingInputs::halfkav2_hm>(impl_->plies, board, ply);
+    else
+        Rebuild<KingInputs::enyo_halfka>(impl_->plies, board, ply);
 }
 
 int State::Evaluate(const enyo::Board & board, size_t ply) {
@@ -391,6 +432,16 @@ int State::Evaluate(const enyo::Board & board, size_t ply) {
     state.eval = ScaleNetOutput(output, board);
     state.eval_valid = true;
     return state.eval;
+}
+
+std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
+    if (!active_model)
+        return {};
+    Prepare(board, ply);
+    const int pieces = enyo::count_bits(board.color_bb[enyo::white] | board.color_bb[enyo::black]);
+    const NetworkOutput output =
+        active_model->Evaluate(impl_->plies[ply].accumulators, board.side, pieces);
+    return {output.psqt, output.positional};
 }
 
 void State::Clear() {

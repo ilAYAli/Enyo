@@ -225,6 +225,7 @@ set(ENYO_CHESS_SOURCES
 )
 
 set(ENYO_NNUE_MODEL_SOURCES
+    src/nnue/enyo/enyo_halfka.cpp
     src/nnue/enyo/enyo_nn_loader.cpp
     src/nnue/stockfish/halfka_v2_hm.cpp
     src/nnue/stockfish/full_threats.cpp

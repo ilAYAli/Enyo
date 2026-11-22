@@ -12,8 +12,9 @@
 //   ..  payload, nothing after it:
 //         layout block, u32 each: input_set, threats, hidden, psqt_buckets,
 //           stacks, fc0_out, fc1_out, bucket_scheme (NetLayout)
-//         feature transformer, F = 22528 HalfKAv2_hm features, T = 59808
-//         FullThreats features, H = hidden, P = psqt_buckets:
+//         feature transformer, F = 22528 HalfKAv2_hm features (input_set 0)
+//         or 24576 Enyo HalfKA features (input_set 1, see enyo_halfka.hpp),
+//         T = 59808 FullThreats features, H = hidden, P = psqt_buckets:
 //           biases          i16[H]
 //           HalfKA weights  leb i16[F][H]
 //           HalfKA PSQT     leb i32[F][P]
@@ -27,11 +28,13 @@
 //       most 3 bytes for i16, 5 for i32).
 //
 // Values, feature indexing and quantisation are those of the Stockfish
-// layer-stacks .nnue (HalfKAv2_hm + FullThreats, sfnnv15 layout), so a net
-// converts losslessly in both directions and evaluates through the same model.
+// layer-stacks .nnue (HalfKAv2_hm + FullThreats, sfnnv15 layout), so an
+// input_set-0 net converts losslessly in both directions; both input sets
+// evaluate through the same model.
 
 #include "enyo_nn_loader.hpp"
 
+#include "enyo_halfka.hpp"
 #include "nnue/stockfish/full_threats.hpp"
 #include "nnue/stockfish/halfka_v2_hm.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
@@ -46,6 +49,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -111,11 +115,18 @@ NetLayout ReadLayout(const unsigned char * p) {
     return layout;
 }
 
-std::string FormatLayout(const NetLayout & l) {
+std::string FormatLayout(const NetLayout & l, std::string_view input_set) {
     return std::format(
         "input_set={} threats={} hidden={} psqt_buckets={} stacks={} fc0_out={} fc1_out={} bucket_scheme={}",
-        l.input_set, l.threats, l.hidden, l.psqt_buckets, l.stacks, l.fc0_out, l.fc1_out,
+        input_set, l.threats, l.hidden, l.psqt_buckets, l.stacks, l.fc0_out, l.fc1_out,
         l.bucket_scheme);
+}
+
+bool IsSupported(const NetLayout & layout) {
+    NetLayout rest = layout;
+    rest.input_set = SUPPORTED_LAYOUT.input_set;
+    return rest == SUPPORTED_LAYOUT
+        && (layout.input_set == INPUT_SET_HALFKAV2_HM || layout.input_set == INPUT_SET_ENYO_HALFKA);
 }
 
 // Strict signed LEB128: no value longer than its type needs, every value in
@@ -239,14 +250,19 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
         return {LoadStatus::invalid, std::format(
             "net payload is {} bytes, too small for the layout block", payload_size)};
     const NetLayout layout = ReadLayout(payload);
-    if (layout != SUPPORTED_LAYOUT)
+    if (!IsSupported(layout))
         return {LoadStatus::invalid, std::format(
             "unsupported layout {} (this build supports {})",
-            FormatLayout(layout), FormatLayout(SUPPORTED_LAYOUT))};
+            FormatLayout(layout, std::to_string(layout.input_set)),
+            FormatLayout(SUPPORTED_LAYOUT, std::format(
+                "{}|{}", INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA)))};
 
+    const auto king_inputs = layout.input_set == INPUT_SET_ENYO_HALFKA
+        ? NNUE::Stockfish::KingInputs::enyo_halfka
+        : NNUE::Stockfish::KingInputs::halfkav2_hm;
     auto model = std::make_unique<NNUE::Stockfish::Model>();
     const auto loaded = model->LoadArchitecture26(
-        {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
+        king_inputs, {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
     if (loaded.status != LoadStatus::loaded)
         return loaded;
 
@@ -306,14 +322,17 @@ const NetMetadata & LoadedNetMetadata() {
 
 namespace NNUE::Stockfish {
 
-LoadResult Model::LoadArchitecture26(std::span<const unsigned char> weights) {
-    constexpr size_t halfka_rows = HalfKAv2Hm::dimensions;
+LoadResult Model::LoadArchitecture26(KingInputs king_inputs, std::span<const unsigned char> weights) {
+    const size_t halfka_rows = king_inputs == KingInputs::enyo_halfka
+        ? Enyo::HalfKa::dimensions
+        : HalfKAv2Hm::dimensions;
     constexpr size_t threat_rows = FullThreats::dimensions;
     static_assert(Network::SUPPORTED_LAYOUT.hidden == hidden_size
         && Network::SUPPORTED_LAYOUT.psqt_buckets == output_buckets
         && Network::SUPPORTED_LAYOUT.stacks == output_buckets);
 
     feature_variant_ = FeatureVariant::current;
+    king_inputs_ = king_inputs;
     halfka_weights_.resize(halfka_rows * hidden_size);
     halfka_psqt_weights_.resize(halfka_rows * output_buckets);
     threat_weights_.resize(threat_rows * hidden_size);

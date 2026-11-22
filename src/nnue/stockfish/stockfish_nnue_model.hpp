@@ -54,12 +54,20 @@ struct FeatureDeltaList {
     void remove(FeatureIndex index) { removed[removed_size++] = index; }
 };
 
+// The piece-square features of the HalfKA rows.
+enum class KingInputs : uint8_t {
+    halfkav2_hm,   // Stockfish HalfKAv2_hm: every .nnue, architecture-26 input_set 0
+    enyo_halfka,   // Enyo HalfKA 32 king buckets x 12 planes: input_set 1
+};
+
 class Model {
 public:
     LoadResult Load(const char * path);
     // The weights of a native architecture-26 net, after its layout block.
     // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
-    LoadResult LoadArchitecture26(std::span<const unsigned char> weights);
+    LoadResult LoadArchitecture26(KingInputs king_inputs, std::span<const unsigned char> weights);
+
+    KingInputs king_inputs() const { return king_inputs_; }
 
     void GetThreatFeatures(
         const enyo::Board & board,
@@ -114,6 +122,7 @@ private:
     std::vector<int32_t> threat_psqt_weights_;
     std::array<LayerStack, output_buckets> layers_{};
     FeatureVariant feature_variant_ = FeatureVariant::legacy;
+    KingInputs king_inputs_ = KingInputs::halfkav2_hm;
     std::string description_;
 };
 
