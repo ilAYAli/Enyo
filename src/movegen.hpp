@@ -419,8 +419,8 @@ inline void init_attacks_bb(Board & b)
     }
 }
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE = false>
-inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
+template <Color Us, bool UpdateZobrist>
+inline bool apply_move_generic(Board & b, Move mv)
 {
     const auto src = mv.src_sq();
     const auto dst = mv.dst_sq();
@@ -520,11 +520,6 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
     if (dst_piece != no_piece_type)
         clr_piece<Them, UpdateZobrist>(b, dst_piece, dst);
     set_piece<Us, UpdateZobrist>(b, src_piece, dst);
-
-    if constexpr (UpdateNNUE) {
-        assert(nnue && "apply_move_generic: nnue is null");
-        nnue->mark_network_move(mv, nosquare);
-    }
     return true;
 }
 
@@ -608,7 +603,6 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
         assert(nnue && "apply_move: nnue is null");
         nnue->push(b);
     }
-    const bool network_active = UpdateNNUE && Network::enabled;
 
     auto & undo = b.history[b.histply++] = Undo{
         .move = move,
@@ -622,16 +616,12 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
     b.gamestate.enpassant_square = 0;
     b.side = Us;
 
-    // The native network marks the move on the pushed accumulator and applies
-    // it on demand; Stockfish nets derive their update from the board.
     switch (move.flags()) {
         case Move::Flags::castle: {
             if (move.dst_sq() < move.src_sq())
                 apply_castle<Us, CastleSide::Kingside, UpdateZobrist>(b);
             else
                 apply_castle<Us, CastleSide::Queenside, UpdateZobrist>(b);
-            if (network_active)
-                nnue->mark_network_move(move, nosquare);
             // Castling is neither a capture nor a pawn move, so the
             // FIDE 50-move counter is not reset — it increments like any
             // other quiet king/rook move. Zeroing it here also truncated
@@ -643,24 +633,14 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
         }
         case Move::Flags::promote:
             apply_promotion<Us, UpdateZobrist>(b, move);
-            if (network_active)
-                nnue->mark_network_move(move, nosquare);
             reset_halfmove_clock(b);
             break;
-        case Move::Flags::enpassant: {
-            const square_t target = static_cast<square_t>(
-                undo.gamestate.enpassant_square + (Us == black ? 8 : -8U));
+        case Move::Flags::enpassant:
             apply_enpassant<Us, UpdateZobrist>(b, move, undo.gamestate.enpassant_square);
-            if (network_active)
-                nnue->mark_network_move(move, target);
             reset_halfmove_clock(b);
             break;
-        }
         default:
-            if (network_active)
-                apply_move_generic<Us, UpdateZobrist, true>(b, move, nnue);
-            else
-                apply_move_generic<Us, UpdateZobrist, false>(b, move, nnue);
+            apply_move_generic<Us, UpdateZobrist>(b, move);
             if (dst_piece != no_piece_type) {
                 reset_halfmove_clock(b);
             } else {

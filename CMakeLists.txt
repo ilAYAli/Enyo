@@ -177,7 +177,7 @@ endif()
 
 #---[ NNUE network ]-----------------------------------------------------------
 # The embedded default must be a format-1 Enyo net ("ENYONNUE" magic) of the
-# architecture this build supports (u32 LE 25 at offset 12); catch anything
+# architecture this build supports (u32 LE 26 at offset 12); catch anything
 # else here rather than at engine startup.
 set(ENYO_EVAL_FILE "${CMAKE_CURRENT_SOURCE_DIR}/net/default.nn")
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_MAGIC LIMIT 8 HEX)
@@ -185,8 +185,8 @@ if(NOT ENYO_EVAL_MAGIC STREQUAL "454e594f4e4e5545")
     message(FATAL_ERROR "net/default.nn is not a format-1 Enyo net (magic ${ENYO_EVAL_MAGIC})")
 endif()
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_VERSION OFFSET 8 LIMIT 8 HEX)
-if(NOT ENYO_EVAL_VERSION STREQUAL "0100000019000000")
-    message(FATAL_ERROR "net/default.nn is not format 1 / architecture 25 "
+if(NOT ENYO_EVAL_VERSION STREQUAL "010000001a000000")
+    message(FATAL_ERROR "net/default.nn is not format 1 / architecture 26 "
         "(version and architecture bytes ${ENYO_EVAL_VERSION})")
 endif()
 add_compile_definitions(EVAL_FILE="${ENYO_EVAL_FILE}")
@@ -225,8 +225,6 @@ set(ENYO_CHESS_SOURCES
 )
 
 set(ENYO_NNUE_MODEL_SOURCES
-    src/nnue/enyo/enyo_halfka_model.cpp
-    src/nnue/enyo/enyo_halfka_board.cpp
     src/nnue/enyo/enyo_nn_loader.cpp
     src/nnue/stockfish/halfka_v2_hm.cpp
     src/nnue/stockfish/full_threats.cpp

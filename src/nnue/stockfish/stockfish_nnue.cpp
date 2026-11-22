@@ -298,13 +298,12 @@ LoadResult LoadNetwork(const char * path) {
     if (result.status != LoadStatus::loaded)
         return result;
 
-    active_model = std::move(candidate);
-    ++model_generation;
+    Activate(std::move(candidate));
     return result;
 }
 
-void Disable() {
-    active_model.reset();
+void Activate(std::unique_ptr<Model> model) {
+    active_model = std::move(model);
     ++model_generation;
 }
 

@@ -1,33 +1,41 @@
-// Format-1 net container, architecture 25 (all little-endian):
+// Format-1 net container, architecture 26 (all little-endian):
 //
 //   0   char[8] "ENYONNUE"
 //   8   u32 format_version = 1
-//   12  u32 architecture   = 25
+//   12  u32 architecture   = 26
 //   16  u32 metadata_size
 //   20  u32 payload_size
 //   24  u64 FNV-1a-64 of the payload over 8-byte little-endian words, then
 //           any tail bytes one at a time
-//   32  u8 int_l1_shift, u8 int_l2_shift, u8[6] zero
+//   32  u8[8] reserved, zero
 //   40  metadata: "key=value\n" lines (name, trained; unknown keys ignored)
 //   ..  payload, nothing after it:
-//         u32 leb_size
-//         input weights  i16[N_BASE_FEATURES][N_HIDDEN] as signed LEB128,
-//                        one varint per value, leb_size bytes
-//         threat weights i8[N_THREAT_FEATURES][N_HIDDEN] (FullThreats index)
-//         input biases   i16[N_HIDDEN]
-//         L1 weights     i8[N_L2][N_L1]
-//         L1 biases      i32[N_L2]
-//         L2 weights     i8[N_L3][N_L2]
-//         L2 sq. weights i8[N_L3][N_L2]
-//         L2 biases      i32[N_L3]   (linear + squared)
-//         output weights i32[N_OUTPUT_BUCKETS][N_L3]
-//         output biases  i32[N_OUTPUT_BUCKETS]
-//         skip weights   i32[N_OUTPUT_BUCKETS][N_L2]
+//         layout block, u32 each: input_set, threats, hidden, psqt_buckets,
+//           stacks, fc0_out, fc1_out, bucket_scheme (NetLayout)
+//         feature transformer, F = 22528 HalfKAv2_hm features, T = 59808
+//         FullThreats features, H = hidden, P = psqt_buckets:
+//           biases          i16[H]
+//           HalfKA weights  leb i16[F][H]
+//           HalfKA PSQT     leb i32[F][P]
+//           threat weights  i8[T][H]
+//           threat PSQT     leb i32[T][P]
+//         `stacks` layer stacks, bucket 0 first:
+//           fc0 biases i32[fc0_out]  fc0 weights i8[fc0_out][H]
+//           fc1 biases i32[fc1_out]  fc1 weights i8[fc1_out][2 * fc0_out]
+//           fc2 bias   i32           fc2 weights i8[2 * fc0_out + 2 * fc1_out]
+//       "leb" is a u32 byte count, then one signed LEB128 varint per value (at
+//       most 3 bytes for i16, 5 for i32).
+//
+// Values, feature indexing and quantisation are those of the Stockfish
+// layer-stacks .nnue (HalfKAv2_hm + FullThreats, sfnnv15 layout), so a net
+// converts losslessly in both directions and evaluates through the same model.
 
 #include "enyo_nn_loader.hpp"
 
-#include "enyo_halfka_model.hpp"
-#include "hugepages.hpp"
+#include "nnue/stockfish/full_threats.hpp"
+#include "nnue/stockfish/halfka_v2_hm.hpp"
+#include "nnue/stockfish/stockfish_nnue.hpp"
+#include "nnue/stockfish/stockfish_nnue_model.hpp"
 
 #include <array>
 #include <bit>
@@ -35,6 +43,9 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <limits>
+#include <memory>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -44,29 +55,7 @@ namespace {
 static_assert(std::endian::native == std::endian::little,
     "the net payload is copied as little-endian");
 
-alignas(64) acc_t input_weights[N_FEATURES * N_HIDDEN];
-alignas(64) acc_t input_biases[N_HIDDEN];
 NetMetadata loaded_metadata;
-
-constexpr size_t INPUT_WEIGHT_COUNT = size_t{N_BASE_FEATURES} * N_HIDDEN;
-constexpr size_t THREAT_WEIGHT_BYTES = sizeof(int8_t) * N_THREAT_FEATURES * N_HIDDEN;
-constexpr size_t INPUT_BIAS_BYTES = sizeof(acc_t) * N_HIDDEN;
-constexpr size_t L1_WEIGHT_BYTES = sizeof(int8_t) * N_L1 * N_L2;
-constexpr size_t L1_BIAS_BYTES = sizeof(int32_t) * N_L2;
-constexpr size_t L2_WEIGHT_BYTES = sizeof(INT_L2_WEIGHTS);
-constexpr size_t L2_SQUARED_WEIGHT_BYTES = sizeof(INT_L2_SQUARED_WEIGHTS);
-constexpr size_t L2_BIAS_BYTES = sizeof(INT_L2_BIASES);
-constexpr size_t OUTPUT_WEIGHT_BYTES = sizeof(INT_OUTPUT_WEIGHTS);
-constexpr size_t OUTPUT_BIAS_BYTES = sizeof(INT_OUTPUT_BIASES);
-constexpr size_t SKIP_WEIGHT_BYTES = sizeof(INT_SKIP_WEIGHTS);
-constexpr size_t LEB_SIZE_BYTES = sizeof(uint32_t);
-constexpr size_t FIXED_BYTES = THREAT_WEIGHT_BYTES + INPUT_BIAS_BYTES
-    + L1_WEIGHT_BYTES + L1_BIAS_BYTES + L2_WEIGHT_BYTES + L2_SQUARED_WEIGHT_BYTES
-    + L2_BIAS_BYTES + OUTPUT_WEIGHT_BYTES + OUTPUT_BIAS_BYTES + SKIP_WEIGHT_BYTES;
-static_assert(FIXED_BYTES == 61'280'992);
-// An int16 needs at most three signed-LEB128 bytes.
-constexpr size_t MIN_LEB_BYTES = INPUT_WEIGHT_COUNT;
-constexpr size_t MAX_LEB_BYTES = 3 * INPUT_WEIGHT_COUNT;
 
 template<typename T>
 T ReadLE(const unsigned char * p) {
@@ -110,119 +99,95 @@ NetMetadata ParseMetadata(std::string_view text) {
     return metadata;
 }
 
-// Reorders int16 lanes so InputReLU's packs instructions emit hidden units in
-// order. The input biases get the same treatment.
-void ShuffleInputLayout(size_t feature_rows) {
-#if defined(__AVX512BW__)
-    constexpr size_t width = sizeof(__m512i) / sizeof(int16_t);
-    const auto shuffle = [](__m512i * chunks, size_t count) {
-        for (size_t i = 0; i < count; i += 2) {
-            auto w0 = _mm512_loadu_si512(&chunks[i]);
-            auto w1 = _mm512_loadu_si512(&chunks[i + 1]);
-            const auto a1 = _mm512_extracti32x4_epi32(w0, 1);
-            const auto a2 = _mm512_extracti32x4_epi32(w0, 2);
-            const auto a3 = _mm512_extracti32x4_epi32(w0, 3);
-            const auto b0 = _mm512_extracti32x4_epi32(w1, 0);
-            const auto b1 = _mm512_extracti32x4_epi32(w1, 1);
-            const auto b2 = _mm512_extracti32x4_epi32(w1, 2);
-
-            w0 = _mm512_inserti32x4(w0, a2, 1);
-            w0 = _mm512_inserti32x4(w0, b0, 2);
-            w0 = _mm512_inserti32x4(w0, b2, 3);
-            w1 = _mm512_inserti32x4(w1, a1, 0);
-            w1 = _mm512_inserti32x4(w1, a3, 1);
-            w1 = _mm512_inserti32x4(w1, b1, 2);
-            _mm512_storeu_si512(&chunks[i], w0);
-            _mm512_storeu_si512(&chunks[i + 1], w1);
-        }
-    };
-    shuffle(reinterpret_cast<__m512i*>(input_weights), feature_rows * N_HIDDEN / width);
-    shuffle(reinterpret_cast<__m512i*>(input_biases), N_HIDDEN / width);
-#elif defined(__AVX2__)
-    constexpr size_t width = sizeof(__m256i) / sizeof(int16_t);
-    const auto shuffle = [](__m256i * chunks, size_t count) {
-        for (size_t i = 0; i < count; i += 2) {
-            auto w0 = _mm256_loadu_si256(&chunks[i]);
-            auto w1 = _mm256_loadu_si256(&chunks[i + 1]);
-            const auto a1 = _mm256_extracti128_si256(w0, 1);
-            const auto b0 = _mm256_extracti128_si256(w1, 0);
-            w0 = _mm256_inserti128_si256(w0, b0, 1);
-            w1 = _mm256_inserti128_si256(w1, a1, 0);
-            _mm256_storeu_si256(&chunks[i], w0);
-            _mm256_storeu_si256(&chunks[i + 1], w1);
-        }
-    };
-    shuffle(reinterpret_cast<__m256i*>(input_weights), feature_rows * N_HIDDEN / width);
-    shuffle(reinterpret_cast<__m256i*>(input_biases), N_HIDDEN / width);
-#else
-    (void)feature_rows;
-#endif
+NetLayout ReadLayout(const unsigned char * p) {
+    NetLayout layout;
+    uint32_t * fields[] = {&layout.input_set, &layout.threats, &layout.hidden,
+        &layout.psqt_buckets, &layout.stacks, &layout.fc0_out, &layout.fc1_out,
+        &layout.bucket_scheme};
+    for (uint32_t * field : fields) {
+        *field = ReadLE<uint32_t>(p);
+        p += sizeof(uint32_t);
+    }
+    return layout;
 }
 
-// Strict signed LEB128: at most three bytes per value, the value must fit an
-// int16 and the stream must end exactly after the last value. Store = false
-// validates without touching the active weights.
-template<bool Store>
-bool DecodeInputWeights(const unsigned char * p, const unsigned char * end, acc_t * out) {
-    for (size_t i = 0; i < INPUT_WEIGHT_COUNT; ++i) {
-        int32_t value = 0;
+std::string FormatLayout(const NetLayout & l) {
+    return std::format(
+        "input_set={} threats={} hidden={} psqt_buckets={} stacks={} fc0_out={} fc1_out={} bucket_scheme={}",
+        l.input_set, l.threats, l.hidden, l.psqt_buckets, l.stacks, l.fc0_out, l.fc1_out,
+        l.bucket_scheme);
+}
+
+// Strict signed LEB128: no value longer than its type needs, every value in
+// range and the stream used up exactly.
+template<typename T>
+bool DecodeLeb128(std::span<const unsigned char> in, std::span<T> out) {
+    constexpr int max_shift = 7 * static_cast<int>((8 * sizeof(T) + 6) / 7);
+    size_t p = 0;
+    for (T & value : out) {
+        int64_t decoded = 0;
         int shift = 0;
         unsigned byte = 0;
         do {
-            if (p == end || shift == 21)
+            if (p == in.size() || shift == max_shift)
                 return false;
-            byte = *p++;
-            value |= static_cast<int32_t>(byte & 0x7f) << shift;
+            byte = in[p++];
+            decoded |= static_cast<int64_t>(byte & 0x7f) << shift;
             shift += 7;
         } while (byte & 0x80);
         if (byte & 0x40)
-            value -= int32_t{1} << shift;
-        if (value < INT16_MIN || value > INT16_MAX)
+            decoded -= int64_t{1} << shift;
+        if (decoded < std::numeric_limits<T>::min() || decoded > std::numeric_limits<T>::max())
             return false;
-        if constexpr (Store)
-            out[i] = static_cast<acc_t>(value);
+        value = static_cast<T>(decoded);
     }
-    return p == end;
+    return p == in.size();
 }
 
-void Activate(const unsigned char * payload, size_t leb_size, int l1_shift, int l2_shift) {
-    // Ahead of the copy, because that is what first faults these pages in and
-    // MADV_HUGEPAGE only steers the allocation of pages not yet present.
-    enyo::request_huge_pages(input_weights);
+class PayloadReader {
+public:
+    explicit PayloadReader(std::span<const unsigned char> bytes) : bytes_(bytes) {}
 
-    const unsigned char * p = payload;
-    const auto take = [&p](void * dest, size_t bytes) {
-        std::memcpy(dest, p, bytes);
-        p += bytes;
-    };
-    p += LEB_SIZE_BYTES;
-    DecodeInputWeights<true>(p, p + leb_size, input_weights);
-    p += leb_size;
-    acc_t * threat_rows = input_weights + INPUT_WEIGHT_COUNT;
-    for (size_t i = 0; i < THREAT_WEIGHT_BYTES; ++i)
-        threat_rows[i] = static_cast<int8_t>(p[i]);
-    p += THREAT_WEIGHT_BYTES;
-    take(input_biases, INPUT_BIAS_BYTES);
-    std::array<int8_t, N_L1 * N_L2> l1_weights;
-    take(l1_weights.data(), L1_WEIGHT_BYTES);
-    take(L1_BIASES, L1_BIAS_BYTES);
-    take(INT_L2_WEIGHTS, L2_WEIGHT_BYTES);
-    take(INT_L2_SQUARED_WEIGHTS, L2_SQUARED_WEIGHT_BYTES);
-    take(INT_L2_BIASES, L2_BIAS_BYTES);
-    take(INT_OUTPUT_WEIGHTS, OUTPUT_WEIGHT_BYTES);
-    take(INT_OUTPUT_BIASES, OUTPUT_BIAS_BYTES);
-    take(INT_SKIP_WEIGHTS, SKIP_WEIGHT_BYTES);
+    size_t remaining() const { return bytes_.size() - offset_; }
+    const std::string & error() const { return error_; }
 
-    for (size_t i = 0; i < l1_weights.size(); ++i)
-        L1_WEIGHTS_SPARSE[WeightIdxScrambled(i)] = l1_weights[i];
+    template<typename T, size_t N>
+    bool Raw(std::span<T, N> out, std::string_view section) {
+        if (out.size_bytes() > remaining())
+            return Fail(std::format("net payload is truncated in {}", section));
+        std::memcpy(out.data(), bytes_.data() + offset_, out.size_bytes());
+        offset_ += out.size_bytes();
+        return true;
+    }
 
-    ShuffleInputLayout(N_FEATURES);
-    INT_L1_SHIFT = l1_shift;
-    INT_L2_SHIFT = l2_shift;
-    INPUT_WEIGHTS = input_weights;
-    INPUT_BIASES = input_biases;
-    ++NETWORK_GENERATION;
-}
+    template<typename T>
+    bool Value(T & value, std::string_view section) {
+        return Raw(std::span<T, 1>(&value, 1), section);
+    }
+
+    template<typename T>
+    bool Leb128(std::span<T> out, std::string_view section) {
+        uint32_t size = 0;
+        if (!Value(size, section))
+            return false;
+        if (size > remaining())
+            return Fail(std::format("net payload is truncated in {}", section));
+        if (!DecodeLeb128(bytes_.subspan(offset_, size), out))
+            return Fail(std::format("invalid LEB128 in {}", section));
+        offset_ += size;
+        return true;
+    }
+
+private:
+    bool Fail(std::string message) {
+        error_ = std::move(message);
+        return false;
+    }
+
+    std::span<const unsigned char> bytes_;
+    size_t offset_ = 0;
+    std::string error_;
+};
 
 } // namespace
 
@@ -250,8 +215,6 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
     const auto metadata_size = ReadLE<uint32_t>(data + 16);
     const auto payload_size = ReadLE<uint32_t>(data + 20);
     const auto checksum = ReadLE<uint64_t>(data + 24);
-    const int l1_shift = data[32];
-    const int l2_shift = data[33];
 
     if (version != NET_FORMAT_VERSION)
         return {LoadStatus::invalid, std::format("unsupported net format version {}", version)};
@@ -261,12 +224,6 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
     if (architecture > ARCHITECTURE)
         return {LoadStatus::invalid, std::format(
             "net architecture {} is newer than this build (supports {})", architecture, ARCHITECTURE)};
-    if (payload_size < LEB_SIZE_BYTES + MIN_LEB_BYTES + FIXED_BYTES
-        || payload_size > LEB_SIZE_BYTES + MAX_LEB_BYTES + FIXED_BYTES)
-        return {LoadStatus::invalid, std::format(
-            "net payload is {} bytes, architecture {} needs {} to {}", payload_size, ARCHITECTURE,
-            LEB_SIZE_BYTES + MIN_LEB_BYTES + FIXED_BYTES,
-            LEB_SIZE_BYTES + MAX_LEB_BYTES + FIXED_BYTES)};
     const uint64_t expected_size = uint64_t{NET_HEADER_SIZE} + metadata_size + payload_size;
     if (expected_size != size)
         return {LoadStatus::invalid, std::format(
@@ -275,24 +232,28 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
     const unsigned char * payload = data + NET_HEADER_SIZE + metadata_size;
     if (NetChecksum(payload, payload_size) != checksum)
         return {LoadStatus::invalid, "net checksum mismatch"};
-    for (size_t i = 34; i < NET_HEADER_SIZE; ++i)
+    for (size_t i = 32; i < NET_HEADER_SIZE; ++i)
         if (data[i] != 0)
             return {LoadStatus::invalid, "net header reserved bytes are not zero"};
-    if (l1_shift > 12 || l2_shift > 6)
+    if (payload_size < NET_LAYOUT_SIZE)
         return {LoadStatus::invalid, std::format(
-            "net integer shifts out of range (L1 {}, L2 {})", l1_shift, l2_shift)};
-    const auto leb_size = ReadLE<uint32_t>(payload);
-    if (uint64_t{LEB_SIZE_BYTES} + leb_size + FIXED_BYTES != payload_size)
+            "net payload is {} bytes, too small for the layout block", payload_size)};
+    const NetLayout layout = ReadLayout(payload);
+    if (layout != SUPPORTED_LAYOUT)
         return {LoadStatus::invalid, std::format(
-            "net LEB128 size {} does not match the payload size {}", leb_size, payload_size)};
-    const unsigned char * leb = payload + LEB_SIZE_BYTES;
-    if (!DecodeInputWeights<false>(leb, leb + leb_size, nullptr))
-        return {LoadStatus::invalid, "invalid LEB128 input weights"};
+            "unsupported layout {} (this build supports {})",
+            FormatLayout(layout), FormatLayout(SUPPORTED_LAYOUT))};
+
+    auto model = std::make_unique<NNUE::Stockfish::Model>();
+    const auto loaded = model->LoadArchitecture26(
+        {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
+    if (loaded.status != LoadStatus::loaded)
+        return loaded;
 
     loaded_metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE),
                                      metadata_size});
-    Activate(payload, leb_size, l1_shift, l2_shift);
-    return {LoadStatus::loaded, {}};
+    NNUE::Stockfish::Activate(std::move(model));
+    return loaded;
 }
 
 NNUE::LoadResult LoadEnyoNetwork(const char * path) {
@@ -342,3 +303,46 @@ const NetMetadata & LoadedNetMetadata() {
 }
 
 } // namespace Network
+
+namespace NNUE::Stockfish {
+
+LoadResult Model::LoadArchitecture26(std::span<const unsigned char> weights) {
+    constexpr size_t halfka_rows = HalfKAv2Hm::dimensions;
+    constexpr size_t threat_rows = FullThreats::dimensions;
+    static_assert(Network::SUPPORTED_LAYOUT.hidden == hidden_size
+        && Network::SUPPORTED_LAYOUT.psqt_buckets == output_buckets
+        && Network::SUPPORTED_LAYOUT.stacks == output_buckets);
+
+    feature_variant_ = FeatureVariant::current;
+    halfka_weights_.resize(halfka_rows * hidden_size);
+    halfka_psqt_weights_.resize(halfka_rows * output_buckets);
+    threat_weights_.resize(threat_rows * hidden_size);
+    threat_psqt_weights_.resize(threat_rows * output_buckets);
+
+    Network::PayloadReader in(weights);
+    const auto invalid = [&in] { return LoadResult{LoadStatus::invalid, in.error()}; };
+    if (!in.Raw(std::span{biases_}, "feature biases")
+        || !in.Leb128(std::span{halfka_weights_}, "HalfKA weights")
+        || !in.Leb128(std::span{halfka_psqt_weights_}, "HalfKA PSQT weights")
+        || !in.Raw(std::span{threat_weights_}, "threat weights")
+        || !in.Leb128(std::span{threat_psqt_weights_}, "threat PSQT weights"))
+        return invalid();
+
+    std::array<int8_t, 32 * 1024> fc0_rows;
+    for (LayerStack & layer : layers_) {
+        if (!in.Raw(std::span{layer.fc0_biases}, "fc0 biases")
+            || !in.Raw(std::span{fc0_rows}, "fc0 weights")
+            || !in.Raw(std::span{layer.fc1_biases}, "fc1 biases")
+            || !in.Raw(std::span{layer.fc1_weights}, "fc1 weights")
+            || !in.Value(layer.fc2_bias, "fc2 bias")
+            || !in.Raw(std::span{layer.fc2_weights}, "fc2 weights"))
+            return invalid();
+        SetFc0Weights(layer, fc0_rows);
+    }
+    if (in.remaining() != 0)
+        return {LoadStatus::invalid, std::format(
+            "net payload has {} bytes after the last layer stack", in.remaining())};
+    return {LoadStatus::loaded, {}};
+}
+
+} // namespace NNUE::Stockfish

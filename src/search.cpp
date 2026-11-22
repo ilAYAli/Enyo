@@ -9,7 +9,6 @@
 #include <unistd.h>
 
 #include "nnue.hpp"
-#include "nnue/enyo/enyo_halfka_model.hpp"
 #include "probe.hpp"
 #include "types.hpp"
 #include "uci.hpp"
@@ -268,7 +267,7 @@ std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const 
 // reason to prefer the captures and pawn moves that reset the clock — it
 // shuffles until a tablebase or the 50-move rule intervenes.
 //
-// Applied here rather than inside the evaluators because Net::Evaluate2 caches
+// Applied here rather than inside the evaluator because Net::Evaluate caches
 // by board hash, and the hash does not cover the halfmove clock: a scaled value
 // in that cache would be replayed at the wrong clock. ss->static_eval is stack
 // state and the TT stores no static eval, so nothing else re-reads this across
@@ -342,11 +341,7 @@ Value evaluate(Board & b, NNUE::Net * nnue)
 {
     if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
         return scale_by_halfmove_clock(b, known);
-    if (NNUE::Stockfish::Enabled())
-        return scale_by_halfmove_clock(
-            b, static_cast<Value>(nnue->EvaluateStockfish(b)));
-    auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
-    return scale_by_halfmove_clock(b, score);
+    return scale_by_halfmove_clock(b, static_cast<Value>(nnue->Evaluate(b)));
 }
 
 template <Color Us, NodeType Node>
@@ -1078,14 +1073,12 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
             int R = cfgmgr.nmp_base
                   + std::min(4, depth / cfgmgr.nmp_depth_div)
                   + std::min(Value(3), (ss->eval - beta) / cfgmgr.nmp_eval_div);
-            if (NNUE::Stockfish::Enabled())
-                worker.si.nnue.push(b);
+            worker.si.nnue.push(b);
             apply_null_move<Us>(b);
             auto nullscore = -negamax<Them, NodeType::NonPV>(depth -R, worker, ss + 1, -beta, -beta + 1);
             ss->move = Move{};
             revert_null_move<Us>(b);
-            if (NNUE::Stockfish::Enabled())
-                worker.si.nnue.pop();
+            worker.si.nnue.pop();
 
             if (nullscore >= beta) {
                 // Unproven mate scores from the reduced null search are

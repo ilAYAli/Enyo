@@ -20,10 +20,10 @@ It has been developed over several years — predating the generative-AI era.
 ## Evaluation
 
 The default evaluator is Enyo's own NNUE, embedded in the binary from
-`net/default.nn` (Enyo net format 1, architecture 25): HalfKA inputs over 32
-king buckets plus FullThreats inputs feed a 1024-wide accumulator per side,
-followed by an integer 2048->16->32->1 head with 8 material output buckets.
-It is trained from scratch; training uses self-play/generated positions and
+`net/default.nn` (Enyo net format 1, architecture 26): HalfKAv2_hm plus
+FullThreats inputs feed a 1024-wide accumulator per side with 8 PSQT outputs,
+followed by a pairwise clipped product and 8 layer stacks chosen by piece count
+(1024->32->32->1). It is trained from scratch; training uses self-play/generated positions and
 binpack datasets, with Stockfish used only as a labeling oracle.
 
 The `nnue_file` option also loads Stockfish NNUE files with HalfKAv2_hm inputs
@@ -70,8 +70,8 @@ H1 indexed: white king = 3, black king = 59
 - Move ordering using transposition-table moves, tactical ordering, killer
   moves, countermoves, history, and continuation history.
 - Syzygy WDL/DTZ probing through Pyrrhic when tablebases are enabled.
-- Native NNUE evaluation (HalfKA + FullThreats inputs); Stockfish NNUE files
-  can be loaded instead.
+- Native NNUE evaluation (HalfKAv2_hm + FullThreats inputs, layer stacks);
+  Stockfish NNUE files can be loaded instead.
 
 ## Build
 

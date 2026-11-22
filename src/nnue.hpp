@@ -1,13 +1,10 @@
 #pragma once
 #include "types.hpp"
-#include "nnue/enyo/enyo_halfka_model.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
 
-#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 namespace enyo {
@@ -23,7 +20,7 @@ struct Net {
         uint8_t valid {};
     };
 
-    // Direct-mapped hash-indexed Evaluate2 cache. Sizing is identity-safe: it
+    // Direct-mapped hash-indexed Evaluate cache. Sizing is identity-safe: it
     // only changes whether a Propagate runs, not its result, so the node
     // signature is the same at every size.
     //
@@ -41,45 +38,31 @@ struct Net {
     //   depth 16, N=1: 10134 -> 10028 (1.1%) N=24: 20747 -> 20415 (1.6%)
     // Retune if L3 differs much from 64 MB.
     static constexpr size_t network_eval_cache_size = 1 << 18;
-    static constexpr size_t accumulator_stack_size = 512;
+    static constexpr size_t max_ply = 512;
 
-    size_t currentAccumulator = 0;
+    size_t ply = 0;
 
-    std::vector<Network::Accumulator> network_accumulator_stack;
-    std::array<Network::AccumulatorKingState, 2 * 2 * Network::N_KING_BUCKETS> network_refresh_table;
     std::vector<NetworkEvalCacheEntry> network_eval_cache;
-    Stockfish::State stockfish_state;
-    uint64_t network_refresh_generation = 0;
-    uint64_t network_eval_cache_generation = 0;
-    uint64_t stockfish_eval_cache_generation = 0;
+    Stockfish::State state;
+    uint64_t eval_cache_generation = 0;
     void ensure_eval_cache_current();
 
     Net();
 
-    // The native network marks the move on the child accumulator and applies
-    // it on demand, so a push only advances the stack; Stockfish snapshots
-    // its own state.
     inline void push(const enyo::Board & board) {
         if (Stockfish::Enabled())
-            stockfish_state.Prepare(board, currentAccumulator);
-        currentAccumulator++;
-        assert(currentAccumulator < accumulator_stack_size
-            && "currentAccumulator >= accumulator_stack_size");
+            state.Prepare(board, ply);
+        ply++;
+        assert(ply < max_ply && "ply >= max_ply");
     }
     inline void pop() {
-        assert(currentAccumulator > 0 && "currentAccumulator < 0");
-        currentAccumulator--;
+        assert(ply > 0 && "ply < 0");
+        ply--;
     }
 
-    void refresh(enyo::Board &board);
-    void refresh_network(enyo::Board &board);
-    void refresh_network(enyo::Board &board, enyo::Color side);
+    void refresh();
 
-    void mark_network_move(enyo::Move move, enyo::square_t captured_square);
-    void ensure_network(enyo::Board &board);
-
-    int Evaluate2(enyo::Board &board, enyo::Color side);
-    int EvaluateStockfish(const enyo::Board & board);
+    int Evaluate(const enyo::Board & board);
 };
 
 // The build-time INCBIN blob of net/default.nn (a format-1 Enyo net).

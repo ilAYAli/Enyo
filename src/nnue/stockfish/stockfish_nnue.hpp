@@ -12,8 +12,11 @@ class Board;
 
 namespace NNUE::Stockfish {
 
+class Model;
+
 LoadResult LoadNetwork(const char * path);
-void Disable();
+// Makes `model` the active evaluator; native nets load through this too.
+void Activate(std::unique_ptr<Model> model);
 bool Enabled();
 bool UsesPawnPairs();
 uint64_t Generation();

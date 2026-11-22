@@ -136,12 +136,7 @@ bool ReadLayer(BinaryReader & reader, LayerStack & layer, std::string & error)
         error = reader.error();
         return false;
     }
-    for (size_t output = 0; output < 32; ++output)
-        for (size_t input = 0; input < 1024; ++input) {
-            const size_t source = output * 1024 + input;
-            const size_t destination = (input / 4) * 32 * 4 + output * 4 + input % 4;
-            layer.fc0_weights_sparse[destination] = fc0_weights[source];
-        }
+    SetFc0Weights(layer, fc0_weights);
 
     for (int32_t & bias : layer.fc1_biases)
         if (!reader.read_little_endian(bias, "fc1 bias")) {
@@ -355,6 +350,14 @@ void AddWrapped(int16_t & destination, int value) {
 }
 
 } // namespace
+
+void SetFc0Weights(LayerStack & layer, std::span<const int8_t, 32 * 1024> rows) {
+    for (size_t output = 0; output < 32; ++output)
+        for (size_t input = 0; input < 1024; ++input) {
+            const size_t destination = (input / 4) * 32 * 4 + output * 4 + input % 4;
+            layer.fc0_weights_sparse[destination] = rows[output * 1024 + input];
+        }
+}
 
 uint32_t FeatureTransformerHash() {
     uint32_t hash = RotateLeft(FullThreats::hash_value) ^ HalfKAv2Hm::hash_value;

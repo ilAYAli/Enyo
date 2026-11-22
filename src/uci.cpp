@@ -32,7 +32,6 @@
 #include "eventlog.hpp"
 #include "probe.hpp"
 #include "nnue.hpp"
-#include "nnue/enyo/enyo_halfka_model.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
 #include "pgn.hpp"
@@ -174,18 +173,9 @@ std::string proven_path(const fs::path & path)
     return ec ? path.string() : result.lexically_normal().string();
 }
 
-// Static evaluation for the side to move through whichever evaluator the
-// search is using: the native network or a Stockfish network.
 Value active_static_eval(Board & b, NNUE::Net & nnue)
 {
-    if (NNUE::Stockfish::Enabled())
-        return static_cast<Value>(nnue.EvaluateStockfish(b));
-    return static_cast<Value>(nnue.Evaluate2(b, b.side));
-}
-
-bool evaluator_loaded()
-{
-    return Network::enabled || NNUE::Stockfish::Enabled();
+    return static_cast<Value>(nnue.Evaluate(b));
 }
 
 // Shown even without debug logging, unlike ucilog's other info strings.
@@ -215,8 +205,6 @@ void load_embedded_default_eval()
     const auto   size = NNUE::EmbeddedNetworkSize();
     const auto enyo = Network::LoadEnyoNetwork(data, size);
     if (enyo.status == NNUE::LoadStatus::loaded) {
-        NNUE::Stockfish::Disable();
-        Network::enabled = true;
         log_native_net(std::format("source=embedded sha256={}",
             sha256_bytes({data, data + size})));
         return;
@@ -235,7 +223,7 @@ bool reject_eval_file(const std::string & path, std::string_view reason)
     print_info(std::format(
         "info string ERROR: nnue_file '{}': {}; keeping the current net\n",
         path, reason), eventlog::Log::error);
-    if (!evaluator_loaded())
+    if (!NNUE::Stockfish::Enabled())
         load_embedded_default_eval();
     return false;
 }
@@ -270,8 +258,6 @@ bool load_eval_file(const std::string & value)
 
     const auto enyo = Network::LoadEnyoNetwork(path.c_str());
     if (enyo.status == NNUE::LoadStatus::loaded) {
-        NNUE::Stockfish::Disable();
-        Network::enabled = true;
         log_native_net(std::format("path='{}'{} sha256={}", path, realpath_suffix, *sha256));
         return true;
     }
@@ -280,7 +266,6 @@ bool load_eval_file(const std::string & value)
 
     const auto stockfish = NNUE::Stockfish::LoadNetwork(path.c_str());
     if (stockfish.status == NNUE::LoadStatus::loaded) {
-        Network::enabled = false;
         ucilog(
             "info string evaluator=stockfish-nnue path='{}'{} sha256={} feature_set=HalfKAv2_hm+FullThreats{} hidden=1024 output_buckets=8 description='{}'\n",
             path, realpath_suffix, *sha256,
@@ -596,18 +581,15 @@ int Uci::operator()(const std::string& command)
             ensure_eval_loaded();
             SearchInfo si(b, 1);
             const auto inc = active_static_eval(b, si.nnue);
-            si.nnue.refresh(si.board);
+            si.nnue.refresh();
             const auto full = active_static_eval(b, si.nnue);
             std::print("nnue inc {} full {}\n", inc, full);
         } else if (token == "evalnet") {
-            // Native network evaluation from fresh accumulators, bypassing the
-            // incremental path: a cross-check for `eval`.
+            // Network evaluation from fresh accumulators, bypassing the
+            // incremental path and the eval cache: a cross-check for `eval`.
             ensure_eval_loaded();
-            if (!Network::enabled) {
-                std::print("evalnet error: the active net is not an Enyo net\n");
-                return 0;
-            }
-            std::print("evalnet {} cp (stm={})\n", Network::EvaluateFromScratch(b),
+            NNUE::Stockfish::State fresh;
+            std::print("evalnet {} cp (stm={})\n", fresh.Evaluate(b, 0),
                        b.side == white ? "white" : "black");
         } else if (token == "pgn") {
             pgn();
@@ -937,7 +919,7 @@ void Uci::go(std::istringstream & iss)
     si.starttime = std::chrono::high_resolution_clock::now();
     const auto alloc = handle_time_management(b, si);
     si.board = b;
-    si.nnue.refresh(si.board);
+    si.nnue.refresh();
 
     std::print(
         "info string threads:{},soft:{},hard:{},movetime:{},wtime:{},btime:{},"

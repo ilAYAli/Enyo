@@ -33,7 +33,7 @@ struct SearchInfo {
         : board(b)
         , depth(d)
     {
-        nnue.refresh(board);
+        nnue.refresh();
     }
     SearchInfo() = default;
 

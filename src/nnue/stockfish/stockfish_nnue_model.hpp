@@ -8,7 +8,9 @@
 #include "stockfish_types.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,10 @@ struct LayerStack {
     std::array<int8_t, 128> fc2_weights{};
 };
 
+// Stores fc0 weights given as [output][input] rows in the order AffineFc0
+// reads them.
+void SetFc0Weights(LayerStack & layer, std::span<const int8_t, 32 * 1024> rows);
+
 // One node's accumulator changes for one feature family.
 // Only [0, *_size) is ever read, so the arrays are left uninitialised: zeroing
 // them cost 2 KB of stores per list on every evaluated node.
@@ -51,6 +57,9 @@ struct FeatureDeltaList {
 class Model {
 public:
     LoadResult Load(const char * path);
+    // The weights of a native architecture-26 net, after its layout block.
+    // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
+    LoadResult LoadArchitecture26(std::span<const unsigned char> weights);
 
     void GetThreatFeatures(
         const enyo::Board & board,
