@@ -2,14 +2,14 @@
 // Feature indexing and the king-bucket layout derive from Berserk (GPL-3.0),
 // adapted to Enyo's square and piece conventions.
 //
-// Architecture 24: HalfKA input with 32 king buckets x 12 piece channels,
-// 1024 hidden (factoriser merged), L1 2048->16 int8, mixed relu/squared
-// activation, integer dense L2 16->32 and output 32->1 with an L2-output skip,
-// 8 material output buckets.
+// Architecture 25: HalfKA input with 32 king buckets x 12 piece channels plus
+// Stockfish FullThreats input (threat rows after the HalfKA rows, incremental
+// threat updates), 1024 hidden (factoriser merged), L1 2048->16 int8, mixed
+// relu/squared activation, integer dense L2 16->32 and output 32->1 with an
+// L2-output skip, 8 material output buckets.
 //
-// The FullThreats input path (FULL_THREATS_ENABLED, threat rows after the
-// HalfKA rows, incremental threat updates) is kept for the next architecture;
-// no architecture-24 net enables it.
+// FULL_THREATS_ENABLED is set by every architecture-25 load; the mock weights
+// installed through SetWeights() run without threats.
 
 #include "nnue/stockfish/full_threats.hpp"
 #include "types.hpp"
@@ -32,7 +32,7 @@ namespace enyo { class Board; }
 
 namespace Network {
 
-inline constexpr uint32_t ARCHITECTURE  = 24;
+inline constexpr uint32_t ARCHITECTURE  = 25;
 inline constexpr int N_KING_BUCKETS     = 32;
 inline constexpr int N_PIECE_TYPES      = 12;               // 6 types x 2 colors
 inline constexpr int N_SQUARES          = 64;

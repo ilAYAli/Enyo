@@ -1,8 +1,8 @@
-// Format-1 net container, architecture 24 (all little-endian):
+// Format-1 net container, architecture 25 (all little-endian):
 //
 //   0   char[8] "ENYONNUE"
 //   8   u32 format_version = 1
-//   12  u32 architecture   = 24
+//   12  u32 architecture   = 25
 //   16  u32 metadata_size
 //   20  u32 payload_size
 //   24  u64 FNV-1a-64 of the payload over 8-byte little-endian words, then
@@ -10,7 +10,10 @@
 //   32  u8 int_l1_shift, u8 int_l2_shift, u8[6] zero
 //   40  metadata: "key=value\n" lines (name, trained; unknown keys ignored)
 //   ..  payload, nothing after it:
-//         input weights  i16[N_BASE_FEATURES][N_HIDDEN]
+//         u32 leb_size
+//         input weights  i16[N_BASE_FEATURES][N_HIDDEN] as signed LEB128,
+//                        one varint per value, leb_size bytes
+//         threat weights i8[N_THREAT_FEATURES][N_HIDDEN] (FullThreats index)
 //         input biases   i16[N_HIDDEN]
 //         L1 weights     i8[N_L2][N_L1]
 //         L1 biases      i32[N_L2]
@@ -45,7 +48,8 @@ alignas(64) acc_t input_weights[N_FEATURES * N_HIDDEN];
 alignas(64) acc_t input_biases[N_HIDDEN];
 NetMetadata loaded_metadata;
 
-constexpr size_t INPUT_WEIGHT_BYTES = sizeof(acc_t) * N_BASE_FEATURES * N_HIDDEN;
+constexpr size_t INPUT_WEIGHT_COUNT = size_t{N_BASE_FEATURES} * N_HIDDEN;
+constexpr size_t THREAT_WEIGHT_BYTES = sizeof(int8_t) * N_THREAT_FEATURES * N_HIDDEN;
 constexpr size_t INPUT_BIAS_BYTES = sizeof(acc_t) * N_HIDDEN;
 constexpr size_t L1_WEIGHT_BYTES = sizeof(int8_t) * N_L1 * N_L2;
 constexpr size_t L1_BIAS_BYTES = sizeof(int32_t) * N_L2;
@@ -55,10 +59,14 @@ constexpr size_t L2_BIAS_BYTES = sizeof(INT_L2_BIASES);
 constexpr size_t OUTPUT_WEIGHT_BYTES = sizeof(INT_OUTPUT_WEIGHTS);
 constexpr size_t OUTPUT_BIAS_BYTES = sizeof(INT_OUTPUT_BIASES);
 constexpr size_t SKIP_WEIGHT_BYTES = sizeof(INT_SKIP_WEIGHTS);
-constexpr size_t PAYLOAD_BYTES = INPUT_WEIGHT_BYTES + INPUT_BIAS_BYTES
+constexpr size_t LEB_SIZE_BYTES = sizeof(uint32_t);
+constexpr size_t FIXED_BYTES = THREAT_WEIGHT_BYTES + INPUT_BIAS_BYTES
     + L1_WEIGHT_BYTES + L1_BIAS_BYTES + L2_WEIGHT_BYTES + L2_SQUARED_WEIGHT_BYTES
     + L2_BIAS_BYTES + OUTPUT_WEIGHT_BYTES + OUTPUT_BIAS_BYTES + SKIP_WEIGHT_BYTES;
-static_assert(PAYLOAD_BYTES == 50'369'248);
+static_assert(FIXED_BYTES == 61'280'992);
+// An int16 needs at most three signed-LEB128 bytes.
+constexpr size_t MIN_LEB_BYTES = INPUT_WEIGHT_COUNT;
+constexpr size_t MAX_LEB_BYTES = 3 * INPUT_WEIGHT_COUNT;
 
 template<typename T>
 T ReadLE(const unsigned char * p) {
@@ -154,7 +162,33 @@ void ShuffleInputLayout(size_t feature_rows) {
 #endif
 }
 
-void Activate(const unsigned char * payload, int l1_shift, int l2_shift) {
+// Strict signed LEB128: at most three bytes per value, the value must fit an
+// int16 and the stream must end exactly after the last value. Store = false
+// validates without touching the active weights.
+template<bool Store>
+bool DecodeInputWeights(const unsigned char * p, const unsigned char * end, acc_t * out) {
+    for (size_t i = 0; i < INPUT_WEIGHT_COUNT; ++i) {
+        int32_t value = 0;
+        int shift = 0;
+        unsigned byte = 0;
+        do {
+            if (p == end || shift == 21)
+                return false;
+            byte = *p++;
+            value |= static_cast<int32_t>(byte & 0x7f) << shift;
+            shift += 7;
+        } while (byte & 0x80);
+        if (byte & 0x40)
+            value -= int32_t{1} << shift;
+        if (value < INT16_MIN || value > INT16_MAX)
+            return false;
+        if constexpr (Store)
+            out[i] = static_cast<acc_t>(value);
+    }
+    return p == end;
+}
+
+void Activate(const unsigned char * payload, size_t leb_size, int l1_shift, int l2_shift) {
     // Ahead of the copy, because that is what first faults these pages in and
     // MADV_HUGEPAGE only steers the allocation of pages not yet present.
     enyo::request_huge_pages(input_weights);
@@ -164,7 +198,13 @@ void Activate(const unsigned char * payload, int l1_shift, int l2_shift) {
         std::memcpy(dest, p, bytes);
         p += bytes;
     };
-    take(input_weights, INPUT_WEIGHT_BYTES);
+    p += LEB_SIZE_BYTES;
+    DecodeInputWeights<true>(p, p + leb_size, input_weights);
+    p += leb_size;
+    acc_t * threat_rows = input_weights + INPUT_WEIGHT_COUNT;
+    for (size_t i = 0; i < THREAT_WEIGHT_BYTES; ++i)
+        threat_rows[i] = static_cast<int8_t>(p[i]);
+    p += THREAT_WEIGHT_BYTES;
     take(input_biases, INPUT_BIAS_BYTES);
     std::array<int8_t, N_L1 * N_L2> l1_weights;
     take(l1_weights.data(), L1_WEIGHT_BYTES);
@@ -179,10 +219,10 @@ void Activate(const unsigned char * payload, int l1_shift, int l2_shift) {
     for (size_t i = 0; i < l1_weights.size(); ++i)
         L1_WEIGHTS_SPARSE[WeightIdxScrambled(i)] = l1_weights[i];
 
-    ShuffleInputLayout(N_BASE_FEATURES);
+    ShuffleInputLayout(N_FEATURES);
     INT_L1_SHIFT = l1_shift;
     INT_L2_SHIFT = l2_shift;
-    FULL_THREATS_ENABLED = false;
+    FULL_THREATS_ENABLED = true;
     INPUT_WEIGHTS = input_weights;
     INPUT_BIASES = input_biases;
     ++NETWORK_GENERATION;
@@ -225,10 +265,12 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
     if (architecture > ARCHITECTURE)
         return {LoadStatus::invalid, std::format(
             "net architecture {} is newer than this build (supports {})", architecture, ARCHITECTURE)};
-    if (payload_size != PAYLOAD_BYTES)
+    if (payload_size < LEB_SIZE_BYTES + MIN_LEB_BYTES + FIXED_BYTES
+        || payload_size > LEB_SIZE_BYTES + MAX_LEB_BYTES + FIXED_BYTES)
         return {LoadStatus::invalid, std::format(
-            "net payload is {} bytes, architecture {} needs {}",
-            payload_size, ARCHITECTURE, PAYLOAD_BYTES)};
+            "net payload is {} bytes, architecture {} needs {} to {}", payload_size, ARCHITECTURE,
+            LEB_SIZE_BYTES + MIN_LEB_BYTES + FIXED_BYTES,
+            LEB_SIZE_BYTES + MAX_LEB_BYTES + FIXED_BYTES)};
     const uint64_t expected_size = uint64_t{NET_HEADER_SIZE} + metadata_size + payload_size;
     if (expected_size != size)
         return {LoadStatus::invalid, std::format(
@@ -243,10 +285,17 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
     if (l1_shift > 12 || l2_shift > 6)
         return {LoadStatus::invalid, std::format(
             "net integer shifts out of range (L1 {}, L2 {})", l1_shift, l2_shift)};
+    const auto leb_size = ReadLE<uint32_t>(payload);
+    if (uint64_t{LEB_SIZE_BYTES} + leb_size + FIXED_BYTES != payload_size)
+        return {LoadStatus::invalid, std::format(
+            "net LEB128 size {} does not match the payload size {}", leb_size, payload_size)};
+    const unsigned char * leb = payload + LEB_SIZE_BYTES;
+    if (!DecodeInputWeights<false>(leb, leb + leb_size, nullptr))
+        return {LoadStatus::invalid, "invalid LEB128 input weights"};
 
     loaded_metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE),
                                      metadata_size});
-    Activate(payload, l1_shift, l2_shift);
+    Activate(payload, leb_size, l1_shift, l2_shift);
     return {LoadStatus::loaded, {}};
 }
 

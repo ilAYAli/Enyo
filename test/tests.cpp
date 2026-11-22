@@ -1996,7 +1996,7 @@ TEST(network_loader, embedded_default_is_format_1) {
     ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
     EXPECT_EQ(Network::NETWORK_GENERATION, generation + 1);
     EXPECT_EQ(Network::INPUT_WEIGHTS != nullptr, true);
-    EXPECT_FALSE(Network::FULL_THREATS_ENABLED);
+    EXPECT_TRUE(Network::FULL_THREATS_ENABLED);
 }
 
 TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
@@ -2032,12 +2032,12 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     expect_invalid(bytes, "unsupported net format version 2");
 
     bytes = good;
-    patch_u32(bytes, 12, 23);
-    expect_invalid(bytes, "net architecture 23 is too old (this build supports 24)");
+    patch_u32(bytes, 12, 24);
+    expect_invalid(bytes, "net architecture 24 is too old (this build supports 25)");
 
     bytes = good;
-    patch_u32(bytes, 12, 25);
-    expect_invalid(bytes, "net architecture 25 is newer than this build (supports 24)");
+    patch_u32(bytes, 12, 26);
+    expect_invalid(bytes, "net architecture 26 is newer than this build (supports 25)");
 
     bytes = good;
     bytes[bytes.size() / 2] ^= 0x40;
@@ -2054,7 +2054,45 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     bytes = good;
     patch_u32(bytes, 20, 1234);
-    expect_invalid(bytes, "net payload is 1234 bytes, architecture 24 needs 50369248");
+    expect_invalid(bytes,
+        "net payload is 1234 bytes, architecture 25 needs 86446820 to 136778468");
+
+    uint32_t metadata_size = 0;
+    std::memcpy(&metadata_size, good.data() + 16, sizeof(metadata_size));
+    const size_t payload = 40 + metadata_size;
+    uint32_t leb_size = 0;
+    std::memcpy(&leb_size, good.data() + payload, sizeof(leb_size));
+    const auto reseal = [&](std::vector<unsigned char> & net) {
+        const uint64_t checksum = Network::NetChecksum(net.data() + payload, net.size() - payload);
+        std::memcpy(net.data() + 24, &checksum, sizeof(checksum));
+    };
+
+    bytes = good;
+    patch_u32(bytes, payload, leb_size + 1);
+    reseal(bytes);
+    expect_invalid(bytes, std::format("net LEB128 size {} does not match the payload size {}",
+                                      leb_size + 1, good.size() - payload));
+
+    // A continuation bit on the last LEB128 byte runs the final value off the
+    // end of the stream.
+    bytes = good;
+    bytes[payload + 4 + leb_size - 1] |= 0x80;
+    reseal(bytes);
+    expect_invalid(bytes, "invalid LEB128 input weights");
+
+    // Four-byte varints cannot encode an int16.
+    bytes = good;
+    std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(payload + 4), 4, 0x80);
+    reseal(bytes);
+    expect_invalid(bytes, "invalid LEB128 input weights");
+
+    // 0x80 0x80 0x02 is 32768, outside int16.
+    bytes = good;
+    bytes[payload + 4] = 0x80;
+    bytes[payload + 5] = 0x80;
+    bytes[payload + 6] = 0x02;
+    reseal(bytes);
+    expect_invalid(bytes, "invalid LEB128 input weights");
 
     bytes = good;
     bytes[33] = 7;
