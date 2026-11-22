@@ -968,7 +968,12 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
         // computing `improving`; none makes them fall through to ss-4.
         ss->eval = Value::none;
         ss->static_eval = Value::none;
-        depth++;
+        // Check extension, capped like the singular extension: a long
+        // non-repeating sequence of checks (queen endings) otherwise keeps
+        // full depth on every evasion and the tree grows without bound
+        // (bench position 15: 74M nodes at depth 11 with one tie order).
+        if (ss->ply < 2 * si.depth)
+            depth++;
         goto moves_loop;
     }
 
