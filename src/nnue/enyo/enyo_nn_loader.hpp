@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace Network {
@@ -25,6 +26,11 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size);
 
 // Metadata of the most recently loaded native network.
 const NetMetadata & LoadedNetMetadata();
+
+// Reads only the header and metadata of a format-1 net, without loading or
+// validating the weights. Empty when the bytes are not an Enyo net.
+std::optional<NetMetadata> PeekNetMetadata(const unsigned char * data, size_t size);
+std::optional<NetMetadata> PeekNetMetadata(const char * path);
 
 uint64_t NetChecksum(const unsigned char * data, size_t size);
 

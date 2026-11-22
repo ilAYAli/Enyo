@@ -319,6 +319,24 @@ NNUE::LoadResult LoadEnyoNetwork(const char * path) {
     return LoadEnyoNetwork(bytes.data(), bytes.size());
 }
 
+std::optional<NetMetadata> PeekNetMetadata(const unsigned char * data, size_t size) {
+    if (data == nullptr || size < NET_HEADER_SIZE || !HasMagic(data, size))
+        return std::nullopt;
+    const auto metadata_size = ReadLE<uint32_t>(data + 16);
+    if (metadata_size > size - NET_HEADER_SIZE)
+        return std::nullopt;
+    return ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE), metadata_size});
+}
+
+std::optional<NetMetadata> PeekNetMetadata(const char * path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return std::nullopt;
+    std::array<unsigned char, 4096> head{};
+    in.read(reinterpret_cast<char *>(head.data()), head.size());
+    return PeekNetMetadata(head.data(), static_cast<size_t>(in.gcount()));
+}
+
 const NetMetadata & LoadedNetMetadata() {
     return loaded_metadata;
 }

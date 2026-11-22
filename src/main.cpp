@@ -10,6 +10,8 @@
 #include "tt.hpp"
 #include "version.hpp"
 #include "eventlog.hpp"
+#include "nnue.hpp"
+#include "nnue/enyo/enyo_nn_loader.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -24,6 +26,25 @@
 
 
 using namespace enyo;
+
+// ", using enyo-23.0.0-rc7 trained 22/11-26" for a native net, empty
+// otherwise (Stockfish nets carry no name). The trained date is stored as
+// 2026-11-22T11:58Z.
+static std::string describe_native_net(const std::string & path)
+{
+    const auto metadata = path.empty()
+        ? Network::PeekNetMetadata(NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize())
+        : Network::PeekNetMetadata(path.c_str());
+    if (!metadata)
+        return {};
+    std::string text = " using net: " + (metadata->name.empty() ? std::string{"unnamed"} : metadata->name);
+    const auto & t = metadata->trained;
+    if (t.size() >= 10 && t[4] == '-' && t[7] == '-')
+        text += std::format(" trained {}/{}-{}", t.substr(8, 2), t.substr(5, 2), t.substr(2, 2));
+    else if (!t.empty())
+        text += " trained " + t;
+    return text;
+}
 
 namespace {
 
@@ -245,28 +266,31 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    std::print("id {}\n", g_version);
-
     if (!config_file_path.empty()) {
         if (!cfgmgr.load_config(config_file_path)) {
             std::print("error: failed to load config file: '{}'\n", config_file_path);
             return 1;
         }
-        std::print("Using config file: '{}'\n", config_file_path);
     } else {
         config_file_path = get_default_config_file_path();
         if (!config_file_path.empty() && !cfgmgr.load_config(config_file_path)) {
             std::print("error: failed to load config file: '{}'\n", config_file_path);
             return 1;
         }
-        if (!config_file_path.empty())
-            std::print("Using config file: '{}'\n", config_file_path);
     }
+
+    // After the config and --net are known, so the banner names the native net
+    // that will be used. Only the header is read; the net loads lazily as before.
+    const auto banner = g_version
+        + describe_native_net(net_file.empty() ? cfgmgr.nnue_file : net_file);
+    std::print("id {}\n", banner);
+    if (!config_file_path.empty())
+        std::print("Using config file: '{}'\n", config_file_path);
 
     eventlog::init();
     eventlog::log<eventlog::Log::info>(
         "loaded engine: {}\n", get_resolved_exe_name());
-    eventlog::log<eventlog::Log::info>("id {}\n", g_version);
+    eventlog::log<eventlog::Log::info>("id {}\n", banner);
 
     if (run_mode == RunMode::search_benchmark) {
         if (!fen.empty()) {
