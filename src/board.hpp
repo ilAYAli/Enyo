@@ -66,14 +66,8 @@ private:
 };
 
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE>
-static inline constexpr void set_piece(
-    Board & b,
-    PieceType pt,
-    square_t sq,
-    [[maybe_unused]] NNUE::Net * nnue,
-    [[maybe_unused]] square_t w_ksq = 0,
-    [[maybe_unused]] square_t b_ksq = 0)
+template <Color Us, bool UpdateZobrist>
+static inline constexpr void set_piece(Board & b, PieceType pt, square_t sq)
 {
     assert(pt != no_piece_type);
     assert(sq < square_nb);
@@ -92,20 +86,10 @@ static inline constexpr void set_piece(
                     __func__, Us, pt, sq2str(sq), before, b.hash, b.fen());
         }
     }
-
-    if constexpr (UpdateNNUE) {
-        nnue->updateAccumulator<true>(pt, Us, sq, w_ksq, b_ksq);
-    }
 }
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE>
-static inline constexpr void clr_piece(
-    Board & b,
-    PieceType pt,
-    square_t sq,
-    [[maybe_unused]] NNUE::Net * nnue,
-    [[maybe_unused]] square_t w_ksq = 0,
-    [[maybe_unused]] square_t b_ksq = 0)
+template <Color Us, bool UpdateZobrist>
+static inline constexpr void clr_piece(Board & b, PieceType pt, square_t sq)
 {
     assert(pt != no_piece_type);
     assert(sq < square_nb);
@@ -125,10 +109,6 @@ static inline constexpr void clr_piece(
             std::print("<{}> zobrist: {} {}@{} before: {:#018x} after: {:#018x}, fen: {}\n",
                     __func__, Us, pt, sq2str(sq), before, b.hash, b.fen());
         }
-    }
-    if constexpr (UpdateNNUE) {
-        assert(nnue && "NNUE::Net must be provided for NNUE update");
-        nnue->updateAccumulator<false>(pt, Us, sq, w_ksq, b_ksq);
     }
 }
 

@@ -18,6 +18,10 @@
 #include <filesystem>
 #include <string_view>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 
 using namespace enyo;
 
@@ -102,6 +106,15 @@ void apply_configured_uci_options(Uci & uci)
 // setoption name Ponder value false
 int main(int argc, char **argv)
 {
+#if defined(__GLIBC__)
+    // Every search builds a Net whose eval cache and accumulator stack take
+    // ~9 MB. glibc's default thresholds hand these out as fresh mmaps (or trim
+    // them off the heap again), so each search page-faults them back in: about
+    // 10% of bench NPS. Whether the dynamic threshold happened to rise used to
+    // depend on the size of the net file read at startup; pin it instead.
+    mallopt(M_MMAP_THRESHOLD, 32 << 20);
+    mallopt(M_TRIM_THRESHOLD, 64 << 20);
+#endif
     Board b{"startpos"};
     Uci uci(b);
 
@@ -272,6 +285,9 @@ int main(int argc, char **argv)
         }
         if (!net_file.empty())
             uci(std::format("setoption name nnue_file value {}", net_file));
+        // A bench on a fallback net would report the wrong node count.
+        if (uci.eval_load_failed)
+            return 1;
 
         cfgmgr.num_threads = 1;
         cfgmgr.hash_size = benchmark_hash_size_mb;

@@ -40,20 +40,6 @@
 using namespace enyo;
 using namespace nlohmann;
 
-TEST(nnue, slider_xray_feature_indices_match_trainer) {
-    Board board{"r3k2r/8/n7/p7/P7/8/8/R3K2R w KQkq - 0 1"};
-    const auto features = NNUE::Stockfish::FullThreats::GetSliderXrayActiveFeatures(board);
-    const std::array<std::array<NNUE::Stockfish::FeatureIndex, 4>, 2> expected{{
-        {{10'962, 11'868, 42'550, 45'241}},
-        {{8'283, 10'962, 38'965, 45'241}},
-    }};
-    for (int perspective = white; perspective <= black; ++perspective) {
-        ASSERT_EQ(features[perspective].size, expected[perspective].size());
-        for (size_t i = 0; i < expected[perspective].size(); ++i)
-            EXPECT_EQ(features[perspective].values[i], expected[perspective][i]);
-    }
-}
-
 TEST(nnue, full_threats_match_stockfish_pawn_contract) {
     Board board{"4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 1"};
     const auto features = NNUE::Stockfish::FullThreats::GetActiveFeatures(board);
@@ -162,38 +148,6 @@ bool load_config() {
     }
     return false;
 }
-
-// Deterministic legacy weights, independent of the embedded net.
-void seed_legacy_eval_weights() {
-    uint32_t rng = 0x9E3779B9u;
-    const auto next = [&rng]() -> int16_t {
-        rng = rng * 1664525u + 1013904223u;
-        return static_cast<int16_t>(static_cast<int>((rng >> 16) & 0xFF) - 128);
-    };
-    for (auto & w : inputWeights) w = next();
-    for (auto & w : inputBias) w = next();
-    for (auto & w : hiddenWeights) w = next();
-    for (auto & w : hiddenBias) w = next();
-}
-
-struct LegacyEvalScope {
-    bool old_enabled = Network::enabled;
-    std::vector<int16_t> old_input_weights{inputWeights.begin(), inputWeights.end()};
-    std::vector<int16_t> old_input_bias{inputBias.begin(), inputBias.end()};
-    std::vector<int16_t> old_hidden_weights{hiddenWeights.begin(), hiddenWeights.end()};
-    std::vector<int> old_hidden_bias{hiddenBias.begin(), hiddenBias.end()};
-    LegacyEvalScope() {
-        Network::enabled = false;
-        seed_legacy_eval_weights();
-    }
-    ~LegacyEvalScope() {
-        std::copy(old_input_weights.begin(), old_input_weights.end(), inputWeights.begin());
-        std::copy(old_input_bias.begin(), old_input_bias.end(), inputBias.begin());
-        std::copy(old_hidden_weights.begin(), old_hidden_weights.end(), hiddenWeights.begin());
-        std::copy(old_hidden_bias.begin(), old_hidden_bias.end(), hiddenBias.begin());
-        Network::enabled = old_enabled;
-    }
-};
 
 TEST(tt, packed_entry_round_trips_search_fields)
 {
@@ -1925,27 +1879,19 @@ TEST(search, root_ignores_empty_tt_cutoff_move) {
 // apply the move with UpdateNNUE=true (the live incremental/refresh path),
 // snapshot the resulting accumulator, then do a full refresh() on the same
 // post-move board and compare every element. Matching means the live path
-// computed the correct accumulator; the whole HIDDEN_SIZE * 2 vector must
+// computed the correct accumulator; the whole 2 * N_HIDDEN vector must
 // agree.
 
 namespace {
 
-bool accumulators_match(const NNUE::Accumulator & a, const NNUE::Accumulator & b) {
-    for (size_t i = 0; i < a.white_acc.size(); ++i)
-        if (a.white_acc[i] != b.white_acc[i]) return false;
-    for (size_t i = 0; i < a.black_acc.size(); ++i)
-        if (a.black_acc[i] != b.black_acc[i]) return false;
-    return true;
-}
-
 void ensure_network_mock_weights() {
     static std::vector<Network::acc_t> weights(
-        static_cast<size_t>(Network::N_FEATURES) * Network::N_HIDDEN);
+        static_cast<size_t>(Network::N_BASE_FEATURES) * Network::N_HIDDEN);
     static std::vector<Network::acc_t> biases(Network::N_HIDDEN);
     static bool initialized = false;
 
     if (!initialized) {
-        for (size_t f = 0; f < static_cast<size_t>(Network::N_FEATURES); ++f) {
+        for (size_t f = 0; f < static_cast<size_t>(Network::N_BASE_FEATURES); ++f) {
             for (size_t h = 0; h < static_cast<size_t>(Network::N_HIDDEN); ++h) {
                 uint64_t x = (f + 0x9e3779b97f4a7c15ULL)
                            ^ ((h + 0xbf58476d1ce4e5b9ULL) << 1);
@@ -1966,200 +1912,9 @@ void ensure_network_mock_weights() {
     Network::SetWeights(weights.data(), biases.data());
 }
 
-fs::path write_zero_network_blob(size_t size, std::string_view name) {
-    const auto path = fs::temp_directory_path() / std::string(name);
-    std::vector<char> bytes(size, 0);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return path;
-}
-
 void write_u32_le(std::vector<char> & bytes, size_t offset, uint32_t value) {
     for (size_t i = 0; i < 4; ++i)
         bytes[offset + i] = static_cast<char>((value >> (8 * i)) & 0xff);
-}
-
-void write_f32_le(std::vector<char> & bytes, size_t offset, float value) {
-    static_assert(std::endian::native == std::endian::little);
-    std::memcpy(bytes.data() + offset, &value, sizeof(value));
-}
-
-void write_i16_le(std::vector<char> & bytes, size_t offset, int16_t value) {
-    const auto encoded = static_cast<uint16_t>(value);
-    bytes[offset] = static_cast<char>(encoded & 0xff);
-    bytes[offset + 1] = static_cast<char>((encoded >> 8) & 0xff);
-}
-
-fs::path write_quantized_test_network_blob(std::string_view name) {
-    std::vector<char> bytes(Network::QuantizedNetworkSize(), 0);
-    const size_t l1_bias_offset =
-        sizeof(int16_t) * Network::FeatureCount(16, 12) * Network::N_HIDDEN
-        + sizeof(int16_t) * Network::N_HIDDEN
-        + sizeof(int8_t) * Network::N_L1 * Network::N_L2;
-    const size_t l2_weight_offset =
-        l1_bias_offset + sizeof(int32_t) * Network::N_L2;
-    const size_t output_weight_offset =
-        l2_weight_offset
-        + sizeof(int16_t) * Network::N_L2 * Network::N_L3
-        + sizeof(int32_t) * Network::N_L3;
-
-    write_u32_le(bytes, l1_bias_offset, 64);
-    write_i16_le(bytes, l2_weight_offset, 32);
-    write_i16_le(bytes, output_weight_offset, 4096);
-
-    const auto path = fs::temp_directory_path() / std::string(name);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return path;
-}
-
-fs::path write_zero_v2_network_blob(
-    int input_buckets,
-    int feature_channels,
-    int trained_hidden,
-    int output_buckets,
-    std::string_view name,
-    bool slider_xray_threats = false)
-{
-    const size_t payload_size = Network::NetworkSize(
-        input_buckets, output_buckets, 0, feature_channels, slider_xray_threats);
-    std::vector<char> bytes(Network::NETWORK_HEADER_SIZE + payload_size, 0);
-    std::copy(
-        Network::NETWORK_HEADER_MAGIC.begin(),
-        Network::NETWORK_HEADER_MAGIC.end(),
-        bytes.begin());
-    write_u32_le(bytes, 8, Network::NETWORK_FORMAT_VERSION);
-    write_u32_le(bytes, 12, Network::NETWORK_HEADER_SIZE);
-    write_u32_le(bytes, 16, input_buckets);
-    write_u32_le(bytes, 20, feature_channels);
-    write_u32_le(bytes, 24, trained_hidden);
-    write_u32_le(bytes, 28, Network::N_HIDDEN);
-    write_u32_le(bytes, 32, Network::N_L2);
-    write_u32_le(bytes, 36, Network::N_L3);
-    write_u32_le(bytes, 40, output_buckets);
-    write_u32_le(bytes, 44, 0);
-    write_u32_le(
-        bytes, 48,
-        slider_xray_threats ? Network::NETWORK_FLAG_SLIDER_XRAY_THREATS : 0);
-    write_u32_le(bytes, 52, static_cast<uint32_t>(payload_size));
-
-    const auto path = fs::temp_directory_path() / std::string(name);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return path;
-}
-
-fs::path write_full_head_v3_network_blob(std::string_view name) {
-    constexpr int output_buckets = 8;
-    const size_t payload_size = Network::NetworkSize(
-        16, output_buckets, 0, 12, false, true);
-    std::vector<char> bytes(Network::NETWORK_HEADER_SIZE + payload_size, 0);
-    std::copy(
-        Network::NETWORK_V3_HEADER_MAGIC.begin(),
-        Network::NETWORK_V3_HEADER_MAGIC.end(),
-        bytes.begin());
-    write_u32_le(bytes, 8, Network::NETWORK_V3_FORMAT_VERSION);
-    write_u32_le(bytes, 12, Network::NETWORK_HEADER_SIZE);
-    write_u32_le(bytes, 16, 16);
-    write_u32_le(bytes, 20, 12);
-    write_u32_le(bytes, 24, Network::N_HIDDEN);
-    write_u32_le(bytes, 28, Network::N_HIDDEN);
-    write_u32_le(bytes, 32, Network::N_L2);
-    write_u32_le(bytes, 36, Network::N_L3);
-    write_u32_le(bytes, 40, output_buckets);
-    write_u32_le(bytes, 44, 0);
-    write_u32_le(bytes, 48, Network::NETWORK_FLAG_FULL_HEADS);
-    write_u32_le(bytes, 52, static_cast<uint32_t>(payload_size));
-
-    const size_t payload = Network::NETWORK_HEADER_SIZE;
-    const size_t input_weights = sizeof(int16_t)
-        * Network::FeatureCount(16, 12) * Network::N_HIDDEN;
-    const size_t input_biases = sizeof(int16_t) * Network::N_HIDDEN;
-    const size_t l1_weights = output_buckets * sizeof(int8_t)
-        * Network::N_L1 * Network::N_L2;
-    const size_t l1_bias_offset = payload + input_weights + input_biases + l1_weights;
-    const size_t l1_biases = output_buckets * sizeof(int32_t) * Network::N_L2;
-    const size_t l2_weight_offset = l1_bias_offset + l1_biases;
-    const size_t l2_weights = output_buckets * sizeof(float)
-        * Network::N_L2 * Network::N_L3;
-    const size_t l2_biases = output_buckets * sizeof(float) * Network::N_L3;
-    const size_t output_weight_offset = l2_weight_offset + l2_weights + l2_biases;
-
-    for (int bucket = 0; bucket < output_buckets; ++bucket) {
-        write_u32_le(
-            bytes,
-            l1_bias_offset + static_cast<size_t>(bucket) * Network::N_L2 * sizeof(int32_t),
-            32);
-        write_f32_le(
-            bytes,
-            l2_weight_offset
-                + static_cast<size_t>(bucket) * Network::N_L2 * Network::N_L3 * sizeof(float),
-            1.0f);
-        write_f32_le(
-            bytes,
-            output_weight_offset
-                + static_cast<size_t>(bucket) * Network::N_L3 * sizeof(float),
-            static_cast<float>(bucket + 1));
-    }
-
-    const auto path = fs::temp_directory_path() / std::string(name);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return path;
-}
-
-fs::path write_mixed_activation_v4_network_blob(std::string_view name) {
-    constexpr int output_buckets = 8;
-    const size_t payload_size = Network::NetworkSize(
-        16, output_buckets, 0, 12, false, false, true);
-    std::vector<char> bytes(Network::NETWORK_HEADER_SIZE + payload_size, 0);
-    std::copy(
-        Network::NETWORK_V4_HEADER_MAGIC.begin(),
-        Network::NETWORK_V4_HEADER_MAGIC.end(),
-        bytes.begin());
-    write_u32_le(bytes, 8, Network::NETWORK_V4_FORMAT_VERSION);
-    write_u32_le(bytes, 12, Network::NETWORK_HEADER_SIZE);
-    write_u32_le(bytes, 16, 16);
-    write_u32_le(bytes, 20, 12);
-    write_u32_le(bytes, 24, Network::N_HIDDEN);
-    write_u32_le(bytes, 28, Network::N_HIDDEN);
-    write_u32_le(bytes, 32, Network::N_L2);
-    write_u32_le(bytes, 36, Network::N_L3);
-    write_u32_le(bytes, 40, output_buckets);
-    write_u32_le(bytes, 44, 0);
-    write_u32_le(bytes, 48, Network::NETWORK_FLAG_MIXED_ACTIVATION);
-    write_u32_le(bytes, 52, static_cast<uint32_t>(payload_size));
-
-    const size_t payload = Network::NETWORK_HEADER_SIZE;
-    const size_t input_weights = sizeof(int16_t)
-        * Network::FeatureCount(16, 12) * Network::N_HIDDEN;
-    const size_t input_biases = sizeof(int16_t) * Network::N_HIDDEN;
-    const size_t l1_weights = sizeof(int8_t) * Network::N_L1 * Network::N_L2;
-    const size_t l1_biases = sizeof(int32_t) * Network::N_L2;
-    const size_t l2_weights = sizeof(float) * Network::N_L2 * Network::N_L3;
-    const size_t l2_biases = sizeof(float) * Network::N_L3;
-    const size_t l2_squared_weights = sizeof(float) * Network::N_L2 * Network::N_L3;
-    const size_t squared_bias_offset = payload + input_weights + input_biases
-        + l1_weights + l1_biases + l2_weights + l2_biases + l2_squared_weights;
-    const size_t output_weight_offset = squared_bias_offset
-        + sizeof(float) * Network::N_L3;
-    write_f32_le(bytes, squared_bias_offset, 1.0f);
-    write_f32_le(bytes, output_weight_offset, 32.0f);
-
-    const auto path = fs::temp_directory_path() / std::string(name);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return path;
-}
-
-void overwrite_u32_le(const fs::path & path, size_t offset, uint32_t value) {
-    std::array<char, sizeof(value)> bytes{};
-    for (size_t i = 0; i < bytes.size(); ++i)
-        bytes[i] = static_cast<char>((value >> (8 * i)) & 0xff);
-
-    std::fstream io(path, std::ios::binary | std::ios::in | std::ios::out);
-    io.seekp(static_cast<std::streamoff>(offset));
-    io.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
 bool network_accumulators_match(const Network::Accumulator & a,
@@ -2175,497 +1930,169 @@ constexpr int mirror_file(int sq) {
     return sq ^ 7;
 }
 
-constexpr std::array<int, 64> STOCKFISH_HALFKA_V2_HM_BUCKETS = {
-    28, 29, 30, 31, 31, 30, 29, 28,
-    24, 25, 26, 27, 27, 26, 25, 24,
-    20, 21, 22, 23, 23, 22, 21, 20,
-    16, 17, 18, 19, 19, 18, 17, 16,
-    12, 13, 14, 15, 15, 14, 13, 12,
-     8,  9, 10, 11, 11, 10,  9,  8,
-     4,  5,  6,  7,  7,  6,  5,  4,
-     0,  1,  2,  3,  3,  2,  1,  0,
-};
-
-constexpr int stockfish_square_from_enyo(int sq) {
-    return sq ^ 7;
-}
-
-constexpr int stockfish_halfka_v2_hm_orient(int stockfish_king_sq) {
-    return (stockfish_king_sq & 4) == 0 ? 7 : 0;
-}
-
-constexpr int stockfish_halfka_v2_hm_channel(int pt, int color, int view) {
-    if (pt == static_cast<int>(king))
-        return 10;
-
-    const int piece_type = pt - 1;
-    const int enemy = color == view ? 0 : 1;
-    return 2 * piece_type + enemy;
-}
-
-constexpr int enyo_channel_from_stockfish_halfka_v2_hm(int stockfish_channel) {
-    if (stockfish_channel == 10)
-        return 10;
-
-    const int piece_type = stockfish_channel / 2;
-    const int enemy = stockfish_channel & 1;
-    return 5 * enemy + piece_type;
-}
-
-constexpr int stockfish_halfka_v2_hm_index_from_enyo(
-    int pt,
-    int color,
-    int sq,
-    int king_sq,
-    int view)
-{
-    const int stockfish_sq = stockfish_square_from_enyo(sq);
-    const int stockfish_king_sq = stockfish_square_from_enyo(king_sq);
-    const int flip = 56 * view;
-    const int orient = stockfish_halfka_v2_hm_orient(stockfish_king_sq);
-
-    return STOCKFISH_HALFKA_V2_HM_BUCKETS[stockfish_king_sq ^ flip] * 11 * 64
-        + stockfish_halfka_v2_hm_channel(pt, color, view) * 64
-        + (stockfish_sq ^ orient ^ flip);
-}
-
-constexpr int enyo_order_from_stockfish_halfka_v2_hm_index(int stockfish_index) {
-    const int stockfish_bucket = stockfish_index / (11 * 64);
-    const int stockfish_channel = (stockfish_index / 64) % 11;
-    const int stockfish_sq = stockfish_index % 64;
-
-    return (31 - stockfish_bucket) * 11 * 64
-        + enyo_channel_from_stockfish_halfka_v2_hm(stockfish_channel) * 64
-        + (stockfish_sq ^ 56);
-}
-
-TEST(network_model, halfka_v2_feature_channels_merge_kings_only) {
-    EXPECT_EQ(Network::FeatureCount(32, Network::HALFKA_V2_FEATURE_CHANNELS), 22528);
-    EXPECT_EQ(Network::FeatureChannel(king, white, white, 11), 10);
-    EXPECT_EQ(Network::FeatureChannel(king, black, white, 11), 10);
-    EXPECT_EQ(Network::FeatureChannel(king, white, black, 11), 10);
-    EXPECT_EQ(Network::FeatureChannel(king, black, black, 11), 10);
-    EXPECT_EQ(Network::FeatureChannel(pawn, white, white, 11), 0);
-    EXPECT_EQ(Network::FeatureChannel(queen, white, white, 11), 4);
-    EXPECT_EQ(Network::FeatureChannel(pawn, black, white, 11), 5);
-    EXPECT_EQ(Network::FeatureChannel(queen, black, white, 11), 9);
-    EXPECT_EQ(Network::FeatureChannel(pawn, black, black, 11), 0);
-    EXPECT_EQ(Network::FeatureChannel(queen, white, black, 11), 9);
-
-    EXPECT_NE(
-        Network::FeatureIdxFormula(king, white, 0, 4, white, 32, 12),
-        Network::FeatureIdxFormula(king, black, 0, 4, white, 32, 12));
-    EXPECT_EQ(
-        Network::FeatureIdxFormula(king, white, 0, 4, white, 32, 11),
-        Network::FeatureIdxFormula(king, black, 0, 4, white, 32, 11));
-}
-
 TEST(network_model, feature_index_uses_horizontal_mirroring) {
-    for (const int feature_channels : {12, 11}) {
-        const int input_buckets = feature_channels == 11 ? 32 : 16;
-        for (int pt = static_cast<int>(pawn); pt <= static_cast<int>(king); ++pt) {
-            for (int color = 0; color < 2; ++color) {
-                for (int view = 0; view < 2; ++view) {
-                    const int sq = 9;
-                    const int king_sq = 3;
-                    EXPECT_EQ(
-                        Network::FeatureIdxFormula(pt, color, sq, king_sq, view,
-                            input_buckets, feature_channels),
-                        Network::FeatureIdxFormula(pt, color, mirror_file(sq),
-                            mirror_file(king_sq), view, input_buckets,
-                            feature_channels));
-                }
-            }
-        }
-    }
-}
-
-TEST(network_model, smaller_input_buckets_coarsen_16_bucket_layout) {
-    for (int oriented_sq = 0; oriented_sq < 64; ++oriented_sq) {
-        EXPECT_EQ(Network::KingBucketFor(1, oriented_sq), 0);
-        EXPECT_EQ(
-            Network::KingBucketFor(2, oriented_sq),
-            Network::KingBucketFor(16, oriented_sq) / 8);
-        EXPECT_EQ(
-            Network::KingBucketFor(4, oriented_sq),
-            Network::KingBucketFor(16, oriented_sq) / 4);
-        EXPECT_EQ(
-            Network::KingBucketFor(8, oriented_sq),
-            Network::KingBucketFor(16, oriented_sq) / 2);
-    }
-
-    std::array<bool, 10> used_10{};
-    for (int oriented_sq = 0; oriented_sq < 64; ++oriented_sq) {
-        const int bucket = Network::KingBucketFor(10, oriented_sq);
-        EXPECT_EQ(bucket, Network::KING_BUCKETS_10[oriented_sq]);
-        ASSERT_GE(bucket, 0);
-        ASSERT_LT(bucket, 10);
-        used_10[static_cast<size_t>(bucket)] = true;
-    }
-    for (const bool used : used_10)
-        EXPECT_TRUE(used);
-
-    for (const int input_buckets : {1, 2, 4, 8, 10, 16}) {
-        for (int pt = static_cast<int>(pawn); pt <= static_cast<int>(king); ++pt) {
-            const int idx = Network::FeatureIdxFormula(
-                pt, white, 9, 3, white, input_buckets, 12);
-            EXPECT_GE(idx, 0);
-            EXPECT_LT(idx, Network::FeatureCount(input_buckets, 12));
-        }
-    }
-}
-
-TEST(network_model, halfka_v2_hm_matches_stockfish_under_enyo_row_order) {
     for (int pt = static_cast<int>(pawn); pt <= static_cast<int>(king); ++pt) {
         for (int color = 0; color < 2; ++color) {
-            for (int sq = 0; sq < 64; ++sq) {
-                for (int king_sq = 0; king_sq < 64; ++king_sq) {
-                    for (int view = 0; view < 2; ++view) {
-                        const int enyo_index = Network::FeatureIdxFormula(
-                            pt,
-                            color,
-                            sq,
-                            king_sq,
-                            view,
-                            32,
-                            Network::HALFKA_V2_FEATURE_CHANNELS);
-                        const int stockfish_index = stockfish_halfka_v2_hm_index_from_enyo(
-                            pt,
-                            color,
-                            sq,
-                            king_sq,
-                            view);
-
-                        EXPECT_EQ(
-                            enyo_index,
-                            enyo_order_from_stockfish_halfka_v2_hm_index(stockfish_index));
-                    }
-                }
+            for (int view = 0; view < 2; ++view) {
+                const int sq = 9;
+                const int king_sq = 3;
+                EXPECT_EQ(
+                    Network::FeatureIdxFormula(pt, color, sq, king_sq, view),
+                    Network::FeatureIdxFormula(pt, color, mirror_file(sq),
+                        mirror_file(king_sq), view));
             }
         }
     }
 }
 
-TEST(network_model, detects_supported_bucket_counts) {
-    for (const int input_buckets : {1, 2, 4, 8, 10, 16, 32}) {
-        EXPECT_EQ(
-            Network::DetectInputBuckets(Network::NetworkSize(input_buckets)),
-            input_buckets);
-        EXPECT_EQ(
-            Network::DetectFeatureChannels(Network::NetworkSize(input_buckets)),
-            12);
-        EXPECT_EQ(Network::DetectOutputBuckets(Network::NetworkSize(input_buckets)), 1);
-        EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(input_buckets)));
-    }
-
-    EXPECT_EQ(Network::DetectInputBuckets(Network::NetworkSize(32)), 32);
-    EXPECT_EQ(
-        Network::DetectFeatureChannels(Network::NetworkSize(32, 1, 0, 11)),
-        11);
-    EXPECT_EQ(Network::DetectInputBuckets(Network::NetworkSize(16, 4)), 16);
-    EXPECT_EQ(Network::DetectOutputBuckets(Network::NetworkSize(16, 4)), 4);
-    EXPECT_EQ(Network::DetectOutputHeadFeatures(Network::NetworkSize(16, 4)), 0);
-    EXPECT_EQ(Network::DetectInputBuckets(Network::NetworkSize(16, 4, Network::N_HEAD_FEATURES)), 16);
-    EXPECT_EQ(Network::DetectOutputBuckets(Network::NetworkSize(16, 4, Network::N_HEAD_FEATURES)), 4);
-    EXPECT_EQ(
-        Network::DetectOutputHeadFeatures(Network::NetworkSize(16, 4, Network::N_HEAD_FEATURES)),
-        Network::N_HEAD_FEATURES);
-    EXPECT_EQ(
-        Network::DetectOutputHeadFeatures(Network::NetworkSize(
-            16,
-            4,
-            Network::N_EXTENDED_HEAD_FEATURES)),
-        Network::N_EXTENDED_HEAD_FEATURES);
-    EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(32, 1, 0, 11)));
-    EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(10, 1, 0, 11)));
-    EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(16, 1, 0, 11)));
-    EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(16, 4)));
-    EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(16, 4, Network::N_HEAD_FEATURES)));
-    EXPECT_TRUE(Network::IsSupportedNetworkSize(Network::NetworkSize(
-        16,
-        4,
-        Network::N_EXTENDED_HEAD_FEATURES)));
-    EXPECT_EQ(Network::DetectInputBuckets(Network::NetworkSize(16) + 1), 0);
-    EXPECT_EQ(Network::DetectOutputBuckets(Network::NetworkSize(16) + 1), 0);
-    EXPECT_LT(Network::NetworkSize(16), Network::NetworkSize(32));
+TEST(network_model, feature_indices_cover_the_halfka_rows) {
+    std::vector<bool> used(Network::N_BASE_FEATURES);
+    for (int pt = static_cast<int>(pawn); pt <= static_cast<int>(king); ++pt)
+        for (int color = 0; color < 2; ++color)
+            for (int sq = 0; sq < 64; ++sq)
+                for (int king_sq = 0; king_sq < 64; ++king_sq)
+                    for (int view = 0; view < 2; ++view) {
+                        const int idx = Network::FeatureIdxFormula(pt, color, sq, king_sq, view);
+                        ASSERT_GE(idx, 0);
+                        ASSERT_LT(idx, Network::N_BASE_FEATURES);
+                        used[static_cast<size_t>(idx)] = true;
+                        EXPECT_EQ(idx, Network::FeatureIdx(
+                            static_cast<PieceType>(pt), static_cast<Color>(color),
+                            static_cast<square_t>(sq), static_cast<square_t>(king_sq),
+                            static_cast<Color>(view)));
+                    }
+    EXPECT_EQ(std::ranges::count(used, true), Network::N_BASE_FEATURES);
 }
 
-TEST(network_model, rejects_oversized_legacy_networks) {
-    EXPECT_TRUE(NNUE::IsSupportedLegacyNetworkSize(NNUE::LEGACY_NETWORK_SIZE));
-    EXPECT_TRUE(NNUE::IsSupportedLegacyNetworkSize(NNUE::LEGACY_NETWORK_FILE_SIZE));
-    EXPECT_FALSE(NNUE::IsSupportedLegacyNetworkSize(NNUE::LEGACY_NETWORK_SIZE - 1));
-    EXPECT_FALSE(NNUE::IsSupportedLegacyNetworkSize(NNUE::LEGACY_NETWORK_FILE_SIZE + 1));
-    EXPECT_FALSE(NNUE::IsSupportedLegacyNetworkSize(25201924));
+TEST(network_model, output_bucket_matches_bullet_formula) {
+    EXPECT_EQ(Network::OutputBucket(32), 7);
+    EXPECT_EQ(Network::OutputBucket(30), 7);
+    EXPECT_EQ(Network::OutputBucket(29), 6);
+    EXPECT_EQ(Network::OutputBucket(17), 3);
+    EXPECT_EQ(Network::OutputBucket(6), 1);
+    EXPECT_EQ(Network::OutputBucket(5), 0);
+    EXPECT_EQ(Network::OutputBucket(2), 0);
 }
 
-TEST(network_model, loads_quantized_dense_network_blob) {
-    EXPECT_EQ(Network::QuantizedNetworkSize(), 25201924U);
-    const auto path = write_quantized_test_network_blob(
-        "enyo_quantized_dense.nn");
-    const auto path_string = path.string();
-
-    ASSERT_TRUE(Network::IsSupportedQuantizedNetworkSize(fs::file_size(path)));
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::DENSE_LAYER_FORMAT, Network::DenseLayerFormat::Quantized);
-    EXPECT_EQ(Network::INPUT_BUCKETS, 16);
-    EXPECT_EQ(Network::FEATURE_CHANNELS, 12);
-    EXPECT_EQ(Network::OUTPUT_BUCKETS, 1);
-
-    Network::Accumulator accumulator{};
-    EXPECT_EQ(Network::Propagate(&accumulator, 0), 2);
-
-    for (size_t side = 0; side < 2; ++side)
-        for (size_t i = 0; i < Network::N_HIDDEN; ++i)
-            accumulator.values[side][i] = static_cast<Network::acc_t>(
-                (static_cast<int>(i * 13 + side * 29) % 4096) - 1024);
-
-    alignas(64) int8_t l1_input[Network::N_L1];
-    alignas(64) float l1_output[Network::N_L2];
-    alignas(64) int16_t l2_input[Network::N_L2];
-    alignas(64) int16_t l3_input[Network::N_L3];
-    Network::InputReLU(l1_input, &accumulator, 0);
-    Network::L1AffineReLU(l1_output, l1_input);
-    for (size_t i = 0; i < Network::N_L2; ++i)
-        l2_input[i] = static_cast<int16_t>(
-            static_cast<int32_t>(l1_output[i]) >> Network::QUANT1_BITS);
-    for (size_t i = 0; i < Network::N_L3; ++i) {
-        int32_t value = Network::QUANTIZED_L2_BIASES[i];
-        for (size_t j = 0; j < Network::N_L2; ++j)
-            value += static_cast<int32_t>(l2_input[j])
-                * static_cast<int32_t>(
-                    Network::QUANTIZED_L2_WEIGHTS[i * Network::N_L2 + j]);
-        value >>= Network::QUANT1_BITS;
-        l3_input[i] = static_cast<int16_t>(std::max(value, 0));
-    }
-    int32_t expected = Network::QUANTIZED_OUTPUT_BIAS;
-    for (size_t i = 0; i < Network::N_L3; ++i)
-        expected += static_cast<int32_t>(l3_input[i])
-            * static_cast<int32_t>(Network::QUANTIZED_OUTPUT_WEIGHTS[i]);
-    expected >>= Network::QUANT2_BITS;
-    EXPECT_EQ(Network::Propagate(&accumulator, 0), expected);
-
-    fs::remove(path);
-    ensure_network_mock_weights();
+// Format-1 container tests run on an in-memory copy of the embedded net.
+std::vector<unsigned char> embedded_net_bytes() {
+    const auto * data = NNUE::EmbeddedNetworkData();
+    return {data, data + NNUE::EmbeddedNetworkSize()};
 }
 
-TEST(network_model, loads_versioned_narrow_hidden_network_blob) {
-    const auto path = write_zero_v2_network_blob(
-        10,
-        Network::HALFKA_V2_FEATURE_CHANNELS,
-        512,
-        8,
-        "enyo_zero_v2_10x11x512_o8.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::IsSupportedNetworkSize(fs::file_size(path)));
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 10);
-    EXPECT_EQ(Network::FEATURE_CHANNELS, 11);
-    EXPECT_EQ(Network::TRAINED_HIDDEN, 512);
-    EXPECT_EQ(Network::OUTPUT_BUCKETS, 8);
-    EXPECT_NE(Network::INPUT_WEIGHTS, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
+void patch_u32(std::vector<unsigned char> & bytes, size_t offset, uint32_t value) {
+    for (size_t i = 0; i < 4; ++i)
+        bytes[offset + i] = static_cast<unsigned char>((value >> (8 * i)) & 0xff);
 }
 
-TEST(network_model, loads_slider_xray_threat_network_blob) {
-    const auto path = write_zero_v2_network_blob(
-        16, 12, 1024, 8, "enyo_zero_v2_slider_xray.nn", true);
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::IsSupportedNetworkSize(fs::file_size(path)));
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
+NNUE::LoadResult load_net_bytes(const std::vector<unsigned char> & bytes) {
+    return Network::LoadEnyoNetwork(bytes.data(), bytes.size());
+}
+
+TEST(network_loader, embedded_default_is_format_1) {
+    const auto bytes = embedded_net_bytes();
+    const auto generation = Network::NETWORK_GENERATION;
+    const auto loaded = load_net_bytes(bytes);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    EXPECT_EQ(Network::NETWORK_GENERATION, generation + 1);
+    EXPECT_EQ(Network::INPUT_WEIGHTS != nullptr, true);
     EXPECT_FALSE(Network::FULL_THREATS_ENABLED);
-    EXPECT_TRUE(Network::SLIDER_XRAY_THREATS_ENABLED);
-    fs::remove(path);
-    ensure_network_mock_weights();
 }
 
-TEST(network_model, loads_1_bucket_network_blob) {
-    const auto path = write_zero_network_blob(
-        Network::NetworkSize(1),
-        "enyo_zero_1_bucket.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 1);
-    EXPECT_EQ(Network::FEATURE_CHANNELS, 12);
-    EXPECT_EQ(
-        Network::FeatureIdx(pawn, white, 9, 3, white),
-        Network::FeatureIdxFormula(pawn, white, 9, 3, white, 1, 12));
-    EXPECT_NE(Network::INPUT_WEIGHTS, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
+TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
+    auto bytes = embedded_net_bytes();
+    uint32_t old_size = 0;
+    std::memcpy(&old_size, bytes.data() + 16, sizeof(old_size));
+    const std::string metadata = "colour=blue\nname=test-net\r\nnot a pair\ntrained=2026-01-02T03:04Z\n";
+    bytes.erase(bytes.begin() + 40, bytes.begin() + 40 + old_size);
+    bytes.insert(bytes.begin() + 40, metadata.begin(), metadata.end());
+    patch_u32(bytes, 16, static_cast<uint32_t>(metadata.size()));
+
+    const auto loaded = load_net_bytes(bytes);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    EXPECT_EQ(Network::LoadedNetMetadata().name, "test-net");
+    EXPECT_EQ(Network::LoadedNetMetadata().trained, "2026-01-02T03:04Z");
+    ASSERT_EQ(load_net_bytes(embedded_net_bytes()).status, NNUE::LoadStatus::loaded);
 }
 
-TEST(network_model, loads_32_bucket_network_blob) {
-    const auto path = write_zero_network_blob(
-        Network::NetworkSize(32),
-        "enyo_zero_32_bucket.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 32);
-    EXPECT_NE(Network::INPUT_WEIGHTS, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
+TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
+    const auto good = embedded_net_bytes();
+    ASSERT_EQ(load_net_bytes(good).status, NNUE::LoadStatus::loaded);
+    const auto generation = Network::NETWORK_GENERATION;
+
+    const auto expect_invalid = [&](std::vector<unsigned char> bytes, std::string_view error) {
+        const auto result = load_net_bytes(bytes);
+        EXPECT_EQ(result.status, NNUE::LoadStatus::invalid) << error;
+        EXPECT_EQ(result.error, error);
+        EXPECT_EQ(Network::NETWORK_GENERATION, generation) << error;
+    };
+
+    auto bytes = good;
+    patch_u32(bytes, 8, 2);
+    expect_invalid(bytes, "unsupported net format version 2");
+
+    bytes = good;
+    patch_u32(bytes, 12, 23);
+    expect_invalid(bytes, "net architecture 23 is too old (this build supports 24)");
+
+    bytes = good;
+    patch_u32(bytes, 12, 25);
+    expect_invalid(bytes, "net architecture 25 is newer than this build (supports 24)");
+
+    bytes = good;
+    bytes[bytes.size() / 2] ^= 0x40;
+    expect_invalid(bytes, "net checksum mismatch");
+
+    bytes = good;
+    bytes.push_back(0);
+    expect_invalid(bytes, std::format("net size mismatch: header declares {} bytes, file has {}",
+                                      good.size(), good.size() + 1));
+
+    bytes = good;
+    bytes.resize(20);
+    expect_invalid(bytes, "net is truncated: 20 bytes, the header alone is 40");
+
+    bytes = good;
+    patch_u32(bytes, 20, 1234);
+    expect_invalid(bytes, "net payload is 1234 bytes, architecture 24 needs 50369248");
+
+    bytes = good;
+    bytes[33] = 7;
+    expect_invalid(bytes, std::format("net integer shifts out of range (L1 {}, L2 7)", good[32]));
+
+    bytes = good;
+    std::memcpy(bytes.data(), "ENYONN8", 8);
+    auto result = load_net_bytes(bytes);
+    EXPECT_EQ(result.status, NNUE::LoadStatus::not_recognized);
+    EXPECT_EQ(result.error, "old Enyo net container; convert it to format 1");
+
+    bytes = good;
+    bytes[0] = 'X';
+    result = load_net_bytes(bytes);
+    EXPECT_EQ(result.status, NNUE::LoadStatus::not_recognized);
+    EXPECT_TRUE(result.error.empty());
+    EXPECT_EQ(Network::NETWORK_GENERATION, generation);
 }
 
-TEST(network_model, loads_halfka_v2_channel_network_blob) {
-    const auto path = write_zero_network_blob(
-        Network::NetworkSize(32, 1, 0, Network::HALFKA_V2_FEATURE_CHANNELS),
-        "enyo_zero_32_bucket_11_channel.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 32);
-    EXPECT_EQ(Network::FEATURE_CHANNELS, 11);
-    EXPECT_NE(Network::INPUT_WEIGHTS, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, loads_output_bucket_network_blob) {
-    const auto path = write_zero_network_blob(
-        Network::NetworkSize(16, 4),
-        "enyo_zero_16_input_4_output_bucket.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 16);
-    EXPECT_EQ(Network::OUTPUT_BUCKETS, 4);
-    EXPECT_EQ(Network::OUTPUT_HEAD_FEATURES, 0);
-    EXPECT_EQ(Network::OUTPUT_WIDTH, Network::N_L3);
-    EXPECT_NE(Network::OUTPUT_WEIGHTS, nullptr);
-    EXPECT_NE(Network::OUTPUT_BIASES, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, full_head_v3_selects_every_dense_stack) {
-    const auto path = write_full_head_v3_network_blob("enyo_full_head_v3.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    ASSERT_TRUE(Network::FULL_HEADS_ENABLED);
-    EXPECT_EQ(Network::OUTPUT_BUCKETS, 8);
-
-    Network::Accumulator accumulator{};
-    for (int bucket = 0; bucket < 8; ++bucket)
-        EXPECT_EQ(Network::Propagate(&accumulator, 0, bucket), bucket + 1);
-
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, rejects_v3_without_full_head_flag) {
-    const auto path = write_full_head_v3_network_blob("enyo_invalid_v3_missing_flag.nn");
-    overwrite_u32_le(path, 48, 0);
-    EXPECT_FALSE(Network::LoadNetwork(path.string().c_str()));
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, rejects_v2_with_full_head_flag) {
-    const auto path = write_full_head_v3_network_blob("enyo_invalid_v2_full_head_flag.nn");
-    {
-        std::fstream io(path, std::ios::binary | std::ios::in | std::ios::out);
-        io.write(
-            reinterpret_cast<const char*>(Network::NETWORK_HEADER_MAGIC.data()),
-            static_cast<std::streamsize>(Network::NETWORK_HEADER_MAGIC.size()));
+TEST(network_loader, scratch_eval_matches_incremental_eval) {
+    ASSERT_EQ(load_net_bytes(embedded_net_bytes()).status, NNUE::LoadStatus::loaded);
+    ASSERT_TRUE(Network::enabled);
+    std::mt19937 rng(7);
+    Board b{"startpos"};
+    NNUE::Net live;
+    live.refresh(b);
+    for (int ply = 0; ply < 80; ++ply) {
+        const auto moves = b.side == white
+            ? generate_legal_moves<white>(b)
+            : generate_legal_moves<black>(b);
+        if (moves.empty())
+            break;
+        const Move move = *std::next(moves.begin(), rng() % moves.size());
+        if (b.side == white) apply_move<white, true, true>(b, move, &live);
+        else                 apply_move<black, true, true>(b, move, &live);
+        ASSERT_EQ(live.Evaluate2(b, b.side), Network::EvaluateFromScratch(b))
+            << "ply " << ply << " fen " << b.fen();
     }
-    overwrite_u32_le(path, 8, Network::NETWORK_FORMAT_VERSION);
-    EXPECT_FALSE(Network::LoadNetwork(path.string().c_str()));
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, mixed_activation_v4_loads_and_uses_residual) {
-    const auto path = write_mixed_activation_v4_network_blob("enyo_mixed_activation_v4.nn");
-    ASSERT_TRUE(Network::LoadNetwork(path.string().c_str()));
-    ASSERT_TRUE(Network::MIXED_ACTIVATION_ENABLED);
-    ASSERT_NE(Network::L2_SQUARED_WEIGHTS, nullptr);
-    ASSERT_NE(Network::L2_SQUARED_BIASES, nullptr);
-
-    alignas(64) float input[Network::N_L2];
-    alignas(64) float actual[Network::N_L3];
-    alignas(64) float expected[Network::N_L3];
-    for (int j = 0; j < Network::N_L2; ++j)
-        input[j] = static_cast<float>(j * 11);
-    for (int i = 0; i < Network::N_L3; ++i) {
-        float sum = Network::L2_BIASES[i] + Network::L2_SQUARED_BIASES[i];
-        for (int j = 0; j < Network::N_L2; ++j) {
-            const float clipped = std::min(input[j], 127.0f);
-            const float squared = clipped * clipped / 127.0f;
-            sum += input[j] * Network::L2_WEIGHTS[i * Network::N_L2 + j]
-                + squared * Network::L2_SQUARED_WEIGHTS[i * Network::N_L2 + j];
-        }
-        expected[i] = std::max(sum, 0.0f);
-    }
-    Network::L2AffineReLU(actual, input);
-    for (int i = 0; i < Network::N_L3; ++i)
-        EXPECT_FLOAT_EQ(actual[i], expected[i]);
-
-    Network::Accumulator accumulator{};
-    EXPECT_EQ(Network::Propagate(&accumulator, 0, 0), 1);
-
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, loads_material_phase_head_network_blob) {
-    const auto path = write_zero_network_blob(
-        Network::NetworkSize(16, 4, Network::N_HEAD_FEATURES),
-        "enyo_zero_16_input_4_output_bucket_head.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 16);
-    EXPECT_EQ(Network::OUTPUT_BUCKETS, 4);
-    EXPECT_EQ(Network::OUTPUT_HEAD_FEATURES, Network::N_HEAD_FEATURES);
-    EXPECT_EQ(Network::OUTPUT_WIDTH, Network::N_L3 + Network::N_HEAD_FEATURES);
-    EXPECT_NE(Network::OUTPUT_WEIGHTS, nullptr);
-    EXPECT_NE(Network::OUTPUT_BIASES, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, loads_extended_output_head_network_blob) {
-    const auto path = write_zero_network_blob(
-        Network::NetworkSize(16, 4, Network::N_EXTENDED_HEAD_FEATURES),
-        "enyo_zero_16_input_4_output_bucket_extended_head.nn");
-    const auto path_string = path.string();
-    ASSERT_TRUE(Network::LoadNetwork(path_string.c_str()));
-    EXPECT_EQ(Network::INPUT_BUCKETS, 16);
-    EXPECT_EQ(Network::OUTPUT_BUCKETS, 4);
-    EXPECT_EQ(Network::OUTPUT_HEAD_FEATURES, Network::N_EXTENDED_HEAD_FEATURES);
-    EXPECT_EQ(Network::OUTPUT_WIDTH, Network::N_L3 + Network::N_EXTENDED_HEAD_FEATURES);
-    EXPECT_NE(Network::OUTPUT_WEIGHTS, nullptr);
-    EXPECT_NE(Network::OUTPUT_BIASES, nullptr);
-    fs::remove(path);
-    ensure_network_mock_weights();
-}
-
-TEST(network_model, material_count_bucket_matches_bullet_formula) {
-    EXPECT_EQ(Network::OutputBucketForPieceCount(32, 4), 3);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(31, 4), 3);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(30, 4), 3);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(24, 4), 2);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(16, 4), 1);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(8, 4), 0);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(2, 4), 0);
-    EXPECT_EQ(Network::OutputBucketForPieceCount(32, 1), 0);
-}
-
-TEST(network_model, material_head_features_are_normalized) {
-    Network::MaterialSummary summary;
-    summary.phase = 20;
-    summary.piece_count = 32;
-    summary.pawn_count = 16;
-    summary.minor_count = 8;
-    summary.rook_count = 4;
-    summary.queen_count = 2;
-    const auto features = Network::MaterialHeadFeatures(summary);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_PHASE_DELTA], 20.0f / 128.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_PIECE_COUNT], 1.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_PAWN_COUNT], 0.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_MINOR_COUNT], 0.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_ROOK_COUNT], 0.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_QUEEN_COUNT], 0.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_NON_PAWN_COUNT], 0.0f);
-    EXPECT_FLOAT_EQ(features.values[Network::HEAD_PAWN_PHASE], 0.0f);
 }
 
 TEST(stockfish_nnue, current_architecture_hash) {
@@ -3046,331 +2473,13 @@ void expect_network_matches_refresh(const char * label, Board & b, Move move, Co
         << std::format("{}", move) << " (fen after: " << b.fen() << ")";
 }
 
-template <Color Us>
-void expect_incremental_matches_refresh(const char * label, Board & b, Move move) {
-    NNUE::Net live;
-    live.refresh(b);
-
-    apply_move<Us, true, true>(b, move, &live);
-
-    NNUE::Accumulator after_live = live.accumulator_stack[live.currentAccumulator];
-
-    NNUE::Net fresh;
-    fresh.refresh(b);
-    NNUE::Accumulator after_fresh = fresh.accumulator_stack[fresh.currentAccumulator];
-
-    EXPECT_TRUE(accumulators_match(after_live, after_fresh))
-        << label << ": incremental accumulator diverged from full refresh after "
-        << std::format("{}", move) << " (fen after: " << b.fen() << ")";
-}
-
 } // anon ns
-
-TEST(nnue_audit, quiet_pawn_push) {
-    Board b{"startpos"};
-    auto move = resolve_move<white>(b, pawn, e2, e4);
-    expect_incremental_matches_refresh<white>("quiet_pawn_push", b, move);
-}
-
-TEST(nnue_audit, quiet_knight_move) {
-    Board b{"startpos"};
-    auto move = resolve_move<white>(b, knight, g1, f3);
-    expect_incremental_matches_refresh<white>("quiet_knight_move", b, move);
-}
-
-TEST(nnue_audit, capture) {
-    // Scandinavian: 1.e4 d5 2.exd5 — white pawn captures black pawn
-    Board b{"rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2"};
-    auto move = resolve_move<white>(b, pawn, e4, d5);
-    expect_incremental_matches_refresh<white>("capture", b, move);
-}
-
-TEST(nnue_audit, promotion_no_capture) {
-    // White pawn on a7 promotes to queen on a8; no capture.
-    Board b{"4k3/P7/8/8/8/8/8/4K3 w - - 0 1"};
-    auto moves = generate_legal_moves<white>(b);
-    Move promo{};
-    for (auto m : moves) {
-        if (m.flags() == Move::Flags::promote
-         && m.src_sq() == a7 && m.dst_sq() == a8
-         && m.promo_piece() == queen) {
-            promo = m; break;
-        }
-    }
-    ASSERT_TRUE(promo) << "could not find promotion move";
-    expect_incremental_matches_refresh<white>("promotion_no_capture", b, promo);
-}
-
-TEST(nnue_audit, promotion_with_capture) {
-    // White pawn on a7 captures on b8 and promotes to queen.
-    Board b{"1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1"};
-    auto moves = generate_legal_moves<white>(b);
-    Move promo{};
-    for (auto m : moves) {
-        if (m.flags() == Move::Flags::promote
-         && m.src_sq() == a7 && m.dst_sq() == b8
-         && m.promo_piece() == queen) {
-            promo = m; break;
-        }
-    }
-    ASSERT_TRUE(promo) << "could not find capture-promotion move";
-    expect_incremental_matches_refresh<white>("promotion_with_capture", b, promo);
-}
-
-TEST(nnue_audit, enpassant) {
-    // After 1.e4 d5 2.e5 f5 — white can ep-capture on f6.
-    Board b{"rnbqkbnr/ppp1p1pp/8/3pPp2/8/8/PPPP1PPP/RNBQKBNR w KQkq f6 0 3"};
-    auto moves = generate_legal_moves<white>(b);
-    Move ep{};
-    for (auto m : moves) {
-        if (m.flags() == Move::Flags::enpassant) { ep = m; break; }
-    }
-    ASSERT_TRUE(ep) << "could not find en-passant move";
-    expect_incremental_matches_refresh<white>("enpassant", b, ep);
-}
-
-TEST(nnue_audit, castle_kingside) {
-    Board b{"r3k2r/pppqppbp/2np1np1/8/8/2NP1NP1/PPPQPPBP/R3K2R w KQkq - 0 1"};
-    auto moves = generate_legal_moves<white>(b);
-    Move castle{};
-    for (auto m : moves) {
-        if (m.flags() == Move::Flags::castle && m.dst_sq() < m.src_sq()) {
-            castle = m; break;
-        }
-    }
-    ASSERT_TRUE(castle) << "could not find kingside castle move";
-    expect_incremental_matches_refresh<white>("castle_kingside", b, castle);
-}
-
-TEST(nnue_audit, castle_queenside) {
-    Board b{"r3k2r/pppqppbp/2np1np1/8/8/2NP1NP1/PPPQPPBP/R3K2R w KQkq - 0 1"};
-    auto moves = generate_legal_moves<white>(b);
-    Move castle{};
-    for (auto m : moves) {
-        if (m.flags() == Move::Flags::castle && m.dst_sq() > m.src_sq()) {
-            castle = m; break;
-        }
-    }
-    ASSERT_TRUE(castle) << "could not find queenside castle move";
-    expect_incremental_matches_refresh<white>("castle_queenside", b, castle);
-}
-
-TEST(nnue_audit, king_move_non_castle) {
-    // Plain king move: the king-bucket index changes, so the live path
-    // triggers refresh_with_cache. This test locks in correct behavior.
-    Board b{"4k3/8/8/8/8/8/8/R3K3 w Q - 0 1"};
-    auto move = resolve_move<white>(b, king, e1, e2);
-    expect_incremental_matches_refresh<white>("king_move_non_castle", b, move);
-}
-
-// Apply A, revert A, apply B (sibling) — verify sibling's accumulator
-// matches a fresh refresh. This is the exact pattern a move loop uses.
-TEST(nnue_audit, apply_revert_apply_sibling) {
-    Board b{"startpos"};
-    NNUE::Net live;
-    live.refresh(b);
-
-    auto a = resolve_move<white>(b, pawn, e2, e4);
-    apply_move<white, true, true>(b, a, &live);
-    revert_move<white, true, true>(b, &live);
-
-    auto c = resolve_move<white>(b, pawn, d2, d4);
-    apply_move<white, true, true>(b, c, &live);
-    NNUE::Accumulator after_c_live = live.accumulator_stack[live.currentAccumulator];
-
-    NNUE::Net fresh;
-    fresh.refresh(b);
-    EXPECT_TRUE(accumulators_match(after_c_live, fresh.accumulator_stack[fresh.currentAccumulator]))
-        << "sibling apply after revert diverged; fen: " << b.fen();
-}
-
-// Deeper mimic of search: apply A, apply B, revert B, apply C — then
-// unwind. Verify accumulators are correct at every visible step.
-TEST(nnue_audit, nested_apply_revert_sibling) {
-    Board b{"startpos"};
-    NNUE::Net live;
-    live.refresh(b);
-
-    auto a = resolve_move<white>(b, pawn, e2, e4);
-    apply_move<white, true, true>(b, a, &live);
-
-    auto b1 = resolve_move<black>(b, pawn, e7, e5);
-    apply_move<black, true, true>(b, b1, &live);
-    revert_move<black, true, true>(b, &live);
-
-    auto b2 = resolve_move<black>(b, pawn, c7, c5);
-    apply_move<black, true, true>(b, b2, &live);
-    NNUE::Accumulator live_b2 = live.accumulator_stack[live.currentAccumulator];
-
-    NNUE::Net fresh;
-    fresh.refresh(b);
-    EXPECT_TRUE(accumulators_match(live_b2, fresh.accumulator_stack[fresh.currentAccumulator]))
-        << "nested sibling diverged at ply 2; fen: " << b.fen();
-
-    revert_move<black, true, true>(b, &live);
-    revert_move<white, true, true>(b, &live);
-    NNUE::Net root_fresh;
-    root_fresh.refresh(b);
-    EXPECT_TRUE(accumulators_match(live.accumulator_stack[live.currentAccumulator],
-                                   root_fresh.accumulator_stack[root_fresh.currentAccumulator]))
-        << "full unwind diverged; fen: " << b.fen();
-}
-
-// Deep recursion mimicking real search: at each ply, verify the live
-// accumulator matches a fresh refresh. Tries several siblings per ply.
-TEST(nnue_audit, deep_recursion_slots_consistent) {
-    Board b{"r3k2r/pppqppbp/2np1np1/8/8/2NP1NP1/PPPQPPBP/R3K2R w KQkq - 0 1"};
-    NNUE::Net live;
-    live.refresh(b);
-
-    auto verify_slot = [&](const char * tag) {
-        NNUE::Net fresh;
-        fresh.refresh(b);
-        ASSERT_TRUE(accumulators_match(live.accumulator_stack[live.currentAccumulator],
-                                       fresh.accumulator_stack[fresh.currentAccumulator]))
-            << tag << " slot diverged; fen: " << b.fen()
-            << " currentAccumulator=" << live.currentAccumulator;
-    };
-
-    // ply 0 (root): white
-    auto w1 = resolve_move<white>(b, knight, c3, e4);
-    apply_move<white, true, true>(b, w1, &live); verify_slot("w1");
-
-    // ply 1 (black), try sibling B1
-    auto b1 = resolve_move<black>(b, knight, f6, e4);
-    apply_move<black, true, true>(b, b1, &live); verify_slot("b1");
-
-    // ply 2 (white)
-    auto w2 = resolve_move<white>(b, knight, f3, e5);
-    apply_move<white, true, true>(b, w2, &live); verify_slot("w2");
-    revert_move<white, true, true>(b, &live); verify_slot("revert w2");
-
-    // sibling w2'
-    auto w2b = resolve_move<white>(b, pawn, d3, e4);
-    apply_move<white, true, true>(b, w2b, &live); verify_slot("w2'");
-
-    // unwind all
-    revert_move<white, true, true>(b, &live); verify_slot("revert w2'");
-    revert_move<black, true, true>(b, &live); verify_slot("revert b1");
-
-    // ply 1 sibling b1'
-    auto b1b = resolve_move<black>(b, pawn, d6, d5);
-    apply_move<black, true, true>(b, b1b, &live); verify_slot("b1'");
-    revert_move<black, true, true>(b, &live); verify_slot("revert b1'");
-
-    revert_move<white, true, true>(b, &live); verify_slot("revert w1");
-}
-
-// Mixed move types in a nested tree: capture → promotion → king-move →
-// castle. Each of these hits a different apply/revert path.
-TEST(nnue_audit, mixed_move_types_nested) {
-    // Position set up so white can: (a) capture b4 with pawn a3xb4,
-    // and also has castling rights for later.
-    Board b{"r3k2r/pppqppbp/2np1np1/8/1p6/P1NP1NP1/1PPQPPBP/R3K2R w KQkq - 0 1"};
-    NNUE::Net live;
-    live.refresh(b);
-
-    auto verify = [&](const char * tag) {
-        NNUE::Net fresh;
-        fresh.refresh(b);
-        ASSERT_TRUE(accumulators_match(live.accumulator_stack[live.currentAccumulator],
-                                       fresh.accumulator_stack[fresh.currentAccumulator]))
-            << tag << "; fen: " << b.fen() << " cur=" << live.currentAccumulator;
-    };
-
-    // capture
-    auto cap = resolve_move<white>(b, pawn, a3, b4);
-    apply_move<white, true, true>(b, cap, &live); verify("capture");
-
-    // black quiet
-    auto bq = resolve_move<black>(b, pawn, e7, e6);
-    apply_move<black, true, true>(b, bq, &live); verify("black quiet");
-
-    // white castle kingside
-    auto moves = generate_legal_moves<white>(b);
-    Move castle{};
-    for (auto m : moves) {
-        if (m.flags() == Move::Flags::castle && m.dst_sq() < m.src_sq()) {
-            castle = m; break;
-        }
-    }
-    ASSERT_TRUE(castle);
-    apply_move<white, true, true>(b, castle, &live); verify("castle");
-
-    // unwind
-    revert_move<white, true, true>(b, &live); verify("revert castle");
-    revert_move<black, true, true>(b, &live); verify("revert black quiet");
-    revert_move<white, true, true>(b, &live); verify("revert capture");
-}
-
-// Apply A, revert A, apply B — verify slot N (after revert) still matches
-// a from-scratch refresh on the reverted board. Catches bugs where
-// revert_move corrupts the popped slot.
-TEST(nnue_audit, revert_restores_slot) {
-    Board start{"startpos"};
-    NNUE::Net live;
-    live.refresh(start);
-
-    const NNUE::Accumulator before = live.accumulator_stack[live.currentAccumulator];
-
-    auto a = resolve_move<white>(start, pawn, e2, e4);
-    apply_move<white, true, true>(start, a, &live);
-    revert_move<white, true, true>(start, &live);
-
-    const NNUE::Accumulator after_revert = live.accumulator_stack[live.currentAccumulator];
-    EXPECT_TRUE(accumulators_match(before, after_revert))
-        << "revert corrupted slot; fen: " << start.fen();
-
-    NNUE::Net fresh;
-    fresh.refresh(start);
-    EXPECT_TRUE(accumulators_match(after_revert, fresh.accumulator_stack[fresh.currentAccumulator]))
-        << "post-revert slot != fresh refresh; fen: " << start.fen();
-}
-
-// Deep-sequence audit: apply eight moves, each time verifying the live
-// accumulator matches a full refresh. Flushes out any delta-stacking bug
-// that a single-move test would miss.
-TEST(nnue_audit, opening_sequence) {
-    Board b{"startpos"};
-    NNUE::Net live;
-    live.refresh(b);
-
-    struct Step { Color us; PieceType pt; square_t from; square_t to; };
-    const Step seq[] = {
-        { white, pawn,   e2, e4 },
-        { black, pawn,   e7, e5 },
-        { white, knight, g1, f3 },
-        { black, knight, b8, c6 },
-        { white, bishop, f1, b5 },
-        { black, pawn,   a7, a6 },
-        { white, bishop, b5, a4 },
-        { black, knight, g8, f6 },
-    };
-
-    int step_idx = 0;
-    for (auto const & s : seq) {
-        Move m = (s.us == white)
-            ? resolve_move<white>(b, s.pt, s.from, s.to)
-            : resolve_move<black>(b, s.pt, s.from, s.to);
-
-        if (s.us == white) apply_move<white, true, true>(b, m, &live);
-        else               apply_move<black, true, true>(b, m, &live);
-
-        NNUE::Accumulator after_live = live.accumulator_stack[live.currentAccumulator];
-        NNUE::Net fresh;
-        fresh.refresh(b);
-        NNUE::Accumulator after_fresh = fresh.accumulator_stack[fresh.currentAccumulator];
-        EXPECT_TRUE(accumulators_match(after_live, after_fresh))
-            << "opening_sequence step " << step_idx << " ("
-            << std::format("{}", m) << ") diverged; fen after: " << b.fen();
-        ++step_idx;
-    }
-}
 #endif
 
 TEST(network_audit, opening_sequence_matches_refresh) {
     Board b{"startpos"};
     ensure_network_mock_weights();
+    ScopedNetworkEnabled scoped;
     NNUE::Net live;
     live.refresh(b);
 
@@ -4191,9 +3300,6 @@ TEST(uci_root, lost_tablebase_root_does_not_search_after_tbhit) {
 }
 
 TEST(uci_root, wdl_only_lost_tablebase_root_keeps_cutoffs_fast) {
-    // Node-count expectations assume the deterministic legacy eval.
-    LegacyEvalScope legacy;
-
     const auto wdl_file = find_test_tablebase_file("KQRRvKQ.rtbw");
     if (wdl_file.empty())
         GTEST_SKIP() << "KQRRvKQ WDL tablebase not available";
@@ -4232,7 +3338,6 @@ TEST(uci_root, wdl_only_lost_tablebase_root_keeps_cutoffs_fast) {
         cfgmgr.use_syzygy = use_syzygy;
         Board b;
         Uci uci{b};
-        uci.eval_loaded = true; // keep the LegacyEvalScope evaluator
         uci("position fen 8/2RQ4/1K6/4R3/8/5q2/k7/8 b - - 0 1");
 
         thread::pool.stop = false;
@@ -4624,52 +3729,15 @@ TEST(syzygy_root, game_tb_positions_filter_to_best_wdl) {
 // when their old-hash contributions happen to cancel. If the cache returns
 // a stale accumulator from the first position, the second position's eval
 // will match the first.
-TEST(nnue_cache, pieces_hash_pawn_knight_collision_does_not_stale_acc) {
-    // Position A: kings on e8/e1 plus white pawn on f2 (sq=10) and
-    //             white knight on g2 (sq=9). In H1=0 indexing:
-    //             (pawn=1)<<10 ^ (knight=2)<<9 = 0x400 ^ 0x400 = 0.
-    // Position B: same kings, pawn and knight absent. Old-hash contribution
-    //             from those two pieces is likewise 0, so the stale hash
-    //             functions compute the same value for both positions.
-    Board a{"4k3/8/8/8/8/8/5PN1/4K3 w - - 0 1"};
-    Board b{"4k3/8/8/8/8/8/8/4K3 w - - 0 1"};
-
-    LegacyEvalScope legacy;
-
-    NNUE::Net net;
-    // Prime cache with position A, then ask for position B. Under the old
-    // hash this was a false cache hit and B's eval == A's eval. Under the
-    // Zobrist-based hash the cache misses and B refreshes correctly.
-    net.refresh_with_cache(a);
-    const auto eval_a = net.Evaluate(a.side);
-
-    net.refresh_with_cache(b);
-    const auto eval_b = net.Evaluate(b.side);
-
-    EXPECT_NE(eval_a, eval_b)
-        << "AccumulatorCache returned a stale accumulator across positions "
-           "whose old XOR-based pieces_hash collide. The fix in 2672d35 "
-           "uses Board::zbrs.psq_ randoms and must keep these distinct.\n"
-           "Position A: " << a.fen() << " eval=" << eval_a << "\n"
-           "Position B: " << b.fen() << " eval=" << eval_b;
-
-    // Belt-and-suspenders: compare B's eval from the cached path against
-    // a forced full refresh of B. If the cache is behaving, they match.
-    NNUE::Net ref;
-    ref.refresh(b);
-    EXPECT_EQ(eval_b, ref.Evaluate(b.side))
-        << "refresh_with_cache(B) after priming with A produced a different "
-           "eval than a fresh refresh(B). Cache validator is unsound.";
-}
-
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     // Mirror the engine's embedded-default startup.
     const auto embedded = Network::LoadEnyoNetwork(
         NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize());
-    if (embedded.status == NNUE::LoadStatus::loaded)
-        Network::enabled = true;
-    else
-        NNUE::Init("");
+    if (embedded.status != NNUE::LoadStatus::loaded) {
+        std::print("embedded net failed to load: {}\n", embedded.error);
+        return 1;
+    }
+    Network::enabled = true;
     return RUN_ALL_TESTS();
 }

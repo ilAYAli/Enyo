@@ -1,350 +1,281 @@
+// Format-1 net container, architecture 24 (all little-endian):
+//
+//   0   char[8] "ENYONNUE"
+//   8   u32 format_version = 1
+//   12  u32 architecture   = 24
+//   16  u32 metadata_size
+//   20  u32 payload_size
+//   24  u64 FNV-1a-64 of the payload over 8-byte little-endian words, then
+//           any tail bytes one at a time
+//   32  u8 int_l1_shift, u8 int_l2_shift, u8[6] zero
+//   40  metadata: "key=value\n" lines (name, trained; unknown keys ignored)
+//   ..  payload, nothing after it:
+//         input weights  i16[N_BASE_FEATURES][N_HIDDEN]
+//         input biases   i16[N_HIDDEN]
+//         L1 weights     i8[N_L2][N_L1]
+//         L1 biases      i32[N_L2]
+//         L2 weights     i8[N_L3][N_L2]
+//         L2 sq. weights i8[N_L3][N_L2]
+//         L2 biases      i32[N_L3]   (linear + squared)
+//         output weights i32[N_OUTPUT_BUCKETS][N_L3]
+//         output biases  i32[N_OUTPUT_BUCKETS]
+//         skip weights   i32[N_OUTPUT_BUCKETS][N_L2]
+
 #include "enyo_nn_loader.hpp"
 
 #include "enyo_halfka_model.hpp"
-#include "enyo_halfka_storage.hpp"
-#include "nnue/binary_reader.hpp"
-
-#include <cmath>
-#include <type_traits>
+#include "hugepages.hpp"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
+#include <format>
+#include <fstream>
+#include <string_view>
+#include <vector>
 
 namespace Network {
 namespace {
 
-bool IsSupportedTrainedHidden(int hidden) {
-    for (const int supported : SUPPORTED_TRAINED_HIDDEN)
-        if (hidden == supported)
-            return true;
-    return false;
+static_assert(std::endian::native == std::endian::little,
+    "the net payload is copied as little-endian");
+
+alignas(64) acc_t input_weights[N_FEATURES * N_HIDDEN];
+alignas(64) acc_t input_biases[N_HIDDEN];
+NetMetadata loaded_metadata;
+
+constexpr size_t INPUT_WEIGHT_BYTES = sizeof(acc_t) * N_BASE_FEATURES * N_HIDDEN;
+constexpr size_t INPUT_BIAS_BYTES = sizeof(acc_t) * N_HIDDEN;
+constexpr size_t L1_WEIGHT_BYTES = sizeof(int8_t) * N_L1 * N_L2;
+constexpr size_t L1_BIAS_BYTES = sizeof(int32_t) * N_L2;
+constexpr size_t L2_WEIGHT_BYTES = sizeof(INT_L2_WEIGHTS);
+constexpr size_t L2_SQUARED_WEIGHT_BYTES = sizeof(INT_L2_SQUARED_WEIGHTS);
+constexpr size_t L2_BIAS_BYTES = sizeof(INT_L2_BIASES);
+constexpr size_t OUTPUT_WEIGHT_BYTES = sizeof(INT_OUTPUT_WEIGHTS);
+constexpr size_t OUTPUT_BIAS_BYTES = sizeof(INT_OUTPUT_BIASES);
+constexpr size_t SKIP_WEIGHT_BYTES = sizeof(INT_SKIP_WEIGHTS);
+constexpr size_t PAYLOAD_BYTES = INPUT_WEIGHT_BYTES + INPUT_BIAS_BYTES
+    + L1_WEIGHT_BYTES + L1_BIAS_BYTES + L2_WEIGHT_BYTES + L2_SQUARED_WEIGHT_BYTES
+    + L2_BIAS_BYTES + OUTPUT_WEIGHT_BYTES + OUTPUT_BIAS_BYTES + SKIP_WEIGHT_BYTES;
+static_assert(PAYLOAD_BYTES == 50'369'248);
+
+template<typename T>
+T ReadLE(const unsigned char * p) {
+    T value;
+    std::memcpy(&value, p, sizeof(value));
+    return value;
 }
 
-bool IsSupportedOutputBuckets(int buckets) {
-    return buckets == 1 || buckets == 2 || buckets == 4 || buckets == 8;
+bool HasMagic(const unsigned char * data, size_t size) {
+    return size >= sizeof(NET_MAGIC)
+        && std::memcmp(data, NET_MAGIC, sizeof(NET_MAGIC)) == 0;
 }
 
-bool IsSupportedOutputHeadFeatures(int features) {
-    return features == 0 || features == N_HEAD_FEATURES
-        || features == N_EXTENDED_HEAD_FEATURES;
+NNUE::LoadResult NotRecognized(const unsigned char * data, size_t size) {
+    // Pre-format-1 Enyo containers start with "ENYONN" followed by a version.
+    constexpr std::string_view legacy = "ENYONN";
+    if (size >= legacy.size() && std::memcmp(data, legacy.data(), legacy.size()) == 0)
+        return {NNUE::LoadStatus::not_recognized,
+                "old Enyo net container; convert it to format 1"};
+    return {NNUE::LoadStatus::not_recognized, {}};
 }
 
-NNUE::LoadResult ReadLayout(NNUE::BinaryReader & reader, NetworkLayout & layout) {
-    std::array<uint8_t, NETWORK_V2_HEADER_MAGIC.size()> magic{};
-    if (!reader.read(magic.data(), magic.size(), "network magic"))
-        return {NNUE::LoadStatus::not_recognized, {}};
-
-    const bool is_v2_magic = std::memcmp(
-        magic.data(), NETWORK_V2_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v3_magic = std::memcmp(
-        magic.data(), NETWORK_V3_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v4_magic = std::memcmp(
-        magic.data(), NETWORK_V4_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v5_magic = std::memcmp(
-        magic.data(), NETWORK_V5_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v6_magic = std::memcmp(
-        magic.data(), NETWORK_V6_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v8_magic = std::memcmp(
-        magic.data(), NETWORK_V8_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v9_magic = std::memcmp(
-        magic.data(), NETWORK_V9_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v10_magic = std::memcmp(
-        magic.data(), NETWORK_V10_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v11_magic = std::memcmp(
-        magic.data(), NETWORK_V11_HEADER_MAGIC.data(), magic.size()) == 0;
-    const bool is_v12_magic = std::memcmp(
-        magic.data(), NETWORK_V12_HEADER_MAGIC.data(), magic.size()) == 0;
-    if (!is_v2_magic && !is_v3_magic && !is_v4_magic && !is_v5_magic && !is_v6_magic
-        && !is_v8_magic && !is_v9_magic && !is_v10_magic && !is_v11_magic && !is_v12_magic) {
-        layout = DetectNetworkLayout(reader.size());
-        if (layout.input_buckets == 0)
-            return {NNUE::LoadStatus::not_recognized, {}};
-        reader.seek(0);
-        return {NNUE::LoadStatus::loaded, {}};
+NetMetadata ParseMetadata(std::string_view text) {
+    NetMetadata metadata;
+    while (!text.empty()) {
+        const auto end = text.find('\n');
+        auto line = text.substr(0, end);
+        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
+        const auto eq = line.find('=');
+        if (eq == std::string_view::npos)
+            continue;
+        const auto key = line.substr(0, eq);
+        const auto value = line.substr(eq + 1);
+        if (key == "name")
+            metadata.name = value;
+        else if (key == "trained")
+            metadata.trained = value;
     }
+    return metadata;
+}
 
-    uint32_t version;
-    uint32_t header_size;
-    uint32_t input_buckets;
-    uint32_t feature_channels;
-    uint32_t trained_hidden;
-    uint32_t runtime_hidden;
-    uint32_t l2_size;
-    uint32_t l3_size;
-    uint32_t output_buckets;
-    uint32_t output_head_features;
-    uint32_t flags;
-    uint32_t payload_size;
-    if (!reader.read_little_endian(version, "format version")
-        || !reader.read_little_endian(header_size, "header size")
-        || !reader.read_little_endian(input_buckets, "input buckets")
-        || !reader.read_little_endian(feature_channels, "feature channels")
-        || !reader.read_little_endian(trained_hidden, "trained hidden")
-        || !reader.read_little_endian(runtime_hidden, "runtime hidden")
-        || !reader.read_little_endian(l2_size, "L2 size")
-        || !reader.read_little_endian(l3_size, "L3 size")
-        || !reader.read_little_endian(output_buckets, "output buckets")
-        || !reader.read_little_endian(output_head_features, "output head features")
-        || !reader.read_little_endian(flags, "flags")
-        || !reader.read_little_endian(payload_size, "payload size"))
-        return {NNUE::LoadStatus::invalid, reader.error()};
+// Reorders int16 lanes so InputReLU's packs instructions emit hidden units in
+// order. The input biases get the same treatment.
+void ShuffleInputLayout(size_t feature_rows) {
+#if defined(__AVX512BW__)
+    constexpr size_t width = sizeof(__m512i) / sizeof(int16_t);
+    const auto shuffle = [](__m512i * chunks, size_t count) {
+        for (size_t i = 0; i < count; i += 2) {
+            auto w0 = _mm512_loadu_si512(&chunks[i]);
+            auto w1 = _mm512_loadu_si512(&chunks[i + 1]);
+            const auto a1 = _mm512_extracti32x4_epi32(w0, 1);
+            const auto a2 = _mm512_extracti32x4_epi32(w0, 2);
+            const auto a3 = _mm512_extracti32x4_epi32(w0, 3);
+            const auto b0 = _mm512_extracti32x4_epi32(w1, 0);
+            const auto b1 = _mm512_extracti32x4_epi32(w1, 1);
+            const auto b2 = _mm512_extracti32x4_epi32(w1, 2);
 
-    if ((is_v2_magic && version != NETWORK_FORMAT_VERSION)
-        || (is_v3_magic && version != NETWORK_V3_FORMAT_VERSION)
-        || (is_v4_magic && version != NETWORK_V4_FORMAT_VERSION)
-        || (is_v5_magic && version != NETWORK_V5_FORMAT_VERSION)
-        || (is_v6_magic && version != NETWORK_V6_FORMAT_VERSION)
-        || (is_v8_magic && version != NETWORK_V8_FORMAT_VERSION)
-        || (is_v9_magic && version != NETWORK_V9_FORMAT_VERSION)
-        || (is_v10_magic && version != NETWORK_V10_FORMAT_VERSION)
-        || (is_v11_magic && version != NETWORK_V11_FORMAT_VERSION)
-        || (is_v12_magic && version != NETWORK_V12_FORMAT_VERSION)
-        || header_size != NETWORK_HEADER_SIZE
-        || runtime_hidden != N_HIDDEN
-        || l2_size != N_L2
-        || l3_size != N_L3
-        || (flags & ~(NETWORK_FLAG_FULL_THREATS | NETWORK_FLAG_FULL_HEADS
-                      | NETWORK_FLAG_MIXED_ACTIVATION | NETWORK_FLAG_PSQT_RESIDUAL
-                      | NETWORK_FLAG_SLIDER_XRAY_THREATS | NETWORK_FLAG_PAWN_PAIRS
-                      | NETWORK_FLAG_L2_OUTPUT_SKIP | NETWORK_FLAG_INTEGER_DENSE)) != 0
-        || !IsSupportedTrainedHidden(static_cast<int>(trained_hidden))
-        || !IsSupportedFeatureLayout(
-            static_cast<int>(input_buckets), static_cast<int>(feature_channels))
-        || !IsSupportedOutputBuckets(static_cast<int>(output_buckets))
-        || !IsSupportedOutputHeadFeatures(static_cast<int>(output_head_features)))
-        return {NNUE::LoadStatus::invalid, "unsupported Enyo network header"};
-
-    const bool full_threats = (flags & NETWORK_FLAG_FULL_THREATS) != 0;
-    const bool slider_xray_threats =
-        (flags & NETWORK_FLAG_SLIDER_XRAY_THREATS) != 0;
-    const bool threat_features = full_threats || slider_xray_threats;
-    const bool pawn_pairs = (flags & NETWORK_FLAG_PAWN_PAIRS) != 0;
-    const bool full_heads = (flags & NETWORK_FLAG_FULL_HEADS) != 0;
-    const bool mixed_activation = (flags & NETWORK_FLAG_MIXED_ACTIVATION) != 0;
-    const bool psqt_residual = (flags & NETWORK_FLAG_PSQT_RESIDUAL) != 0;
-    const bool l2_output_skip = (flags & NETWORK_FLAG_L2_OUTPUT_SKIP) != 0;
-    const bool integer_dense = (flags & NETWORK_FLAG_INTEGER_DENSE) != 0;
-    uint8_t int_l1_shift = 0;
-    uint8_t int_l2_shift = 6;
-    if (integer_dense) {
-        if (!(is_v8_magic || is_v12_magic) || !mixed_activation || !l2_output_skip
-            || full_heads || output_buckets != 8 || output_head_features != 0)
-            return {NNUE::LoadStatus::invalid, "unsupported Enyo integer-dense header"};
-        if (!reader.read(&int_l1_shift, 1, "integer L1 shift"))
-            return {NNUE::LoadStatus::invalid, reader.error()};
-        if (!reader.read(&int_l2_shift, 1, "integer L2 shift"))
-            return {NNUE::LoadStatus::invalid, reader.error()};
-        if (int_l2_shift == 0)
-            int_l2_shift = 6;
-        if (int_l1_shift > 12 || int_l2_shift > 6)
-            return {NNUE::LoadStatus::invalid, "Enyo integer shift out of range"};
-    }
-    if (full_threats && slider_xray_threats)
-        return {NNUE::LoadStatus::invalid, "multiple threat feature modes"};
-    if (full_heads != (is_v3_magic || is_v6_magic || is_v11_magic)
-        || (full_heads && (output_buckets <= 1 || output_head_features != 0))
-        || (is_v3_magic && threat_features)
-        || (is_v6_magic && !threat_features))
-        return {NNUE::LoadStatus::invalid, "unsupported Enyo full-head network header"};
-    if (pawn_pairs && threat_features)
-        return {NNUE::LoadStatus::invalid, "multiple extended input modes"};
-    if (mixed_activation != (is_v4_magic || is_v8_magic || is_v9_magic || is_v10_magic || is_v11_magic || is_v12_magic)
-        || (mixed_activation && ((full_heads && !is_v11_magic) || (threat_features && !is_v12_magic) || output_buckets != 8
-                                 || output_head_features != 0)))
-        return {NNUE::LoadStatus::invalid, "unsupported Enyo mixed-activation header"};
-    if (psqt_residual != is_v5_magic
-        || (psqt_residual && (full_heads || threat_features || mixed_activation
-                             || output_buckets != 8 || output_head_features != 0)))
-        return {NNUE::LoadStatus::invalid, "unsupported Enyo PSQT-residual header"};
-    if (l2_output_skip != (is_v8_magic || is_v9_magic || is_v10_magic || is_v11_magic || is_v12_magic)
-        || (l2_output_skip && (!mixed_activation || (full_heads && !is_v11_magic) || (threat_features && !is_v12_magic)
-                               || output_buckets != 8 || output_head_features != 0)))
-        return {NNUE::LoadStatus::invalid, "unsupported Enyo L2-output-skip header"};
-    if (is_v9_magic
-        && (!threat_features || full_heads || !mixed_activation
-            || !l2_output_skip || output_buckets != 8
-            || output_head_features != 0))
-        return {NNUE::LoadStatus::invalid, "invalid legacy Enyo v9 FullThreats layout"};
-    if (is_v12_magic
-        && (!threat_features || full_heads || !mixed_activation
-            || !l2_output_skip || output_buckets != 8
-            || output_head_features != 0))
-        return {NNUE::LoadStatus::invalid, "invalid Enyo v12 FullThreats layout"};
-    if (is_v10_magic
-        && (!pawn_pairs || full_heads || !mixed_activation || !l2_output_skip
-            || output_buckets != 8 || output_head_features != 0))
-        return {NNUE::LoadStatus::invalid, "invalid Enyo v10 feature layout"};
-    if (is_v11_magic
-        && (!full_heads || threat_features || pawn_pairs || !mixed_activation || !l2_output_skip
-            || output_buckets != 8 || output_head_features != 0))
-        return {NNUE::LoadStatus::invalid, "invalid Enyo v11 feature layout"};
-    const size_t expected_payload = NetworkSize(
-        static_cast<int>(input_buckets),
-        static_cast<int>(output_buckets),
-        static_cast<int>(output_head_features),
-        static_cast<int>(feature_channels),
-        threat_features,
-        full_heads,
-        mixed_activation,
-        psqt_residual,
-        l2_output_skip,
-        pawn_pairs);
-    if (payload_size != expected_payload
-        || reader.size() != NETWORK_HEADER_SIZE + expected_payload)
-        return {NNUE::LoadStatus::invalid, "Enyo network payload size does not match its header"};
-
-    layout = {
-        static_cast<int>(input_buckets),
-        static_cast<int>(feature_channels),
-        static_cast<int>(output_buckets),
-        static_cast<int>(output_head_features),
-        static_cast<int>(trained_hidden),
-        NETWORK_HEADER_SIZE,
-        full_threats,
-        slider_xray_threats,
-        pawn_pairs,
-        full_heads,
-        mixed_activation,
-        psqt_residual,
-        l2_output_skip,
-        integer_dense,
-        int_l1_shift,
-        int_l2_shift,
+            w0 = _mm512_inserti32x4(w0, a2, 1);
+            w0 = _mm512_inserti32x4(w0, b0, 2);
+            w0 = _mm512_inserti32x4(w0, b2, 3);
+            w1 = _mm512_inserti32x4(w1, a1, 0);
+            w1 = _mm512_inserti32x4(w1, a3, 1);
+            w1 = _mm512_inserti32x4(w1, b1, 2);
+            _mm512_storeu_si512(&chunks[i], w0);
+            _mm512_storeu_si512(&chunks[i + 1], w1);
+        }
     };
-    if (!reader.seek(NETWORK_HEADER_SIZE))
-        return {NNUE::LoadStatus::invalid, reader.error()};
-    return {NNUE::LoadStatus::loaded, {}};
+    shuffle(reinterpret_cast<__m512i*>(input_weights), feature_rows * N_HIDDEN / width);
+    shuffle(reinterpret_cast<__m512i*>(input_biases), N_HIDDEN / width);
+    INPUT_LAYOUT_SCRAMBLED = true;
+#elif defined(__AVX2__)
+    constexpr size_t width = sizeof(__m256i) / sizeof(int16_t);
+    const auto shuffle = [](__m256i * chunks, size_t count) {
+        for (size_t i = 0; i < count; i += 2) {
+            auto w0 = _mm256_loadu_si256(&chunks[i]);
+            auto w1 = _mm256_loadu_si256(&chunks[i + 1]);
+            const auto a1 = _mm256_extracti128_si256(w0, 1);
+            const auto b0 = _mm256_extracti128_si256(w1, 0);
+            w0 = _mm256_inserti128_si256(w0, b0, 1);
+            w1 = _mm256_inserti128_si256(w1, a1, 0);
+            _mm256_storeu_si256(&chunks[i], w0);
+            _mm256_storeu_si256(&chunks[i + 1], w1);
+        }
+    };
+    shuffle(reinterpret_cast<__m256i*>(input_weights), feature_rows * N_HIDDEN / width);
+    shuffle(reinterpret_cast<__m256i*>(input_biases), N_HIDDEN / width);
+    INPUT_LAYOUT_SCRAMBLED = true;
+#else
+    (void)feature_rows;
+    INPUT_LAYOUT_SCRAMBLED = false;
+#endif
+}
+
+void Activate(const unsigned char * payload, int l1_shift, int l2_shift) {
+    // Ahead of the copy, because that is what first faults these pages in and
+    // MADV_HUGEPAGE only steers the allocation of pages not yet present.
+    enyo::request_huge_pages(input_weights);
+
+    const unsigned char * p = payload;
+    const auto take = [&p](void * dest, size_t bytes) {
+        std::memcpy(dest, p, bytes);
+        p += bytes;
+    };
+    take(input_weights, INPUT_WEIGHT_BYTES);
+    take(input_biases, INPUT_BIAS_BYTES);
+    std::array<int8_t, N_L1 * N_L2> l1_weights;
+    take(l1_weights.data(), L1_WEIGHT_BYTES);
+    take(L1_BIASES, L1_BIAS_BYTES);
+    take(INT_L2_WEIGHTS, L2_WEIGHT_BYTES);
+    take(INT_L2_SQUARED_WEIGHTS, L2_SQUARED_WEIGHT_BYTES);
+    take(INT_L2_BIASES, L2_BIAS_BYTES);
+    take(INT_OUTPUT_WEIGHTS, OUTPUT_WEIGHT_BYTES);
+    take(INT_OUTPUT_BIASES, OUTPUT_BIAS_BYTES);
+    take(INT_SKIP_WEIGHTS, SKIP_WEIGHT_BYTES);
+
+    for (size_t i = 0; i < l1_weights.size(); ++i)
+        L1_WEIGHTS_SPARSE[WeightIdxScrambled(i)] = l1_weights[i];
+
+    ShuffleInputLayout(N_BASE_FEATURES);
+    INT_L1_SHIFT = l1_shift;
+    INT_L2_SHIFT = l2_shift;
+    FULL_THREATS_ENABLED = false;
+    INPUT_WEIGHTS = input_weights;
+    INPUT_BIASES = input_biases;
+    ++NETWORK_GENERATION;
 }
 
 } // namespace
 
-// Integer-dense nets store integer-valued floats; check and narrow them.
-static bool ConvertIntegerDense(const NetworkLayout & layout) {
-    const auto narrow = [](float value, double lo, double hi, auto & out) {
-        if (!(value >= lo && value <= hi) || value != std::nearbyint(value))
-            return false;
-        out = static_cast<std::remove_reference_t<decltype(out)>>(value);
-        return true;
-    };
-    constexpr double i32_lo = -2147483648.0;
-    constexpr double i32_hi = 2147483647.0;
-    for (size_t i = 0; i < N_L3 * N_L2; ++i) {
-        if (!narrow(EnyoStorage::l2_weights[i], -128, 127, INT_L2_WEIGHTS[i])
-            || !narrow(EnyoStorage::l2_squared_weights[i], -128, 127, INT_L2_SQUARED_WEIGHTS[i]))
-            return false;
-    }
-    for (size_t i = 0; i < N_L3; ++i) {
-        int32_t linear = 0;
-        int32_t squared = 0;
-        if (!narrow(EnyoStorage::l2_biases[i], -1e8, 1e8, linear)
-            || !narrow(EnyoStorage::l2_squared_biases[i], -1e8, 1e8, squared))
-            return false;
-        INT_L2_BIASES[i] = linear + squared;
-    }
-    const size_t buckets = static_cast<size_t>(layout.output_buckets);
-    for (size_t b = 0; b < buckets; ++b) {
-        if (!narrow(EnyoStorage::output_biases[b], i32_lo, i32_hi, INT_OUTPUT_BIASES[b]))
-            return false;
-        for (size_t i = 0; i < N_L3; ++i)
-            if (!narrow(EnyoStorage::output_weights[b * N_L3 + i], -1e7, 1e7,
-                        INT_OUTPUT_WEIGHTS[b * N_L3 + i]))
-                return false;
-        for (size_t j = 0; j < N_L2; ++j)
-            if (!narrow(EnyoStorage::l2_output_skip_weights[b * N_L2 + j], -1e7, 1e7,
-                        INT_SKIP_WEIGHTS[b * N_L2 + j]))
-                return false;
-    }
-    return true;
-}
-
-static NNUE::LoadResult LoadEnyoNetwork(NNUE::BinaryReader & reader) {
-    if (!reader)
-        return {NNUE::LoadStatus::invalid, reader.error()};
-
-    NetworkLayout layout{};
-    const auto layout_result = ReadLayout(reader, layout);
-    if (layout_result.status != NNUE::LoadStatus::loaded)
-        return layout_result;
-
-    EnyoStorage::Clear();
-    const size_t input_weight_bytes = sizeof(acc_t)
-        * static_cast<size_t>(InputFeatureCount(
-            layout.input_buckets, layout.feature_channels,
-            layout.full_threats || layout.slider_xray_threats, layout.pawn_pairs))
-        * N_HIDDEN;
-    const int output_width = N_L3 + layout.output_head_features;
-    const size_t head_count = layout.full_heads
-        ? static_cast<size_t>(layout.output_buckets)
-        : 1u;
-    const size_t l1_weight_bytes = head_count * N_L1 * N_L2 * sizeof(int8_t);
-    const size_t l1_bias_bytes = head_count * N_L2 * sizeof(int32_t);
-    const size_t l2_weight_bytes = head_count * N_L2 * N_L3 * sizeof(float);
-    const size_t l2_bias_bytes = head_count * N_L3 * sizeof(float);
-    const size_t l2_squared_weight_bytes = layout.mixed_activation
-        ? head_count * N_L2 * N_L3 * sizeof(float) : 0;
-    const size_t l2_squared_bias_bytes = layout.mixed_activation
-        ? head_count * N_L3 * sizeof(float) : 0;
-    const size_t output_weight_bytes = sizeof(float)
-        * static_cast<size_t>(layout.output_buckets)
-        * static_cast<size_t>(output_width) * N_OUTPUT;
-    const size_t output_bias_bytes = sizeof(float)
-        * static_cast<size_t>(layout.output_buckets) * N_OUTPUT;
-    const size_t l2_output_skip_weight_bytes = layout.l2_output_skip
-        ? sizeof(float) * static_cast<size_t>(layout.output_buckets) * N_L2 : 0;
-    const size_t psqt_weight_bytes = layout.psqt_residual
-        ? sizeof(float) * static_cast<size_t>(InputFeatureCount(
-            layout.input_buckets, layout.feature_channels,
-            layout.full_threats || layout.slider_xray_threats, layout.pawn_pairs))
-            * static_cast<size_t>(layout.output_buckets)
-        : 0;
-    const size_t psqt_bias_bytes = layout.psqt_residual
-        ? sizeof(float) * static_cast<size_t>(layout.output_buckets) : 0;
-
-    EnyoStorage::NoteFeatureTableBytes(input_weight_bytes, psqt_weight_bytes);
-
-    if (!reader.read(EnyoStorage::input_weights, input_weight_bytes, "INPUT_WEIGHTS")
-        || !reader.read(EnyoStorage::input_biases, sizeof(EnyoStorage::input_biases), "INPUT_BIASES")
-        || !reader.read(EnyoStorage::l1_weights, l1_weight_bytes, "L1_WEIGHTS")
-        || !reader.read(EnyoStorage::l1_biases, l1_bias_bytes, "L1_BIASES")
-        || !reader.read(EnyoStorage::l2_weights, l2_weight_bytes, "L2_WEIGHTS")
-        || !reader.read(EnyoStorage::l2_biases, l2_bias_bytes, "L2_BIASES")
-        || !reader.read(
-            EnyoStorage::l2_squared_weights,
-            l2_squared_weight_bytes,
-            "L2_SQUARED_WEIGHTS")
-        || !reader.read(
-            EnyoStorage::l2_squared_biases,
-            l2_squared_bias_bytes,
-            "L2_SQUARED_BIASES")
-        || !reader.read(EnyoStorage::output_weights, output_weight_bytes, "OUTPUT_WEIGHTS")
-        || !reader.read(EnyoStorage::output_biases, output_bias_bytes, "OUTPUT_BIASES")
-        || !reader.read(
-            EnyoStorage::l2_output_skip_weights,
-            l2_output_skip_weight_bytes,
-            "L2_OUTPUT_SKIP_WEIGHTS")
-        || !reader.read(EnyoStorage::psqt_weights, psqt_weight_bytes, "PSQT_WEIGHTS")
-        || !reader.read(EnyoStorage::psqt_biases, psqt_bias_bytes, "PSQT_BIASES"))
-        return {NNUE::LoadStatus::invalid, reader.error()};
-
-    if (!reader.at_end())
-        return {NNUE::LoadStatus::invalid, "trailing bytes after Enyo network payload"};
-
-    if (layout.integer_dense && !ConvertIntegerDense(layout))
-        return {NNUE::LoadStatus::invalid, "Enyo integer-dense weights are not in-range integers"};
-
-    EnyoStorage::Activate(layout, DenseLayerFormat::Float);
-    return {NNUE::LoadStatus::loaded, {}};
-}
-
-NNUE::LoadResult LoadEnyoNetwork(const char * path) {
-    NNUE::BinaryReader reader(path);
-    return LoadEnyoNetwork(reader);
+uint64_t NetChecksum(const unsigned char * data, size_t size) {
+    constexpr uint64_t prime = 0x100000001b3ULL;
+    uint64_t h = 0xcbf29ce484222325ULL;
+    size_t i = 0;
+    for (; i + 8 <= size; i += 8)
+        h = (h ^ ReadLE<uint64_t>(data + i)) * prime;
+    for (; i < size; ++i)
+        h = (h ^ data[i]) * prime;
+    return h;
 }
 
 NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
-    NNUE::BinaryReader reader(data, size);
-    return LoadEnyoNetwork(reader);
+    using NNUE::LoadStatus;
+    if (data == nullptr || !HasMagic(data, size))
+        return NotRecognized(data, data ? size : 0);
+    if (size < NET_HEADER_SIZE)
+        return {LoadStatus::invalid, std::format(
+            "net is truncated: {} bytes, the header alone is {}", size, NET_HEADER_SIZE)};
+
+    const auto version = ReadLE<uint32_t>(data + 8);
+    const auto architecture = ReadLE<uint32_t>(data + 12);
+    const auto metadata_size = ReadLE<uint32_t>(data + 16);
+    const auto payload_size = ReadLE<uint32_t>(data + 20);
+    const auto checksum = ReadLE<uint64_t>(data + 24);
+    const int l1_shift = data[32];
+    const int l2_shift = data[33];
+
+    if (version != NET_FORMAT_VERSION)
+        return {LoadStatus::invalid, std::format("unsupported net format version {}", version)};
+    if (architecture < ARCHITECTURE)
+        return {LoadStatus::invalid, std::format(
+            "net architecture {} is too old (this build supports {})", architecture, ARCHITECTURE)};
+    if (architecture > ARCHITECTURE)
+        return {LoadStatus::invalid, std::format(
+            "net architecture {} is newer than this build (supports {})", architecture, ARCHITECTURE)};
+    if (payload_size != PAYLOAD_BYTES)
+        return {LoadStatus::invalid, std::format(
+            "net payload is {} bytes, architecture {} needs {}",
+            payload_size, ARCHITECTURE, PAYLOAD_BYTES)};
+    const uint64_t expected_size = uint64_t{NET_HEADER_SIZE} + metadata_size + payload_size;
+    if (expected_size != size)
+        return {LoadStatus::invalid, std::format(
+            "net size mismatch: header declares {} bytes, file has {}", expected_size, size)};
+
+    const unsigned char * payload = data + NET_HEADER_SIZE + metadata_size;
+    if (NetChecksum(payload, payload_size) != checksum)
+        return {LoadStatus::invalid, "net checksum mismatch"};
+    for (size_t i = 34; i < NET_HEADER_SIZE; ++i)
+        if (data[i] != 0)
+            return {LoadStatus::invalid, "net header reserved bytes are not zero"};
+    if (l1_shift > 12 || l2_shift > 6)
+        return {LoadStatus::invalid, std::format(
+            "net integer shifts out of range (L1 {}, L2 {})", l1_shift, l2_shift)};
+
+    loaded_metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE),
+                                     metadata_size});
+    Activate(payload, l1_shift, l2_shift);
+    return {LoadStatus::loaded, {}};
+}
+
+NNUE::LoadResult LoadEnyoNetwork(const char * path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return {NNUE::LoadStatus::invalid, "cannot open file"};
+
+    std::array<unsigned char, sizeof(NET_MAGIC)> magic{};
+    in.read(reinterpret_cast<char *>(magic.data()), magic.size());
+    const auto got = static_cast<size_t>(in.gcount());
+    if (!HasMagic(magic.data(), got))
+        return NotRecognized(magic.data(), got);
+
+    in.clear();
+    in.seekg(0, std::ios::end);
+    const auto end = in.tellg();
+    if (end < 0)
+        return {NNUE::LoadStatus::invalid, "cannot determine file size"};
+    std::vector<unsigned char> bytes(static_cast<size_t>(end));
+    in.seekg(0, std::ios::beg);
+    in.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (in.gcount() != static_cast<std::streamsize>(bytes.size()))
+        return {NNUE::LoadStatus::invalid, "short read"};
+    return LoadEnyoNetwork(bytes.data(), bytes.size());
+}
+
+const NetMetadata & LoadedNetMetadata() {
+    return loaded_metadata;
 }
 
 } // namespace Network

@@ -11,7 +11,6 @@
 #include "nnue.hpp"
 #include "nnue/enyo/enyo_halfka_model.hpp"
 #include "precalc/knight_attacks.hpp"
-#include "nnue/enyo/reckless_nn_loader.hpp"
 #include "probe.hpp"
 #include "types.hpp"
 #include "uci.hpp"
@@ -345,16 +344,10 @@ Value evaluate(Board & b, NNUE::Net * nnue)
 {
     if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
         return scale_by_halfmove_clock(b, known);
-    if (Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded())) {
-        auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
-        if constexpr (Constexpr::debug_eval)
-            std::print("<{}> move: {}, score2: {}\n", Us, b.history[b.histply -1].move, score);
-        return scale_by_halfmove_clock(b, score);
-    }
     if (NNUE::Stockfish::Enabled())
         return scale_by_halfmove_clock(
             b, static_cast<Value>(nnue->EvaluateStockfish(b)));
-    auto const score = static_cast<Value>(nnue->Evaluate(Us));
+    auto const score = static_cast<Value>(nnue->Evaluate2(b, Us));
     if constexpr (Constexpr::debug_eval)
         std::print("<{}> move: {}, score: {}\n", Us, b.history[b.histply -1].move, score);
     return scale_by_halfmove_clock(b, score);

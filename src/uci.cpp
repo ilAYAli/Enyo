@@ -32,10 +32,8 @@
 #include "eventlog.hpp"
 #include "probe.hpp"
 #include "nnue.hpp"
-#include "nnue/enyo/berserk_nn_loader.hpp"
 #include "nnue/enyo/enyo_halfka_model.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
-#include "nnue/enyo/reckless_nn_loader.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
 #include "move_policy.hpp"
 #include "pgn.hpp"
@@ -177,85 +175,73 @@ std::string proven_path(const fs::path & path)
     return ec ? path.string() : result.lexically_normal().string();
 }
 
-void log_legacy_evaluator(
-    const char * source,
-    const std::string & path = {},
-    const std::string & sha256 = {},
-    const std::string & realpath_suffix = {})
-{
-    if (path.empty()) {
-        ucilog(
-            "info string evaluator=legacy-default source={} hidden={} input_buckets={} feature_channels=12\n",
-            source, HIDDEN_SIZE, BUCKETS);
-        return;
-    }
-
-    ucilog(
-        "info string evaluator=legacy-default source={} path='{}'{} sha256={} hidden={} input_buckets={} feature_channels=12\n",
-        source, path, realpath_suffix, sha256, HIDDEN_SIZE, BUCKETS);
-}
-
 // Static evaluation for the side to move through whichever evaluator the
-// search is using: an Enyo/Berserk/Reckless network, a Stockfish network, or
-// the legacy 512-hidden net. The diagnostic commands used to call the legacy
-// evaluator unconditionally, which returns 0 once a network is loaded.
+// search is using: the native network or a Stockfish network.
 Value active_static_eval(Board & b, NNUE::Net & nnue)
 {
-    if (Network::enabled
-        && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded()))
-        return static_cast<Value>(nnue.Evaluate2(b, b.side));
     if (NNUE::Stockfish::Enabled())
         return static_cast<Value>(nnue.EvaluateStockfish(b));
-    return static_cast<Value>(nnue.Evaluate(b.side));
+    return static_cast<Value>(nnue.Evaluate2(b, b.side));
+}
+
+bool evaluator_loaded()
+{
+    return Network::enabled || NNUE::Stockfish::Enabled();
+}
+
+// Shown even without debug logging, unlike ucilog's other info strings.
+void print_info(const std::string & msg, eventlog::Log level = eventlog::Log::info)
+{
+    std::print("{}", msg);
+    std::fflush(stdout);
+    if (level == eventlog::Log::error)
+        eventlog::log<eventlog::Log::error>("{}", msg);
+    else
+        eventlog::log<eventlog::Log::info>("{}", msg);
+}
+
+void log_native_net(std::string_view source)
+{
+    const auto & metadata = Network::LoadedNetMetadata();
+    ucilog("info string evaluator=enyo-nnue {} architecture={}\n",
+        source, Network::ARCHITECTURE);
+    print_info(std::format("info string net {} (trained {})\n",
+        metadata.name.empty() ? "unnamed" : metadata.name,
+        metadata.trained.empty() ? "unknown" : metadata.trained));
 }
 
 void load_embedded_default_eval()
 {
-    const auto enyo = Network::LoadEnyoNetwork(
-        NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize());
+    const auto * data = NNUE::EmbeddedNetworkData();
+    const auto   size = NNUE::EmbeddedNetworkSize();
+    const auto enyo = Network::LoadEnyoNetwork(data, size);
     if (enyo.status == NNUE::LoadStatus::loaded) {
-        Network::Reckless::Clear();
         NNUE::Stockfish::Disable();
         Network::enabled = true;
-        const auto * data = NNUE::EmbeddedNetworkData();
-        const auto   size = NNUE::EmbeddedNetworkSize();
-        const auto sha256 = sha256_bytes({data, data + size});
-        ucilog(
-            "info string evaluator=enyo-nnue source=embedded sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} head_features={} dense_format=float\n",
-            sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
-            Network::FEATURE_CHANNELS, Network::OUTPUT_BUCKETS,
-            Network::OUTPUT_HEAD_FEATURES);
+        log_native_net(std::format("source=embedded sha256={}",
+            sha256_bytes({data, data + size})));
         return;
     }
 
-    Network::enabled = false;
-    NNUE::Stockfish::Disable();
-    if (NNUE::Init("")) {
-        log_legacy_evaluator("embedded-default");
-        return;
-    }
-
-    // INCBIN blob matches no known format: build defect, exit is correct.
-    const auto msg = std::format(
-        "info string ERROR: embedded default.nn is not a recognized format\n");
-    std::print("{}", msg);
-    std::fflush(stdout);
-    eventlog::log<eventlog::Log::error>("{}", msg);
+    // The INCBIN blob is not a loadable net: a build defect, exit is correct.
+    print_info(std::format("info string ERROR: embedded default.nn: {}\n",
+        enyo.error.empty() ? "not an Enyo net" : enyo.error), eventlog::Log::error);
     std::exit(EXIT_FAILURE);
 }
 
-[[noreturn]] bool reject_eval_file(
-    const std::string & path, std::string_view reason)
+// A rejected file leaves the current evaluator in place, or the embedded
+// default when none is loaded yet, so the engine stays usable.
+bool reject_eval_file(const std::string & path, std::string_view reason)
 {
-    const auto msg = std::format(
-        "info string ERROR: nnue_file '{}' {}; terminating\n",
-        path, reason);
-    std::print("{}", msg);
-    std::fflush(stdout);
-    eventlog::log<eventlog::Log::error>("{}", msg);
-    std::exit(EXIT_FAILURE);
+    print_info(std::format(
+        "info string ERROR: nnue_file '{}': {}; keeping the current net\n",
+        path, reason), eventlog::Log::error);
+    if (!evaluator_loaded())
+        load_embedded_default_eval();
+    return false;
 }
 
+// Returns whether the requested net is now the active evaluator.
 bool load_eval_file(const std::string & value)
 {
     if (value.empty()) {
@@ -279,25 +265,15 @@ bool load_eval_file(const std::string & value)
         return {};
     }();
 
-    const auto size = fs::file_size(raw_path, ec);
-    if (ec)
-        return reject_eval_file(path, "size check failed");
-
     const auto sha256 = sha256_file(raw_path);
     if (!sha256)
         return reject_eval_file(path, "sha256 read failed");
 
     const auto enyo = Network::LoadEnyoNetwork(path.c_str());
     if (enyo.status == NNUE::LoadStatus::loaded) {
-        Network::Reckless::Clear();
         NNUE::Stockfish::Disable();
         Network::enabled = true;
-        ucilog(
-            "info string evaluator=enyo-nnue path='{}'{} sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} head_features={} full_threats={} slider_xray_threats={} dense_format=float\n",
-            path, realpath_suffix, *sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
-            Network::FEATURE_CHANNELS, Network::OUTPUT_BUCKETS,
-            Network::OUTPUT_HEAD_FEATURES, Network::FULL_THREATS_ENABLED,
-            Network::SLIDER_XRAY_THREATS_ENABLED);
+        log_native_net(std::format("path='{}'{} sha256={}", path, realpath_suffix, *sha256));
         return true;
     }
     if (enyo.status == NNUE::LoadStatus::invalid)
@@ -305,7 +281,6 @@ bool load_eval_file(const std::string & value)
 
     const auto stockfish = NNUE::Stockfish::LoadNetwork(path.c_str());
     if (stockfish.status == NNUE::LoadStatus::loaded) {
-        Network::Reckless::Clear();
         Network::enabled = false;
         ucilog(
             "info string evaluator=stockfish-nnue path='{}'{} sha256={} feature_set=HalfKAv2_hm+FullThreats{} hidden=1024 output_buckets=8 description='{}'\n",
@@ -317,43 +292,9 @@ bool load_eval_file(const std::string & value)
     if (stockfish.status == NNUE::LoadStatus::invalid)
         return reject_eval_file(path, stockfish.error);
 
-    const auto berserk = Network::LoadBerserkNetwork(path.c_str());
-    if (berserk.status == NNUE::LoadStatus::loaded) {
-        Network::Reckless::Clear();
-        NNUE::Stockfish::Disable();
-        Network::enabled = true;
-        ucilog(
-            "info string evaluator=berserk-nnue path='{}'{} sha256={} hidden={} input_buckets={} feature_channels={} output_buckets={} dense_format=quantized\n",
-            path, realpath_suffix, *sha256, Network::TRAINED_HIDDEN, Network::INPUT_BUCKETS,
-            Network::FEATURE_CHANNELS, Network::OUTPUT_BUCKETS);
-        return true;
-    }
-    if (berserk.status == NNUE::LoadStatus::invalid)
-        return reject_eval_file(path, berserk.error);
-
-    const auto reckless = Network::Reckless::LoadNetwork(path.c_str());
-    if (reckless.status == NNUE::LoadStatus::loaded) {
-        NNUE::Stockfish::Disable();
-        Network::enabled = true;
-        ucilog(
-            "info string evaluator=reckless-nnue path='{}'{} sha256={} input_buckets=10 hidden=768 output_buckets=8 feature_set=threats dense_activation=crelu-pairwise\n",
-            path, realpath_suffix, *sha256);
-        return true;
-    }
-    if (reckless.status == NNUE::LoadStatus::invalid)
-        return reject_eval_file(path, reckless.error);
-
-    if (NNUE::IsSupportedLegacyNetworkSize(size)) {
-        Network::Reckless::Clear();
-        Network::enabled = false;
-        NNUE::Stockfish::Disable();
-        if (!NNUE::Init(path))
-            return reject_eval_file(path, "matched legacy network size but failed to load");
-        log_legacy_evaluator("file", path, *sha256, realpath_suffix);
-        return true;
-    }
-
-    return reject_eval_file(path, std::format("has invalid size {} bytes", size));
+    return reject_eval_file(path, enyo.error.empty()
+        ? std::string("not an Enyo net")
+        : std::format("not an Enyo net ({})", enyo.error));
 }
 
 bool load_move_policy_file(const std::string & value)
@@ -639,7 +580,8 @@ void Uci::ensure_eval_loaded()
 {
     if (eval_loaded)
         return;
-    eval_loaded = load_eval_file(cfgmgr.nnue_file);
+    eval_load_failed = !load_eval_file(cfgmgr.nnue_file);
+    eval_loaded = true;
 }
 
 int Uci::operator()(const std::string& command)
@@ -755,55 +697,14 @@ int Uci::operator()(const std::string& command)
             const auto full = active_static_eval(b, si.nnue);
             std::print("nnue inc {} full {}\n", inc, full);
         } else if (token == "evalnet") {
-            // Phase 4 (arch port): evaluate the current board through
-            // the new 1024-hidden NNUE, fresh accumulators.
-            // Requires a .nn loaded via `setoption name nnue_file value ...`
-            // or the `evalnet load` subcommand. Emits a one-line result.
-            std::string sub;
-            iss >> sub;
-            if (sub == "load") {
-                std::string path;
-                iss >> path;
-                const auto resolved = expand_home_path(path);
-                const bool ok = Network::LoadNetwork(resolved.c_str());
-                if (ok)
-                    Network::enabled = true;
-                if (ok) {
-                    if (Network::Reckless::Loaded())
-                        std::print("evalnet load ok {} (Reckless v60, 10 input buckets, 768 hidden, 8 output buckets; search routed through network)\n", resolved);
-                    else
-                        std::print(
-                            "evalnet load ok {} ({} input buckets, {} feature channels, {} output buckets, {} head features; search routed through network)\n",
-                            resolved, Network::INPUT_BUCKETS, Network::FEATURE_CHANNELS,
-                            Network::OUTPUT_BUCKETS, Network::OUTPUT_HEAD_FEATURES);
-                } else {
-                    std::print("evalnet load fail {}\n", resolved);
-                }
+            // Native network evaluation from fresh accumulators, bypassing the
+            // incremental path: a cross-check for `eval`.
+            ensure_eval_loaded();
+            if (!Network::enabled) {
+                std::print("evalnet error: the active net is not an Enyo net\n");
                 return 0;
             }
-            if (sub == "enable") {
-                if (Network::INPUT_WEIGHTS == nullptr) {
-                    std::print("evalnet enable failed: no network loaded\n");
-                    return 0;
-                }
-                Network::enabled = true;
-                std::print("evalnet enable ok\n");
-                return 0;
-            }
-            if (sub == "disable") {
-                Network::enabled = false;
-                std::print("evalnet disable ok (reverted to embedded net)\n");
-                return 0;
-            }
-            if (Network::INPUT_WEIGHTS == nullptr && !Network::Reckless::Loaded()) {
-                std::print("evalnet error: no network loaded; try "
-                           "'evalnet load <path>' first\n");
-                return 0;
-            }
-            const int cp = Network::Reckless::Loaded()
-                ? Network::Reckless::Evaluate(b)
-                : Network::EvaluateFromScratch(b);
-            std::print("evalnet {} cp (stm={})\n", cp,
+            std::print("evalnet {} cp (stm={})\n", Network::EvaluateFromScratch(b),
                        b.side == white ? "white" : "black");
         } else if (token == "movepolicy") {
             std::string sub;
@@ -963,8 +864,10 @@ void Uci::setoption(std::istringstream& iss)
     std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(), ::tolower);
     if (lower_name == "logfile" || lower_name == "debug log file")
         eventlog::reopen_logfile(cfgmgr.logfile, true);
-    if (lower_name == "nnue_file")
-        eval_loaded = load_eval_file(cfgmgr.nnue_file);
+    if (lower_name == "nnue_file") {
+        eval_load_failed = !load_eval_file(cfgmgr.nnue_file);
+        eval_loaded = true;
+    }
     if (lower_name == "move_policy_file")
         load_move_policy_file(cfgmgr.move_policy_file);
     if (lower_name == "hash")

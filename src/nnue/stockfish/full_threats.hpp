@@ -47,8 +47,4 @@ void UpdateActiveFeaturesIncrementally(
     const std::array<size_t *, 2> current_sizes,
     std::array<IncrementalDelta, 2> & deltas);
 
-/// Activates only the first occupied square revealed behind a bishop, rook, or
-/// queen blocker. Direct attacks are deliberately excluded.
-std::array<ActiveFeatures, 2> GetSliderXrayActiveFeatures(const enyo::Board & board);
-
 } // namespace NNUE::Stockfish::FullThreats

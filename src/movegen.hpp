@@ -15,7 +15,6 @@
 #include "precalc/bishop_attacks.hpp"
 #include "precalc/rook_attacks.hpp"
 #include "precalc/king_attacks.hpp"
-#include "nnue/enyo/reckless_nn_loader.hpp"
 #endif
 
 #include "config.hpp"
@@ -139,8 +138,8 @@ static inline void clear_captured_home_rook_right(Board & b, PieceType dst_piece
     }
 }
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE>
-static inline constexpr void apply_promotion(Board & b, enyo::Move move, NNUE::Net * nnue)
+template <Color Us, bool UpdateZobrist>
+static inline constexpr void apply_promotion(Board & b, enyo::Move move)
 {
     if constexpr (false)
         log<Log::debug>("[+] apply promotion: {}\n", move);
@@ -152,21 +151,15 @@ static inline constexpr void apply_promotion(Board & b, enyo::Move move, NNUE::N
 
     clear_captured_home_rook_right<Them, UpdateZobrist>(b, dst_piece, dst_sq);
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
-    clr_piece<Us, UpdateZobrist, UpdateNNUE>(b, pawn, src_sq, nnue, w_ksq, b_ksq);
+    clr_piece<Us, UpdateZobrist>(b, pawn, src_sq);
     if (dst_piece != no_piece_type)
-        clr_piece<Them, UpdateZobrist, UpdateNNUE>(b, dst_piece, dst_sq, nnue, w_ksq, b_ksq);
-    set_piece<Us, UpdateZobrist, UpdateNNUE>(b, move.promo_piece(), dst_sq, nnue, w_ksq, b_ksq);
+        clr_piece<Them, UpdateZobrist>(b, dst_piece, dst_sq);
+    set_piece<Us, UpdateZobrist>(b, move.promo_piece(), dst_sq);
 }
 
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE>
-static inline constexpr void revert_promotion(Board & b, Undo const& undo, NNUE::Net * nnue)
+template <Color Us, bool UpdateZobrist>
+static inline constexpr void revert_promotion(Board & b, Undo const& undo)
 {
     if constexpr(false)
         log<Log::debug>("[-] revert promotion: {}\n", undo.move);
@@ -176,16 +169,10 @@ static inline constexpr void revert_promotion(Board & b, Undo const& undo, NNUE:
     const auto dst_piece = undo.move.dst_piece();
     const auto dst_sq = undo.move.dst_sq();
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
-    clr_piece<Us, UpdateZobrist, UpdateNNUE>(b, undo.move.promo_piece(), dst_sq, nnue, w_ksq, b_ksq);
+    clr_piece<Us, UpdateZobrist>(b, undo.move.promo_piece(), dst_sq);
     if (dst_piece != no_piece_type)
-        set_piece<Them, UpdateZobrist, UpdateNNUE>(b, dst_piece, dst_sq, nnue, w_ksq, b_ksq);
-    set_piece<Us, UpdateZobrist, UpdateNNUE>(b, pawn, src_sq, nnue, w_ksq, b_ksq);
+        set_piece<Them, UpdateZobrist>(b, dst_piece, dst_sq);
+    set_piece<Us, UpdateZobrist>(b, pawn, src_sq);
 
     // Promotion capture of a rook on its home square cleared the opponent's
     // castling right during apply_promotion; restore it here by diffing
@@ -195,8 +182,8 @@ static inline constexpr void revert_promotion(Board & b, Undo const& undo, NNUE:
         restore_castling_rights<Them>(b, undo);
 }
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE>
-static constexpr bool apply_enpassant(Board & b, enyo::Move move, unsigned enpassant_square, NNUE::Net * nnue)
+template <Color Us, bool UpdateZobrist>
+static constexpr bool apply_enpassant(Board & b, enyo::Move move, unsigned enpassant_square)
 {
     constexpr auto Them = ~Us;
     const auto src = move.src_sq();
@@ -206,22 +193,16 @@ static constexpr bool apply_enpassant(Board & b, enyo::Move move, unsigned enpas
     if constexpr (false)
         std::print("[+] apply enpassant: {}{}, target: {}\n", sq2str(src), sq2str(dst), sq2str(target));
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
-    clr_piece<Us, UpdateZobrist, UpdateNNUE>(b, pawn, src, nnue, w_ksq, b_ksq);
-    clr_piece<Them, UpdateZobrist, UpdateNNUE>(b, pawn, target, nnue, w_ksq, b_ksq);
-    set_piece<Us, UpdateZobrist, UpdateNNUE>(b, pawn, dst, nnue, w_ksq, b_ksq);
+    clr_piece<Us, UpdateZobrist>(b, pawn, src);
+    clr_piece<Them, UpdateZobrist>(b, pawn, target);
+    set_piece<Us, UpdateZobrist>(b, pawn, dst);
 
     (void)enpassant_square;
     return true;
 }
 
-template <Color Us, bool UpdateZobrist, bool UpdateNNUE>
-static constexpr bool revert_enpassant(Board & b, Undo const & undo, NNUE::Net * nnue)
+template <Color Us, bool UpdateZobrist>
+static constexpr bool revert_enpassant(Board & b, Undo const & undo)
 {
     constexpr auto Them = ~Us;
     const auto move = undo.move;
@@ -233,15 +214,9 @@ static constexpr bool revert_enpassant(Board & b, Undo const & undo, NNUE::Net *
         std::print("[-] revert enpassant: {}, target: {}\n",
             move, sq2str(target));
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
-    clr_piece<Us, UpdateZobrist, UpdateNNUE>(b, pawn, dst, nnue, w_ksq, b_ksq);
-    set_piece<Them, UpdateZobrist, UpdateNNUE>(b, pawn, target, nnue, w_ksq, b_ksq);
-    set_piece<Us, UpdateZobrist, UpdateNNUE>(b, pawn, src, nnue, w_ksq, b_ksq);
+    clr_piece<Us, UpdateZobrist>(b, pawn, dst);
+    set_piece<Them, UpdateZobrist>(b, pawn, target);
+    set_piece<Us, UpdateZobrist>(b, pawn, src);
 
     return true;
 }
@@ -266,8 +241,8 @@ static inline constexpr bool is_square_attacked(const Board & b, square_t sq)
 
 enum class CastleSide { Kingside, Queenside };
 
-template <Color Us, CastleSide Side, bool UpdateZobrist, bool UpdateNNUE>
-inline void revert_castle(Board & b, Undo const & undo, NNUE::Net * nnue)
+template <Color Us, CastleSide Side, bool UpdateZobrist>
+inline void revert_castle(Board & b, Undo const & undo)
 {
     // Mirror the conditional clear_right in apply_castle: only touch rights
     // (and their zobrist bits) that were actually set in the pre-castle state.
@@ -285,30 +260,24 @@ inline void revert_castle(Board & b, Undo const & undo, NNUE::Net * nnue)
         }
     };
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
     if constexpr (Us == white) {
         // ----[ white kingside ]-----------------------------------------------
         if constexpr (Side == CastleSide::Kingside) {
             restore_right(CastlingRights::white_oo,  1);
             restore_right(CastlingRights::white_ooo, 0);
 
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, f1, nnue, w_ksq, b_ksq);
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, king, g1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, h1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, king, e1, nnue, w_ksq, b_ksq);
+            clr_piece<white, UpdateZobrist>(b, rook, f1);
+            clr_piece<white, UpdateZobrist>(b, king, g1);
+            set_piece<white, UpdateZobrist>(b, rook, h1);
+            set_piece<white, UpdateZobrist>(b, king, e1);
         } else { //----[ white queenside ]--------------------------------------
             restore_right(CastlingRights::white_ooo, 0);
             restore_right(CastlingRights::white_oo,  1);
 
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, d1, nnue, w_ksq, b_ksq);
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, king, c1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, a1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, king, e1, nnue, w_ksq, b_ksq);
+            clr_piece<white, UpdateZobrist>(b, rook, d1);
+            clr_piece<white, UpdateZobrist>(b, king, c1);
+            set_piece<white, UpdateZobrist>(b, rook, a1);
+            set_piece<white, UpdateZobrist>(b, king, e1);
         }
     } else {
         //----[ black kingside ]------------------------------------------------
@@ -316,32 +285,26 @@ inline void revert_castle(Board & b, Undo const & undo, NNUE::Net * nnue)
             restore_right(CastlingRights::black_oo,  3);
             restore_right(CastlingRights::black_ooo, 2);
 
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, f8, nnue, w_ksq, b_ksq);
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, king, g8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, h8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, king, e8, nnue, w_ksq, b_ksq);
+            clr_piece<black, UpdateZobrist>(b, rook, f8);
+            clr_piece<black, UpdateZobrist>(b, king, g8);
+            set_piece<black, UpdateZobrist>(b, rook, h8);
+            set_piece<black, UpdateZobrist>(b, king, e8);
         } else { //----[ black queenside ]--------------------------------------
             restore_right(CastlingRights::black_ooo, 2);
             restore_right(CastlingRights::black_oo,  3);
 
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, d8, nnue, w_ksq, b_ksq);
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, king, c8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, a8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, king, e8, nnue, w_ksq, b_ksq);
+            clr_piece<black, UpdateZobrist>(b, rook, d8);
+            clr_piece<black, UpdateZobrist>(b, king, c8);
+            set_piece<black, UpdateZobrist>(b, rook, a8);
+            set_piece<black, UpdateZobrist>(b, king, e8);
         }
     }
 }
 
 
-template <Color Us, CastleSide Side, bool UpdateZobrist, bool UpdateNNUE>
-inline void apply_castle(Board & b, NNUE::Net * nnue)
+template <Color Us, CastleSide Side, bool UpdateZobrist>
+inline void apply_castle(Board & b)
 {
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
     // Zobrist indices: [0]=white_ooo, [1]=white_oo, [2]=black_ooo, [3]=black_oo.
     // For each side, clear both castling rights (own side guaranteed set; opposite
     // side must be checked since it may have been cleared earlier by a rook
@@ -360,42 +323,36 @@ inline void apply_castle(Board & b, NNUE::Net * nnue)
 
     if constexpr (Us == white) {
        if constexpr (Side == CastleSide::Kingside) { // white, kingside:
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, king, e1, nnue, w_ksq, b_ksq);
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, h1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, king, g1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, f1, nnue, w_ksq, b_ksq);
+            clr_piece<white, UpdateZobrist>(b, king, e1);
+            clr_piece<white, UpdateZobrist>(b, rook, h1);
+            set_piece<white, UpdateZobrist>(b, king, g1);
+            set_piece<white, UpdateZobrist>(b, rook, f1);
             clear_right(CastlingRights::white_oo,  1);
             clear_right(CastlingRights::white_ooo, 0);
         } else { // white, queenside:
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, king, e1, nnue, w_ksq, b_ksq);
-            clr_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, a1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, king, c1, nnue, w_ksq, b_ksq);
-            set_piece<white, UpdateZobrist, UpdateNNUE>(b, rook, d1, nnue, w_ksq, b_ksq);
+            clr_piece<white, UpdateZobrist>(b, king, e1);
+            clr_piece<white, UpdateZobrist>(b, rook, a1);
+            set_piece<white, UpdateZobrist>(b, king, c1);
+            set_piece<white, UpdateZobrist>(b, rook, d1);
             clear_right(CastlingRights::white_ooo, 0);
             clear_right(CastlingRights::white_oo,  1);
         }
     } else {
        if constexpr (Side == CastleSide::Kingside) { // black, kingside:
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, king, e8, nnue, w_ksq, b_ksq);
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, h8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, king, g8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, f8, nnue, w_ksq, b_ksq);
+            clr_piece<black, UpdateZobrist>(b, king, e8);
+            clr_piece<black, UpdateZobrist>(b, rook, h8);
+            set_piece<black, UpdateZobrist>(b, king, g8);
+            set_piece<black, UpdateZobrist>(b, rook, f8);
             clear_right(CastlingRights::black_oo,  3);
             clear_right(CastlingRights::black_ooo, 2);
         } else { // black, queenside:
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, king, e8, nnue, w_ksq, b_ksq);
-            clr_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, a8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, king, c8, nnue, w_ksq, b_ksq);
-            set_piece<black, UpdateZobrist, UpdateNNUE>(b, rook, d8, nnue, w_ksq, b_ksq);
+            clr_piece<black, UpdateZobrist>(b, king, e8);
+            clr_piece<black, UpdateZobrist>(b, rook, a8);
+            set_piece<black, UpdateZobrist>(b, king, c8);
+            set_piece<black, UpdateZobrist>(b, rook, d8);
             clear_right(CastlingRights::black_ooo, 2);
             clear_right(CastlingRights::black_oo,  3);
         }
-    }
-
-    if constexpr (UpdateNNUE) {
-        assert(nnue && "apply_castle: nnue is null");
-        // Castling moves the king - use cache-based refresh
-        nnue->refresh_with_cache(b);
     }
 }
 
@@ -688,37 +645,15 @@ inline bool apply_move_generic(Board & b, Move mv, NNUE::Net * nnue)
         w_ksq = lsb(b.pt_bb[white][king]);
         b_ksq = lsb(b.pt_bb[black][king]);
     }
-    if constexpr (UpdateNNUE) {
-        if (Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded())) {
-            clr_piece<Us, UpdateZobrist, false>(b, src_piece, src, nnue, w_ksq, b_ksq);
-            if (dst_piece != no_piece_type)
-                clr_piece<Them, UpdateZobrist, false>(b, dst_piece, dst, nnue, w_ksq, b_ksq);
-            set_piece<Us, UpdateZobrist, false>(b, src_piece, dst, nnue, w_ksq, b_ksq);
-            nnue->mark_network_lazy_move(mv, nosquare, w_ksq, b_ksq);
-            return true;
-        }
-    }
-    clr_piece<Us, UpdateZobrist, false>(b, src_piece, src, nnue, w_ksq, b_ksq);
+    clr_piece<Us, UpdateZobrist>(b, src_piece, src);
     if (dst_piece != no_piece_type)
-        clr_piece<Them, UpdateZobrist, false>(b, dst_piece, dst, nnue, w_ksq, b_ksq);
-    set_piece<Us, UpdateZobrist, false>(b, src_piece, dst, nnue, w_ksq, b_ksq);
+        clr_piece<Them, UpdateZobrist>(b, dst_piece, dst);
+    set_piece<Us, UpdateZobrist>(b, src_piece, dst);
 
     if constexpr (UpdateNNUE) {
         assert(nnue && "apply_move_generic: nnue is null");
-        // King moves change the king-bucket index, so incremental deltas
-        // (which would use the pre-move king square) are wrong — refresh
-        // through the Finny cache for the new bucket. The per-piece
-        // updates that used to run before this refresh were dead work
-        // and are skipped. Non-king moves keep both king squares stable,
-        // so one fused incremental update is authoritative.
-        if (src_piece == king) {
-            nnue->refresh_with_cache(b);
-        } else {
-            nnue->applyMoveDelta(src_piece, Us, src, dst, dst_piece, w_ksq, b_ksq);
-        }
+        nnue->mark_network_lazy_move(mv, nosquare, w_ksq, b_ksq);
     }
-
-
     return true;
 }
 
@@ -759,24 +694,18 @@ inline void restore_castling_rights(Board & b, Undo const & undo)
     }
 }
 
-template<Color Us, bool UpdateZobrist, bool UpdateNNUE>
-inline void revert_move_generic(Board & b, Undo const & undo, NNUE::Net * nnue) {
+template<Color Us, bool UpdateZobrist>
+inline void revert_move_generic(Board & b, Undo const & undo) {
     constexpr auto Them = ~Us;
     const auto src_piece = undo.move.src_piece();
     const auto dst_piece = undo.move.dst_piece();
     const auto src = undo.move.src_sq();
     const auto dst = undo.move.dst_sq();
 
-    square_t w_ksq = nosquare;
-    square_t b_ksq = nosquare;
-    if constexpr (UpdateNNUE) {
-        w_ksq = lsb(b.pt_bb[white][king]);
-        b_ksq = lsb(b.pt_bb[black][king]);
-    }
-    clr_piece<Us, UpdateZobrist, UpdateNNUE>(b, src_piece, dst, nnue, w_ksq, b_ksq);
+    clr_piece<Us, UpdateZobrist>(b, src_piece, dst);
     if (dst_piece != no_piece_type)
-        set_piece<Them, UpdateZobrist, UpdateNNUE>(b, dst_piece, dst, nnue, w_ksq, b_ksq);
-    set_piece<Us, UpdateZobrist, UpdateNNUE>(b, src_piece, src, nnue, w_ksq, b_ksq);
+        set_piece<Them, UpdateZobrist>(b, dst_piece, dst);
+    set_piece<Us, UpdateZobrist>(b, src_piece, src);
 
     if (src_piece == king || src_piece == rook) {
         restore_castling_rights<Us>(b, undo);
@@ -822,14 +751,11 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
     const auto dst_piece = move.dst_piece();
     assert((src_piece != PieceType::no_piece_type) && "error, source position not specified");
 
-    bool network_active = false;
-    bool stockfish_network_active = false;
     if constexpr (UpdateNNUE) {
         assert(nnue && "apply_move: nnue is null");
-        network_active = Network::enabled && (Network::INPUT_WEIGHTS != nullptr || Network::Reckless::Loaded());
-        stockfish_network_active = NNUE::Stockfish::Enabled();
-        nnue->push(b, !network_active);
+        nnue->push(b);
     }
+    const bool network_active = UpdateNNUE && Network::enabled;
 
     auto & undo = b.history[b.histply++] = Undo{
         .move = move,
@@ -843,35 +769,18 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
     b.gamestate.enpassant_square = 0;
     b.side = Us;
 
+    // The native network marks the move on the pushed accumulator and applies
+    // it lazily; Stockfish nets derive their update from the board.
     switch (move.flags()) {
-        case Move::Flags::castle:
-            if constexpr (UpdateNNUE) {
-                if (network_active) {
-                    const square_t network_w_ksq = lsb(b.pt_bb[white][king]);
-                    const square_t network_b_ksq = lsb(b.pt_bb[black][king]);
-                    if (move.dst_sq() < move.src_sq())
-                        apply_castle<Us, CastleSide::Kingside, UpdateZobrist, false>(b, nnue);
-                    else
-                        apply_castle<Us, CastleSide::Queenside, UpdateZobrist, false>(b, nnue);
-                    nnue->mark_network_lazy_move(
-                        move, nosquare, network_w_ksq, network_b_ksq);
-                } else if (stockfish_network_active) {
-                    if (move.dst_sq() < move.src_sq())
-                        apply_castle<Us, CastleSide::Kingside, UpdateZobrist, false>(b, nnue);
-                    else
-                        apply_castle<Us, CastleSide::Queenside, UpdateZobrist, false>(b, nnue);
-                } else {
-                    if (move.dst_sq() < move.src_sq())
-                        apply_castle<Us, CastleSide::Kingside, UpdateZobrist, UpdateNNUE>(b, nnue);
-                    else
-                        apply_castle<Us, CastleSide::Queenside, UpdateZobrist, UpdateNNUE>(b, nnue);
-                }
-            } else {
-                if (move.dst_sq() < move.src_sq())
-                    apply_castle<Us, CastleSide::Kingside, UpdateZobrist, UpdateNNUE>(b, nnue);
-                else
-                    apply_castle<Us, CastleSide::Queenside, UpdateZobrist, UpdateNNUE>(b, nnue);
-            }
+        case Move::Flags::castle: {
+            const square_t w_ksq = lsb(b.pt_bb[white][king]);
+            const square_t b_ksq = lsb(b.pt_bb[black][king]);
+            if (move.dst_sq() < move.src_sq())
+                apply_castle<Us, CastleSide::Kingside, UpdateZobrist>(b);
+            else
+                apply_castle<Us, CastleSide::Queenside, UpdateZobrist>(b);
+            if (network_active)
+                nnue->mark_network_lazy_move(move, nosquare, w_ksq, b_ksq);
             // Castling is neither a capture nor a pawn move, so the
             // FIDE 50-move counter is not reset — it increments like any
             // other quiet king/rook move. Zeroing it here also truncated
@@ -880,57 +789,29 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
             // castle escape detection.
             b.half_moves++;
             break;
+        }
         case Move::Flags::promote:
-            if constexpr (UpdateNNUE) {
-                if (network_active) {
-                    const square_t network_w_ksq = lsb(b.pt_bb[white][king]);
-                    const square_t network_b_ksq = lsb(b.pt_bb[black][king]);
-                    apply_promotion<Us, UpdateZobrist, false>(b, move, nnue);
-                    nnue->mark_network_lazy_move(
-                        move, nosquare, network_w_ksq, network_b_ksq);
-                } else if (stockfish_network_active) {
-                    apply_promotion<Us, UpdateZobrist, false>(b, move, nnue);
-                } else {
-                    apply_promotion<Us, UpdateZobrist, UpdateNNUE>(b, move, nnue);
-                }
-            } else {
-                apply_promotion<Us, UpdateZobrist, UpdateNNUE>(b, move, nnue);
-            }
+            apply_promotion<Us, UpdateZobrist>(b, move);
+            if (network_active)
+                nnue->mark_network_lazy_move(move, nosquare,
+                    lsb(b.pt_bb[white][king]), lsb(b.pt_bb[black][king]));
             reset_halfmove_clock(b);
             break;
-        case Move::Flags::enpassant:
-            if constexpr (UpdateNNUE) {
-                if (network_active) {
-                    const square_t network_w_ksq = lsb(b.pt_bb[white][king]);
-                    const square_t network_b_ksq = lsb(b.pt_bb[black][king]);
-                    const square_t target = static_cast<square_t>(
-                        undo.gamestate.enpassant_square + (Us == black ? 8 : -8U));
-                    apply_enpassant<Us, UpdateZobrist, false>(
-                        b, move, undo.gamestate.enpassant_square, nnue);
-                    nnue->mark_network_lazy_move(
-                        move, target, network_w_ksq, network_b_ksq);
-                } else if (stockfish_network_active) {
-                    apply_enpassant<Us, UpdateZobrist, false>(
-                        b, move, undo.gamestate.enpassant_square, nnue);
-                } else {
-                    apply_enpassant<Us, UpdateZobrist, UpdateNNUE>(
-                        b, move, undo.gamestate.enpassant_square, nnue);
-                }
-            } else {
-                apply_enpassant<Us, UpdateZobrist, UpdateNNUE>(
-                    b, move, undo.gamestate.enpassant_square, nnue);
-            }
+        case Move::Flags::enpassant: {
+            const square_t target = static_cast<square_t>(
+                undo.gamestate.enpassant_square + (Us == black ? 8 : -8U));
+            apply_enpassant<Us, UpdateZobrist>(b, move, undo.gamestate.enpassant_square);
+            if (network_active)
+                nnue->mark_network_lazy_move(move, target,
+                    lsb(b.pt_bb[white][king]), lsb(b.pt_bb[black][king]));
             reset_halfmove_clock(b);
             break;
+        }
         default:
-            if constexpr (UpdateNNUE) {
-                if (stockfish_network_active)
-                    apply_move_generic<Us, UpdateZobrist, false>(b, move, nnue);
-                else
-                    apply_move_generic<Us, UpdateZobrist, true>(b, move, nnue);
-            } else {
+            if (network_active)
+                apply_move_generic<Us, UpdateZobrist, true>(b, move, nnue);
+            else
                 apply_move_generic<Us, UpdateZobrist, false>(b, move, nnue);
-            }
             if (dst_piece != no_piece_type) {
                 reset_halfmove_clock(b);
             } else {
@@ -1007,38 +888,28 @@ inline void revert_move(Board & b, [[maybe_unused]] NNUE::Net * nnue = nullptr)
             __func__, Us, b.hash);
 
     // The NNUE accumulator is already rolled back by pop() above; the
-    // inner revert_* helpers must roll back board/zobrist state only.
-    // Passing UpdateNNUE=true here would let their clr_piece/set_piece
-    // calls mutate slot N (which already holds the correct pre-move
-    // state), silently corrupting it for the next sibling's search.
+    // inner revert_* helpers roll back board/zobrist state only.
     switch (undo.move.flags()) {
         case Move::Flags::castle:
             if (undo.move.dst_sq() < undo.move.src_sq())
-                revert_castle<Us, CastleSide::Kingside, UpdateZobrist, false>(b, undo, nnue);
+                revert_castle<Us, CastleSide::Kingside, UpdateZobrist>(b, undo);
             else
-                revert_castle<Us, CastleSide::Queenside, UpdateZobrist, false>(b, undo, nnue);
+                revert_castle<Us, CastleSide::Queenside, UpdateZobrist>(b, undo);
             break;
         case Move::Flags::promote:
-            revert_promotion<Us, UpdateZobrist, false>(b, undo, nnue);
+            revert_promotion<Us, UpdateZobrist>(b, undo);
             break;
         case Move::Flags::enpassant:
-            revert_enpassant<Us, UpdateZobrist, false>(b, undo, nnue);
+            revert_enpassant<Us, UpdateZobrist>(b, undo);
             break;
         default:
-            revert_move_generic<Us, UpdateZobrist, false>(b, undo, nnue);
+            revert_move_generic<Us, UpdateZobrist>(b, undo);
     }
 
     // only for move (not castling, promotion, ...)
     b.gamestate = undo.gamestate; // allow castling, ...
     b.half_moves = undo.half_moves;
     b.side = Us; // WTF!
-
-    //if constexpr (UpdateNNUE) {
-    //    b.king_square[0] = lsb(b.pt_bb[black][king]);
-    //    b.king_square[1] = lsb(b.pt_bb[white][king]);
-    //    b.nnue_sub.clear();
-    //    b.nnue_add.clear();
-    //}
 }
 
 template <Color Us>

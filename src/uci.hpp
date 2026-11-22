@@ -36,6 +36,8 @@ public:
     bool quitting = false;
     // nnue_file lazy-load latch; tests pre-set it to pin an evaluator.
     bool eval_loaded = false;
+    // The last nnue_file load was rejected (a net is still active).
+    bool eval_load_failed = false;
 
 private:
     void uci();
