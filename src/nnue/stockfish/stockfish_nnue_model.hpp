@@ -89,9 +89,11 @@ public:
     const std::string & description() const { return description_; }
 
 private:
+    // current: FullThreats (nnue-pytorch Full_Threats+HalfKAv2_hm^ nets);
     // legacy: LegacyFullThreats (nn-0ee0657fb25e); current_with_pairs:
     // FullThreats + PawnPairs (nn-1a298aa575a0).
     enum class FeatureVariant {
+        current,
         legacy,
         current_with_pairs,
     };
@@ -107,8 +109,10 @@ private:
 };
 
 inline constexpr uint32_t format_version = 0x6A448AFAu;
+uint32_t FeatureTransformerHash();
 uint32_t LegacyFeatureTransformerHash();
 uint32_t ArchitectureHash();
+uint32_t NetworkHash();
 uint32_t LegacyNetworkHash();
 uint32_t PawnPairFeatureTransformerHash();
 uint32_t PawnPairNetworkHash();

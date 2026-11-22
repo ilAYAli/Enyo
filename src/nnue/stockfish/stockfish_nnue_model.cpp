@@ -356,6 +356,11 @@ void AddWrapped(int16_t & destination, int value) {
 
 } // namespace
 
+uint32_t FeatureTransformerHash() {
+    uint32_t hash = RotateLeft(FullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
+    return hash ^ (hidden_size * 2);
+}
+
 uint32_t LegacyFeatureTransformerHash() {
     uint32_t hash = RotateLeft(LegacyFullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
     return hash ^ (hidden_size * 2);
@@ -368,6 +373,10 @@ uint32_t ArchitectureHash() {
     hash = AffineHash(hash, 32);
     hash = ActivationHash(hash);
     return AffineHash(hash, 1);
+}
+
+uint32_t NetworkHash() {
+    return FeatureTransformerHash() ^ ArchitectureHash();
 }
 
 uint32_t LegacyNetworkHash() {
@@ -393,6 +402,19 @@ void Model::GetThreatFeatures(
     const enyo::Board & board,
     std::array<ThreatFeatures, 2> & features) const
 {
+    if (feature_variant_ == FeatureVariant::current) {
+        const auto current = FullThreats::GetActiveFeatures(board);
+        for (size_t perspective = 0; perspective < features.size(); ++perspective) {
+            features[perspective].size = current[perspective].size;
+            std::copy(
+                current[perspective].values.begin(),
+                current[perspective].values.begin()
+                    + static_cast<std::ptrdiff_t>(current[perspective].size),
+                features[perspective].values.begin());
+        }
+        return;
+    }
+
     if (feature_variant_ == FeatureVariant::current_with_pairs) {
         const auto current = FullThreats::GetActiveFeatures(board);
         const auto pairs = PawnPairs::GetActiveFeatures(board);
@@ -434,6 +456,10 @@ bool Model::UpdateThreatFeatures(
     const std::array<size_t *, 2> sizes = {
         &features[enyo::white]->size, &features[enyo::black]->size};
     switch (feature_variant_) {
+    case FeatureVariant::current:
+        FullThreats::UpdateActiveFeaturesIncrementally(
+            board, move, captured_piece, captured_square, values, sizes, deltas);
+        return true;
     case FeatureVariant::legacy:
         LegacyFullThreats::UpdateActiveFeaturesIncrementally(
             board, move, captured_piece, captured_square, values, sizes, deltas);
@@ -463,7 +489,9 @@ LoadResult Model::Load(const char * path) {
     if (!reader.read_little_endian(network_hash, "Stockfish network hash")
         || !reader.read_little_endian(description_size, "Stockfish description size"))
         return {LoadStatus::invalid, reader.error()};
-    if (network_hash == LegacyNetworkHash())
+    if (network_hash == NetworkHash())
+        feature_variant_ = FeatureVariant::current;
+    else if (network_hash == LegacyNetworkHash())
         feature_variant_ = FeatureVariant::legacy;
     else if (network_hash == PawnPairNetworkHash())
         feature_variant_ = FeatureVariant::current_with_pairs;
@@ -477,12 +505,15 @@ LoadResult Model::Load(const char * path) {
         return {LoadStatus::invalid, reader.error()};
 
     std::string error;
-    const bool legacy = feature_variant_ == FeatureVariant::legacy;
-    const uint32_t feature_hash = legacy
-        ? LegacyFeatureTransformerHash() : PawnPairFeatureTransformerHash();
-    const size_t threat_dimensions = legacy
-        ? LegacyFullThreats::dimensions
-        : FullThreats::dimensions + PawnPairs::dimensions;
+    const uint32_t feature_hash = feature_variant_ == FeatureVariant::current
+        ? FeatureTransformerHash()
+        : feature_variant_ == FeatureVariant::legacy
+            ? LegacyFeatureTransformerHash() : PawnPairFeatureTransformerHash();
+    const size_t threat_dimensions = feature_variant_ == FeatureVariant::current
+        ? FullThreats::dimensions
+        : feature_variant_ == FeatureVariant::legacy
+            ? LegacyFullThreats::dimensions
+            : FullThreats::dimensions + PawnPairs::dimensions;
     if (!ReadSectionHash(reader, feature_hash, "feature transformer hash", error))
         return {LoadStatus::invalid, error};
 
