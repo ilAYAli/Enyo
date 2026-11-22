@@ -1830,7 +1830,8 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     const size_t payload = payload_offset(good);
     const std::string supported =
-        "input_set=0|1 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 fc1_out=32 bucket_scheme=0";
+        "input_set=0|1 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
+        "bucket_scheme=0|1";
     bytes = good;
     patch_u32(bytes, payload + 8, 512);
     reseal(bytes);
@@ -1844,6 +1845,26 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     expect_invalid(bytes, std::format(
         "unsupported layout input_set=2 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
         "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
+
+    bytes = good;
+    patch_u32(bytes, payload + 20, 48);
+    reseal(bytes);
+    expect_invalid(bytes, std::format(
+        "unsupported layout input_set=0 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=48 "
+        "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
+
+    bytes = good;
+    patch_u32(bytes, payload + 28, 2);
+    reseal(bytes);
+    expect_invalid(bytes, std::format(
+        "unsupported layout input_set=0 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
+        "fc1_out=32 bucket_scheme=2 (this build supports {})", supported));
+
+    // A 32-wide payload declared 64 wide runs out in the fifth stack.
+    bytes = good;
+    patch_u32(bytes, payload + 20, 64);
+    reseal(bytes);
+    expect_invalid(bytes, "net payload is truncated in fc0 weights");
 
     bytes.assign(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(payload + 16));
     reseal(bytes);
@@ -2499,6 +2520,187 @@ TEST(network_loader, input_set_must_match_the_payload) {
     patch_u32(good, payload_offset(good), Network::INPUT_SET_ENYO_HALFKA);
     reseal(good);
     EXPECT_EQ(load_net_bytes(good).status, NNUE::LoadStatus::invalid);
+}
+
+// --- Architecture-26 fc0_out 64 and bucket_scheme 1 ----------------------------
+
+TEST(layer_stack_bucket, piece_count_and_phase) {
+    using NNUE::Stockfish::BucketScheme;
+    using NNUE::Stockfish::LayerStackBucket;
+    const auto buckets = [](const char * fen) {
+        const Board b{fen};
+        return std::pair{LayerStackBucket(BucketScheme::piece_count, b),
+                         LayerStackBucket(BucketScheme::phase, b)};
+    };
+    // 32 pieces, phase 24.
+    EXPECT_EQ(buckets("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+              std::pair(size_t{7}, size_t{7}));
+    // Pawn ending: 8 pieces, phase 0.
+    EXPECT_EQ(buckets("8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40"),
+              std::pair(size_t{1}, size_t{0}));
+    // Queens and rooks with pawns: 18 pieces, phase 2 * 4 + 2 * 2 = 12.
+    EXPECT_EQ(buckets("3rk3/pppq1ppp/8/8/8/8/PPPQ1PPP/3RK3 w - - 0 1"),
+              std::pair(size_t{4}, size_t{3}));
+    // Bare kings and one knight: phase 1, bucket 0; phase 3 still 0, 4 is 1.
+    EXPECT_EQ(buckets("4k3/8/8/8/8/8/8/3NK3 w - - 0 1").second, 0U);
+    EXPECT_EQ(buckets("4k3/8/8/8/8/8/8/2BNK1N1 w - - 0 1").second, 0U);
+    EXPECT_EQ(buckets("4k3/8/8/8/8/8/8/2RNK1N1 w - - 0 1").second, 1U);
+    // Promoted queens clamp at 24: four queens on top of the start material.
+    EXPECT_EQ(buckets("qqbqkbnr/pp1ppppp/8/8/8/8/PP1PPPPP/QQBQKBNR w Kk - 0 1").second, 7U);
+    // Phase 21 is bucket 6, 22 bucket 7.
+    EXPECT_EQ(buckets("r1bqkb1r/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1").second, 6U);
+    EXPECT_EQ(buckets("r1bqkbnr/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1").second, 7U);
+}
+
+namespace {
+
+// `source` (a 32-wide architecture-26 net) rewritten with fc0_out 64: fc0
+// outputs 0-29 keep their rows, the passthrough pair 30/31 moves to 62/63,
+// outputs 30-61 are zero, and fc1/fc2 read every moved activation from its
+// new column. A zero output contributes nothing, so the wide net computes the
+// same function as its source.
+std::vector<unsigned char> widened_fc0(const std::vector<unsigned char> & source) {
+    namespace sf = NNUE::Stockfish;
+    constexpr size_t hidden = sf::hidden_size;
+    constexpr size_t narrow = sf::LayerStack::fc0_out;
+    constexpr size_t wide = sf::WideLayerStack::fc0_out;
+    constexpr size_t fc1_out = sf::LayerStack::fc1_out;
+    const size_t layout = payload_offset(source);
+    EXPECT_EQ(read_u32(source, layout + 20), narrow);
+
+    size_t offset = layout + Network::NET_LAYOUT_SIZE + 2 * hidden;
+    offset += 4 + read_u32(source, offset);            // HalfKA weights
+    offset += 4 + read_u32(source, offset);            // HalfKA PSQT
+    offset += size_t{sf::FullThreats::dimensions} * hidden;
+    offset += 4 + read_u32(source, offset);            // threat PSQT
+    std::vector<unsigned char> net(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(offset));
+    patch_u32(net, layout + 20, static_cast<uint32_t>(wide));
+
+    const auto moved = [](size_t output) { return output < narrow - 2 ? output : output + wide - narrow; };
+    for (size_t stack = 0; stack < sf::output_buckets; ++stack) {
+        const unsigned char * from = source.data() + offset;
+        const auto take = [&from](size_t bytes) {
+            const unsigned char * at = from;
+            from += bytes;
+            return at;
+        };
+        const auto * fc0_biases = take(4 * narrow);
+        const auto * fc0_weights = take(narrow * hidden);
+        const auto * fc1_biases = take(4 * fc1_out);
+        const auto * fc1_weights = take(fc1_out * 2 * narrow);
+        const auto * fc2_bias = take(4);
+        const auto * fc2_weights = take(2 * narrow + 2 * fc1_out);
+        offset = static_cast<size_t>(from - source.data());
+
+        std::vector<unsigned char> biases(4 * wide), weights(wide * hidden);
+        std::vector<unsigned char> fc1(fc1_out * 2 * wide), fc2(2 * wide + 2 * fc1_out);
+        for (size_t o = 0; o < narrow; ++o) {
+            std::memcpy(biases.data() + 4 * moved(o), fc0_biases + 4 * o, 4);
+            std::memcpy(weights.data() + moved(o) * hidden, fc0_weights + o * hidden, hidden);
+            for (size_t r = 0; r < fc1_out; ++r) {
+                fc1[r * 2 * wide + moved(o)] = fc1_weights[r * 2 * narrow + o];
+                fc1[r * 2 * wide + wide + moved(o)] = fc1_weights[r * 2 * narrow + narrow + o];
+            }
+            fc2[moved(o)] = fc2_weights[o];
+            fc2[wide + moved(o)] = fc2_weights[narrow + o];
+        }
+        std::copy_n(fc2_weights + 2 * narrow, 2 * fc1_out, fc2.begin() + 2 * wide);
+
+        net.insert(net.end(), biases.begin(), biases.end());
+        net.insert(net.end(), weights.begin(), weights.end());
+        net.insert(net.end(), fc1_biases, fc1_biases + 4 * fc1_out);
+        net.insert(net.end(), fc1.begin(), fc1.end());
+        net.insert(net.end(), fc2_bias, fc2_bias + 4);
+        net.insert(net.end(), fc2.begin(), fc2.end());
+    }
+    EXPECT_EQ(offset, source.size());
+    reseal(net);
+    return net;
+}
+
+std::vector<unsigned char> with_bucket_scheme(std::vector<unsigned char> net, uint32_t scheme) {
+    patch_u32(net, payload_offset(net) + 28, scheme);
+    reseal(net);
+    return net;
+}
+
+} // namespace
+
+TEST(native_net, fc0_64_twin_evaluates_as_its_source) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto expected = fresh_evaluations(fens);
+
+    const auto wide = widened_fc0(embedded_net_bytes());
+    const auto loaded = load_net_bytes(wide);
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    const auto actual = fresh_evaluations(fens);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < fens.size(); ++i)
+        ASSERT_EQ(actual[i], expected[i]) << fens[i];
+    EXPECT_GT(audit_random_trees(), 1000);
+}
+
+TEST(native_net, fc0_64_enyo_halfka_twin_evaluates_as_its_source) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto expected = fresh_evaluations(fens);
+
+    const auto loaded = load_net_bytes(widened_fc0(enyo_halfka_twin_of_default()));
+    ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+    const auto actual = fresh_evaluations(fens);
+    for (size_t i = 0; i < fens.size(); ++i)
+        ASSERT_EQ(actual[i], expected[i]) << fens[i];
+}
+
+// The default with bucket_scheme 1 picks other stacks, so it must evaluate as
+// the default exactly where both schemes pick the same bucket and differ
+// elsewhere; the same holds for its fc0-64 twin.
+TEST(native_net, phase_buckets_select_stack_and_psqt) {
+    using NNUE::Stockfish::BucketScheme;
+    using NNUE::Stockfish::LayerStackBucket;
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto expected = fresh_evaluations(fens);
+
+    const auto phase = with_bucket_scheme(embedded_net_bytes(), Network::BUCKET_SCHEME_PHASE);
+    for (const auto & net : {phase, widened_fc0(phase)}) {
+        const auto loaded = load_net_bytes(net);
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+        const auto actual = fresh_evaluations(fens);
+        int same_bucket = 0;
+        int differ = 0;
+        for (size_t i = 0; i < fens.size(); ++i) {
+            const Board b{fens[i]};
+            if (LayerStackBucket(BucketScheme::piece_count, b) == LayerStackBucket(BucketScheme::phase, b)) {
+                ++same_bucket;
+                ASSERT_EQ(actual[i], expected[i]) << fens[i];
+            } else {
+                differ += actual[i] != expected[i];
+            }
+        }
+        EXPECT_GT(same_bucket, 50);
+        EXPECT_GT(differ, 50);
+        EXPECT_GT(audit_random_trees(), 1000);
+    }
+}
+
+// Trained nets of the other layouts (e.g. the trainer's smoke exports),
+// colon-separated, through the search-shaped incremental audit.
+TEST(native_net, trained_layout_variants_incremental_match_refresh) {
+    const char * paths = std::getenv("ENYO_NNUE_VARIANT_TEST_FILES");
+    if (!paths || !*paths)
+        GTEST_SKIP() << "ENYO_NNUE_VARIANT_TEST_FILES (architecture-26 nets, colon-separated) is not set";
+    const RestoreDefaultNet restore;
+    for (const auto part : std::views::split(std::string_view{paths}, ':')) {
+        const std::string path(part.begin(), part.end());
+        const auto loaded = Network::LoadEnyoNetwork(path.c_str());
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << path << ": " << loaded.error;
+        EXPECT_GT(audit_random_trees(), 1000) << path;
+    }
 }
 
 } // anon ns

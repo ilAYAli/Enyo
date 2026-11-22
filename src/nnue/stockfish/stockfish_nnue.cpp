@@ -427,8 +427,7 @@ int State::Evaluate(const enyo::Board & board, size_t ply) {
     if (state.eval_valid)
         return state.eval;
 
-    const int pieces = enyo::count_bits(board.color_bb[enyo::white] | board.color_bb[enyo::black]);
-    const NetworkOutput output = active_model->Evaluate(state.accumulators, board.side, pieces);
+    const NetworkOutput output = active_model->Evaluate(state.accumulators, board);
     state.eval = ScaleNetOutput(output, board);
     state.eval_valid = true;
     return state.eval;
@@ -438,9 +437,7 @@ std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
     if (!active_model)
         return {};
     Prepare(board, ply);
-    const int pieces = enyo::count_bits(board.color_bb[enyo::white] | board.color_bb[enyo::black]);
-    const NetworkOutput output =
-        active_model->Evaluate(impl_->plies[ply].accumulators, board.side, pieces);
+    const NetworkOutput output = active_model->Evaluate(impl_->plies[ply].accumulators, board);
     return {output.psqt, output.positional};
 }
 

@@ -28,18 +28,48 @@ struct NetworkOutput {
     int positional = 0;
 };
 
-struct LayerStack {
-    std::array<int32_t, 32> fc0_biases{};
-    alignas(64) std::array<int8_t, 32 * 1024> fc0_weights_sparse{};
-    std::array<int32_t, 32> fc1_biases{};
-    std::array<int8_t, 32 * 64> fc1_weights{};
+// fc0 has Fc0Out outputs, the last two also feeding the output directly
+// (fc0[Fc0Out - 2] - fc0[Fc0Out - 1]); fc1 reads [sqr(fc0), crelu(fc0)] and
+// fc2 reads fc1's input followed by [sqr(fc1), crelu(fc1)].
+template<size_t Fc0Out>
+struct BasicLayerStack {
+    static constexpr size_t fc0_out = Fc0Out;
+    static constexpr size_t fc1_in = 2 * Fc0Out;
+    static constexpr size_t fc1_out = 32;
+    static constexpr size_t fc2_in = fc1_in + 2 * fc1_out;
+
+    std::array<int32_t, fc0_out> fc0_biases{};
+    alignas(64) std::array<int8_t, fc0_out * hidden_size> fc0_weights_sparse{};
+    std::array<int32_t, fc1_out> fc1_biases{};
+    std::array<int8_t, fc1_out * fc1_in> fc1_weights{};
     int32_t fc2_bias = 0;
-    std::array<int8_t, 128> fc2_weights{};
+    std::array<int8_t, fc2_in> fc2_weights{};
 };
 
+// Every Stockfish net and the default architecture-26 layout.
+using LayerStack = BasicLayerStack<32>;
+// Architecture-26 fc0_out 64.
+using WideLayerStack = BasicLayerStack<64>;
+
 // Stores fc0 weights given as [output][input] rows in the order AffineFc0
-// reads them.
-void SetFc0Weights(LayerStack & layer, std::span<const int8_t, 32 * 1024> rows);
+// reads them. Instantiated for LayerStack and WideLayerStack.
+template<size_t Fc0Out>
+void SetFc0Weights(
+    BasicLayerStack<Fc0Out> & layer, std::span<const int8_t, Fc0Out * hidden_size> rows);
+
+// What picks the layer stack and the PSQT bucket of a position.
+enum class BucketScheme : uint8_t {
+    // (pieces - 1) / 4, kings and pawns counted: every Stockfish net,
+    // architecture-26 bucket_scheme 0.
+    piece_count,
+    // Non-pawn material: phase = N + B + 2 R + 4 Q over both sides (24 at the
+    // start, clamped to 24 after promotions), bucket = phase * 8 / 25, so
+    // phases 0-3 are bucket 0 and every further three phase points one
+    // bucket up. Architecture-26 bucket_scheme 1.
+    phase,
+};
+
+size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board);
 
 // One node's accumulator changes for one feature family.
 // Only [0, *_size) is ever read, so the arrays are left uninitialised: zeroing
@@ -65,7 +95,12 @@ public:
     LoadResult Load(const char * path);
     // The weights of a native architecture-26 net, after its layout block.
     // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
-    LoadResult LoadArchitecture26(KingInputs king_inputs, std::span<const unsigned char> weights);
+    // fc0_out is 32 or 64 (LayerStack or WideLayerStack).
+    LoadResult LoadArchitecture26(
+        KingInputs king_inputs,
+        size_t fc0_out,
+        BucketScheme bucket_scheme,
+        std::span<const unsigned char> weights);
 
     KingInputs king_inputs() const { return king_inputs_; }
 
@@ -100,8 +135,7 @@ public:
         const FeatureDeltaList & threats) const;
     NetworkOutput Evaluate(
         const std::array<PerspectiveAccumulator, 2> & accumulators,
-        enyo::Color side,
-        int pieces) const;
+        const enyo::Board & board) const;
 
     const std::string & description() const { return description_; }
 
@@ -121,6 +155,9 @@ private:
     std::vector<int32_t> halfka_psqt_weights_;
     std::vector<int32_t> threat_psqt_weights_;
     std::array<LayerStack, output_buckets> layers_{};
+    // Empty unless the net's fc0 is 64 wide; then these replace layers_.
+    std::vector<WideLayerStack> wide_layers_;
+    BucketScheme bucket_scheme_ = BucketScheme::piece_count;
     FeatureVariant feature_variant_ = FeatureVariant::legacy;
     KingInputs king_inputs_ = KingInputs::halfkav2_hm;
     std::string description_;

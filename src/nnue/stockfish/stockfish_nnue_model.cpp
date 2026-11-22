@@ -2,7 +2,9 @@
 
 #include "stockfish_nnue_model.hpp"
 
+#include "board.hpp"
 #include "nnue/binary_reader.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <array>
@@ -205,17 +207,20 @@ uint64_t NonZeroChunks(const uint8_t * input, size_t base) {
     return mask;
 }
 
-std::array<int32_t, 32> AffineFc0(
+template<size_t Fc0Out>
+std::array<int32_t, Fc0Out> AffineFc0(
     const std::array<uint8_t, hidden_size> & input,
-    const LayerStack & layer)
+    const BasicLayerStack<Fc0Out> & layer)
 {
-    std::array<int32_t, 32> output = layer.fc0_biases;
+    std::array<int32_t, Fc0Out> output = layer.fc0_biases;
+    // A 4-input chunk's weights for every output, 4 bytes per output.
+    constexpr size_t chunk_bytes = Fc0Out * 4;
 
 #if defined(__AVX512BW__)
-    __m512i accumulators[2] = {
-        _mm512_loadu_si512(layer.fc0_biases.data()),
-        _mm512_loadu_si512(layer.fc0_biases.data() + 16),
-    };
+    constexpr size_t blocks = Fc0Out / 16;
+    __m512i accumulators[blocks];
+    for (size_t block = 0; block < blocks; ++block)
+        accumulators[block] = _mm512_loadu_si512(layer.fc0_biases.data() + block * 16);
 #if !defined(__AVX512VNNI__)
     const __m512i ones = _mm512_set1_epi16(1);
 #endif
@@ -225,8 +230,8 @@ std::array<int32_t, 32> AffineFc0(
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
         const __m512i inputs = _mm512_set1_epi32(static_cast<int32_t>(packed));
-        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
-        for (size_t block = 0; block < 2; ++block) {
+        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * chunk_bytes;
+        for (size_t block = 0; block < blocks; ++block) {
             const __m512i row = _mm512_loadu_si512(weights + block * 64);
 #if defined(__AVX512VNNI__)
             accumulators[block] = _mm512_dpbusd_epi32(accumulators[block], inputs, row);
@@ -237,15 +242,14 @@ std::array<int32_t, 32> AffineFc0(
 #endif
         }
     }
-    _mm512_storeu_si512(output.data(), accumulators[0]);
-    _mm512_storeu_si512(output.data() + 16, accumulators[1]);
+    for (size_t block = 0; block < blocks; ++block)
+        _mm512_storeu_si512(output.data() + block * 16, accumulators[block]);
 #elif defined(__AVX2__)
-    __m256i accumulators[4] = {
-        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(layer.fc0_biases.data())),
-        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(layer.fc0_biases.data() + 8)),
-        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(layer.fc0_biases.data() + 16)),
-        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(layer.fc0_biases.data() + 24)),
-    };
+    constexpr size_t blocks = Fc0Out / 8;
+    __m256i accumulators[blocks];
+    for (size_t block = 0; block < blocks; ++block)
+        accumulators[block] = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i *>(layer.fc0_biases.data() + block * 8));
 #if !defined(__AVXVNNI__)
     const __m256i ones = _mm256_set1_epi16(1);
 #endif
@@ -255,8 +259,8 @@ std::array<int32_t, 32> AffineFc0(
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
         const __m256i inputs = _mm256_set1_epi32(static_cast<int32_t>(packed));
-        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
-        for (size_t block = 0; block < 4; ++block) {
+        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * chunk_bytes;
+        for (size_t block = 0; block < blocks; ++block) {
             const __m256i row = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i *>(weights + block * 32));
 #if defined(__AVXVNNI__)
@@ -269,12 +273,13 @@ std::array<int32_t, 32> AffineFc0(
 #endif
         }
     }
-    for (size_t block = 0; block < 4; ++block)
+    for (size_t block = 0; block < blocks; ++block)
         _mm256_storeu_si256(
             reinterpret_cast<__m256i *>(output.data() + block * 8), accumulators[block]);
 #elif (defined(__ARM_NEON) || defined(__ARM_NEON__)) && defined(__ARM_FEATURE_DOTPROD)
-    int32x4_t accumulators[8];
-    for (size_t block = 0; block < 8; ++block)
+    constexpr size_t blocks = Fc0Out / 4;
+    int32x4_t accumulators[blocks];
+    for (size_t block = 0; block < blocks; ++block)
         accumulators[block] = vld1q_s32(layer.fc0_biases.data() + block * 4);
     for (size_t base = 0; base < hidden_size / 4; base += 64)
     for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
@@ -282,12 +287,12 @@ std::array<int32_t, 32> AffineFc0(
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
         const int8x16_t inputs = vreinterpretq_s8_u32(vdupq_n_u32(packed));
-        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
-        for (size_t block = 0; block < 8; ++block)
+        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * chunk_bytes;
+        for (size_t block = 0; block < blocks; ++block)
             accumulators[block] = vdotq_s32(
                 accumulators[block], vld1q_s8(weights + block * 16), inputs);
     }
-    for (size_t block = 0; block < 8; ++block)
+    for (size_t block = 0; block < blocks; ++block)
         vst1q_s32(output.data() + block * 4, accumulators[block]);
 #else
     for (size_t chunk = 0; chunk < hidden_size / 4; ++chunk) {
@@ -296,7 +301,7 @@ std::array<int32_t, 32> AffineFc0(
         std::memcpy(&packed, values, sizeof(packed));
         if (packed == 0)
             continue;
-        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * 128;
+        const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * chunk_bytes;
         for (size_t out = 0; out < output.size(); ++out) {
             output[out] += static_cast<int32_t>(values[0]) * weights[out * 4]
                 + static_cast<int32_t>(values[1]) * weights[out * 4 + 1]
@@ -317,29 +322,32 @@ uint8_t SquaredClippedRelu(int32_t value, int shift) {
     return static_cast<uint8_t>(std::min<int64_t>(127, square >> (2 * shift + 7)));
 }
 
+template<size_t Fc0Out>
 int32_t Propagate(
-    const LayerStack & layer,
+    const BasicLayerStack<Fc0Out> & layer,
     const std::array<uint8_t, hidden_size> & input)
 {
+    using Layer = BasicLayerStack<Fc0Out>;
     const auto fc0 = AffineFc0(input, layer);
-    std::array<uint8_t, 64> fc1_input{};
-    for (size_t i = 0; i < 32; ++i) {
+    std::array<uint8_t, Layer::fc1_in> fc1_input{};
+    for (size_t i = 0; i < Fc0Out; ++i) {
         fc1_input[i] = SquaredClippedRelu(fc0[i], 7);
-        fc1_input[32 + i] = ClippedRelu(fc0[i], 7);
+        fc1_input[Fc0Out + i] = ClippedRelu(fc0[i], 7);
     }
 
-    const auto fc1 = Affine<64, 32>(fc1_input, layer.fc1_weights, layer.fc1_biases);
-    std::array<uint8_t, 128> fc2_input{};
+    const auto fc1 = Affine<Layer::fc1_in, Layer::fc1_out>(
+        fc1_input, layer.fc1_weights, layer.fc1_biases);
+    std::array<uint8_t, Layer::fc2_in> fc2_input{};
     std::copy(fc1_input.begin(), fc1_input.end(), fc2_input.begin());
-    for (size_t i = 0; i < 32; ++i) {
-        fc2_input[64 + i] = SquaredClippedRelu(fc1[i], 6);
-        fc2_input[96 + i] = ClippedRelu(fc1[i], 6);
+    for (size_t i = 0; i < Layer::fc1_out; ++i) {
+        fc2_input[Layer::fc1_in + i] = SquaredClippedRelu(fc1[i], 6);
+        fc2_input[Layer::fc1_in + Layer::fc1_out + i] = ClippedRelu(fc1[i], 6);
     }
 
     int32_t output = layer.fc2_bias;
     for (size_t i = 0; i < fc2_input.size(); ++i)
         output += static_cast<int32_t>(layer.fc2_weights[i]) * fc2_input[i];
-    output += fc0[30] - fc0[31];
+    output += fc0[Fc0Out - 2] - fc0[Fc0Out - 1];
     return static_cast<int32_t>((static_cast<int64_t>(output) * 9600) / 16384);
 }
 
@@ -351,12 +359,33 @@ void AddWrapped(int16_t & destination, int value) {
 
 } // namespace
 
-void SetFc0Weights(LayerStack & layer, std::span<const int8_t, 32 * 1024> rows) {
-    for (size_t output = 0; output < 32; ++output)
-        for (size_t input = 0; input < 1024; ++input) {
-            const size_t destination = (input / 4) * 32 * 4 + output * 4 + input % 4;
-            layer.fc0_weights_sparse[destination] = rows[output * 1024 + input];
+template<size_t Fc0Out>
+void SetFc0Weights(
+    BasicLayerStack<Fc0Out> & layer, std::span<const int8_t, Fc0Out * hidden_size> rows)
+{
+    for (size_t output = 0; output < Fc0Out; ++output)
+        for (size_t input = 0; input < hidden_size; ++input) {
+            const size_t destination = (input / 4) * Fc0Out * 4 + output * 4 + input % 4;
+            layer.fc0_weights_sparse[destination] = rows[output * hidden_size + input];
         }
+}
+
+template void SetFc0Weights(LayerStack &, std::span<const int8_t, LayerStack::fc0_out * hidden_size>);
+template void SetFc0Weights(
+    WideLayerStack &, std::span<const int8_t, WideLayerStack::fc0_out * hidden_size>);
+
+size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board) {
+    using enyo::white, enyo::black;
+    if (scheme == BucketScheme::phase) {
+        const auto both = [&board](enyo::PieceType pt) {
+            return enyo::count_bits(board.pt_bb[white][pt] | board.pt_bb[black][pt]);
+        };
+        const int phase = std::min(24, both(enyo::knight) + both(enyo::bishop)
+            + 2 * both(enyo::rook) + 4 * both(enyo::queen));
+        return static_cast<size_t>(std::min(output_buckets - 1, phase * 8 / 25));
+    }
+    const int pieces = enyo::count_bits(board.color_bb[white] | board.color_bb[black]);
+    return static_cast<size_t>(std::clamp((pieces - 1) / 4, 0, output_buckets - 1));
 }
 
 uint32_t FeatureTransformerHash() {
@@ -748,9 +777,9 @@ void Model::ApplyDeltas(
 
 NetworkOutput Model::Evaluate(
     const std::array<PerspectiveAccumulator, 2> & accumulators,
-    enyo::Color side,
-    int pieces) const
+    const enyo::Board & board) const
 {
+    const enyo::Color side = board.side;
     std::array<uint8_t, hidden_size> transformed;   // fully written below
     const enyo::Color perspectives[2] = {side, ~side};
     for (size_t perspective = 0; perspective < 2; ++perspective) {
@@ -780,13 +809,15 @@ NetworkOutput Model::Evaluate(
 #endif
     }
 
-    const size_t bucket = static_cast<size_t>(
-        std::clamp((pieces - 1) / 4, 0, output_buckets - 1));
+    const size_t bucket = LayerStackBucket(bucket_scheme_, board);
     const size_t us = static_cast<size_t>(side);
     const size_t them = static_cast<size_t>(~side);
     const int psqt = (
         accumulators[us].psqt[bucket] - accumulators[them].psqt[bucket]) / 2;
-    return {psqt / 16, Propagate(layers_[bucket], transformed) / 16};
+    const int32_t positional = wide_layers_.empty()
+        ? Propagate(layers_[bucket], transformed)
+        : Propagate(wide_layers_[bucket], transformed);
+    return {psqt / 16, positional / 16};
 }
 
 } // namespace NNUE::Stockfish
