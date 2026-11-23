@@ -176,19 +176,28 @@ endif()
 # included) inherit this value as-is.
 
 #---[ NNUE network ]-----------------------------------------------------------
-# The embedded default must be a format-1 Enyo net ("ENYONNUE" magic) of the
-# architecture this build supports (u32 LE 26 at offset 12); catch anything
-# else here rather than at engine startup.
-set(ENYO_EVAL_FILE "${CMAKE_CURRENT_SOURCE_DIR}/net/default.nn")
+# The embedded default is the strongest Enyo net, which every host links as
+# ~/assets/nets/reference.net. It must be a format-1 Enyo net ("ENYONNUE"
+# magic) of the architecture this build supports (u32 LE 26 at offset 12);
+# catch anything else here rather than at engine startup.
+set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.net" CACHE FILEPATH "Net embedded as the default")
+if(NOT EXISTS "${ENYO_EVAL_NET}")
+    message(FATAL_ERROR "no default net: ${ENYO_EVAL_NET} does not exist (set ENYO_EVAL_NET)")
+endif()
+get_filename_component(ENYO_EVAL_FILE "${ENYO_EVAL_NET}" REALPATH)
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_MAGIC LIMIT 8 HEX)
 if(NOT ENYO_EVAL_MAGIC STREQUAL "454e594f4e4e5545")
-    message(FATAL_ERROR "net/default.nn is not a format-1 Enyo net (magic ${ENYO_EVAL_MAGIC})")
+    message(FATAL_ERROR "${ENYO_EVAL_FILE} is not a format-1 Enyo net (magic ${ENYO_EVAL_MAGIC})")
 endif()
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_VERSION OFFSET 8 LIMIT 8 HEX)
 if(NOT ENYO_EVAL_VERSION STREQUAL "010000001a000000")
-    message(FATAL_ERROR "net/default.nn is not format 1 / architecture 26 "
+    message(FATAL_ERROR "${ENYO_EVAL_FILE} is not format 1 / architecture 26 "
         "(version and architecture bytes ${ENYO_EVAL_VERSION})")
 endif()
+message(STATUS "Default net: ${ENYO_EVAL_FILE}")
+# Repointing the link re-runs configure, which embeds the new target.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ENYO_EVAL_NET}")
+set_source_files_properties(src/nnue.cpp PROPERTIES OBJECT_DEPENDS "${ENYO_EVAL_FILE}")
 add_compile_definitions(EVAL_FILE="${ENYO_EVAL_FILE}")
 
 #---[ dependencies ]-----------------------------------------------------------

@@ -19,8 +19,9 @@ It has been developed over several years — predating the generative-AI era.
 
 ## Evaluation
 
-The default evaluator is Enyo's own NNUE, embedded in the binary from
-`net/default.nn` (Enyo net format 1, architecture 26): HalfKAv2_hm plus
+The default evaluator is Enyo's own NNUE, embedded in the binary at build time
+from `~/assets/nets/reference.net` (override with `-DENYO_EVAL_NET=<file>`;
+Enyo net format 1, architecture 26): HalfKAv2_hm plus
 FullThreats inputs feed a 1024-wide accumulator per side with 8 PSQT outputs,
 followed by a pairwise clipped product and 8 layer stacks chosen by piece count
 (1024->32->32->1). It is trained from scratch; training uses self-play/generated positions and
