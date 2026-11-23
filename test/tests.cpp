@@ -32,6 +32,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -57,13 +58,6 @@ bool full_threat_delta_matches_refresh(Board board, Move move) {
     using namespace NNUE::Stockfish::FullThreats;
 
     const auto before = GetActiveFeatures(board);
-    std::array<std::array<FeatureIndex, max_active_features>, 2> values{};
-    std::array<size_t, 2> sizes{};
-    for (int side = white; side <= black; ++side) {
-        sizes[side] = before[side].size;
-        std::memcpy(values[side].data(), before[side].values.data(),
-                    before[side].size * sizeof(FeatureIndex));
-    }
 
     enyo::PieceType captured = move.dst_piece();
     square_t captured_square = move.dst_sq();
@@ -75,15 +69,29 @@ bool full_threat_delta_matches_refresh(Board board, Move move) {
 
     std::array<IncrementalDelta, 2> deltas;
     UpdateActiveFeaturesIncrementally(
-        board, move, captured, captured_square,
-        {values[white].data(), values[black].data()},
-        {&sizes[white], &sizes[black]}, deltas);
+        board, move, captured, captured_square, {&deltas[white], &deltas[black]});
     const auto expected = GetActiveFeatures(board);
     for (int side = white; side <= black; ++side) {
-        if (sizes[side] != expected[side].size)
+        const auto & delta = deltas[side];
+        if (!std::is_sorted(delta.removed.begin(), delta.removed.begin() + delta.removed_size)
+            || !std::is_sorted(delta.added.begin(), delta.added.begin() + delta.added_size))
             return false;
-        for (size_t i = 0; i < sizes[side]; ++i)
-            if (values[side][i] != expected[side].values[i])
+        std::vector<FeatureIndex> patched;
+        std::set_difference(
+            before[side].values.begin(), before[side].values.begin() + before[side].size,
+            delta.removed.begin(), delta.removed.begin() + delta.removed_size,
+            std::back_inserter(patched));
+        if (patched.size() + delta.removed_size != before[side].size)
+            return false;
+        std::vector<FeatureIndex> after;
+        std::set_union(
+            patched.begin(), patched.end(),
+            delta.added.begin(), delta.added.begin() + delta.added_size,
+            std::back_inserter(after));
+        if (after.size() != expected[side].size)
+            return false;
+        for (size_t i = 0; i < after.size(); ++i)
+            if (after[i] != expected[side].values[i])
                 return false;
     }
     return true;
@@ -2223,6 +2231,39 @@ TEST(stockfish_nnue, random_tree_incremental_matches_refresh) {
 TEST(native_net, random_tree_incremental_matches_refresh) {
     load_default_net();
     EXPECT_GT(audit_random_trees(), 1000);
+}
+
+// A ply's accumulator update is kept until an evaluation needs it. The same
+// position reached at the same ply through another parent (1. Nf3 Nf6 2. Nc3
+// against 1. Nc3 Nf6 2. Nf3) must not reuse the update derived from the first.
+TEST(native_net, transposed_ply_does_not_reuse_pending_update) {
+    load_default_net();
+    Board board("startpos");
+    NNUE::Net live;
+    live.refresh();
+    const auto play = [&](PieceType white_first, square_t white_first_from, square_t white_first_to,
+                          PieceType white_second, square_t white_second_from, square_t white_second_to) {
+        apply_move<white, true, true>(
+            board, resolve_move<white>(board, white_first, white_first_from, white_first_to), &live);
+        apply_move<black, true, true>(board, resolve_move<black>(board, knight, g8, f6), &live);
+        apply_move<white, true, true>(
+            board, resolve_move<white>(board, white_second, white_second_from, white_second_to), &live);
+    };
+    const auto unplay = [&] {
+        revert_move<white, true, true>(board, &live);
+        revert_move<black, true, true>(board, &live);
+        revert_move<white, true, true>(board, &live);
+    };
+
+    play(knight, g1, f3, knight, b1, c3);
+    apply_move<black, true, true>(board, resolve_move<black>(board, pawn, e7, e6), &live);
+    revert_move<black, true, true>(board, &live);
+    unplay();
+
+    play(knight, b1, c3, knight, g1, f3);
+    NNUE::Net fresh;
+    fresh.refresh();
+    EXPECT_EQ(live.Evaluate(board), fresh.Evaluate(board));
 }
 
 std::vector<std::string> parity_positions() {

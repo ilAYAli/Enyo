@@ -241,12 +241,10 @@ void UpdateActiveFeaturesIncrementally(
     enyo::Move move,
     enyo::PieceType captured_piece,
     enyo::square_t captured_square,
-    const std::array<FeatureIndex *, 2> current_values,
-    const std::array<size_t *, 2> current_sizes,
-    std::array<FullThreats::IncrementalDelta, 2> & deltas)
+    const std::array<FullThreats::IncrementalDelta *, 2> deltas)
 {
     ThreatIncremental::UpdateThreatsIncrementally<LegacyRules>(
-        board, move, captured_piece, captured_square, current_values, current_sizes, deltas);
+        board, move, captured_piece, captured_square, deltas);
 }
 
 std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {

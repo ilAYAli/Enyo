@@ -80,17 +80,7 @@ enum class BucketScheme : uint8_t {
 size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board);
 
 // One node's accumulator changes for one feature family.
-// Only [0, *_size) is ever read, so the arrays are left uninitialised: zeroing
-// them cost 2 KB of stores per list on every evaluated node.
-struct FeatureDeltaList {
-    std::array<FeatureIndex, FullThreats::max_active_features> added;
-    std::array<FeatureIndex, FullThreats::max_active_features> removed;
-    size_t added_size = 0;
-    size_t removed_size = 0;
-
-    void add(FeatureIndex index) { added[added_size++] = index; }
-    void remove(FeatureIndex index) { removed[removed_size++] = index; }
-};
+using FeatureDeltaList = FullThreats::IncrementalDelta;
 
 // The piece-square features of the HalfKA rows.
 enum class KingInputs : uint8_t {
@@ -121,16 +111,15 @@ public:
         const enyo::Board & board,
         std::array<ThreatFeatures, 2> & features) const;
 
-    // Updates sorted threat lists for one non-king move (`board` is after the
-    // move) and reports the changes; false when the feature set has no
-    // move-driven update (pawn pairs), in which case nothing is touched.
+    // The threat-feature changes of one move (`board` is after the move);
+    // false when the feature set has no move-driven update (pawn pairs).
+    // A perspective whose king changed orientation gets meaningless changes.
     bool UpdateThreatFeatures(
         const enyo::Board & board,
         enyo::Move move,
         enyo::PieceType captured_piece,
         enyo::square_t captured_square,
-        const std::array<ThreatFeatures *, 2> features,
-        std::array<FullThreats::IncrementalDelta, 2> & deltas) const;
+        const std::array<FeatureDeltaList *, 2> deltas) const;
 
     bool uses_pawn_pairs() const;
 
@@ -149,8 +138,8 @@ public:
     void ApplyDeltas(
         const Accumulator<Hidden> * parent,
         Accumulator<Hidden> & result,
-        const FeatureDeltaList & halfka,
-        const FeatureDeltaList & threats) const;
+        DeltaView halfka,
+        DeltaView threats) const;
     template<size_t Hidden>
     NetworkOutput Evaluate(
         const std::array<Accumulator<Hidden>, 2> & accumulators,

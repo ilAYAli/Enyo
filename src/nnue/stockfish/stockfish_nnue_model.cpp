@@ -158,6 +158,29 @@ bool ReadLayer(BinaryReader & reader, LayerStack & layer, std::string & error)
     return true;
 }
 
+#if defined(__AVX2__)
+// Eight int32 partial sums of input . weights. Inputs are at most 127, so
+// maddubs's int16 pair sums cannot saturate.
+template<size_t Inputs>
+__m256i DotLanes(const uint8_t * input, const int8_t * weights) {
+    const __m256i ones = _mm256_set1_epi16(1);
+    __m256i sum = _mm256_setzero_si256();
+    for (size_t in = 0; in < Inputs; in += 32) {
+        const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(input + in));
+        const __m256i w = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(weights + in));
+        sum = _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_maddubs_epi16(x, w), ones));
+    }
+    return sum;
+}
+
+int32_t HorizontalSum(__m256i v) {
+    __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
+    sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0b01001110));
+    sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0b10110001));
+    return _mm_cvtsi128_si32(sum);
+}
+#endif
+
 template<size_t Inputs, size_t Outputs>
 std::array<int32_t, Outputs> Affine(
     const std::array<uint8_t, Inputs> & input,
@@ -165,6 +188,26 @@ std::array<int32_t, Outputs> Affine(
     const std::array<int32_t, Outputs> & biases)
 {
     std::array<int32_t, Outputs> output = biases;
+#if defined(__AVX2__)
+    if constexpr (Inputs % 32 == 0 && Outputs % 4 == 0) {
+        for (size_t out = 0; out < Outputs; out += 4) {
+            const int8_t * rows = weights.data() + out * Inputs;
+            const __m256i s01 = _mm256_hadd_epi32(
+                DotLanes<Inputs>(input.data(), rows), DotLanes<Inputs>(input.data(), rows + Inputs));
+            const __m256i s23 = _mm256_hadd_epi32(
+                DotLanes<Inputs>(input.data(), rows + 2 * Inputs),
+                DotLanes<Inputs>(input.data(), rows + 3 * Inputs));
+            const __m256i s = _mm256_hadd_epi32(s01, s23);
+            const __m128i sums = _mm_add_epi32(
+                _mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
+            const __m128i bias = _mm_loadu_si128(
+                reinterpret_cast<const __m128i *>(output.data() + out));
+            _mm_storeu_si128(
+                reinterpret_cast<__m128i *>(output.data() + out), _mm_add_epi32(bias, sums));
+        }
+        return output;
+    }
+#endif
     for (size_t out = 0; out < Outputs; ++out)
         for (size_t in = 0; in < Inputs; ++in)
             output[out] += static_cast<int32_t>(weights[out * Inputs + in]) * input[in];
@@ -317,9 +360,13 @@ uint8_t ClippedRelu(int32_t value, int shift) {
     return static_cast<uint8_t>(std::clamp(value >> shift, 0, 127));
 }
 
+// Any |value| >= 2^(shift + 7) saturates, so clamping there first keeps the
+// square in 32 bits (and the loop vectorisable) without changing the result.
 uint8_t SquaredClippedRelu(int32_t value, int shift) {
-    const int64_t square = static_cast<int64_t>(value) * value;
-    return static_cast<uint8_t>(std::min<int64_t>(127, square >> (2 * shift + 7)));
+    const uint32_t magnitude = std::min(
+        value < 0 ? 0u - static_cast<uint32_t>(value) : static_cast<uint32_t>(value),
+        uint32_t{1} << (shift + 7));
+    return static_cast<uint8_t>(std::min(127u, (magnitude * magnitude) >> (2 * shift + 7)));
 }
 
 template<size_t Fc0Out, size_t Hidden>
@@ -345,8 +392,13 @@ int32_t Propagate(
     }
 
     int32_t output = layer.fc2_bias;
+#if defined(__AVX2__)
+    static_assert(Layer::fc2_in % 32 == 0);
+    output += HorizontalSum(DotLanes<Layer::fc2_in>(fc2_input.data(), layer.fc2_weights.data()));
+#else
     for (size_t i = 0; i < fc2_input.size(); ++i)
         output += static_cast<int32_t>(layer.fc2_weights[i]) * fc2_input[i];
+#endif
     output += fc0[Fc0Out - 2] - fc0[Fc0Out - 1];
     return static_cast<int32_t>((static_cast<int64_t>(output) * 9600) / 16384);
 }
@@ -356,6 +408,44 @@ void AddWrapped(int16_t & destination, int value) {
     bits = static_cast<uint16_t>(bits + value);
     destination = std::bit_cast<int16_t>(bits);
 }
+
+// The accumulator update's vector ops, one register tile at a time.
+namespace Simd {
+#if defined(__AVX512BW__)
+using Vec = __m512i;
+constexpr size_t lanes = 32;
+inline Vec Load(const int16_t * p) { return _mm512_loadu_si512(p); }
+inline Vec LoadWiden(const int8_t * p) {
+    return _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)));
+}
+inline Vec Add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
+inline Vec Sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
+inline void Store(int16_t * p, Vec v) { _mm512_storeu_si512(p, v); }
+#elif defined(__AVX2__)
+using Vec = __m256i;
+constexpr size_t lanes = 16;
+inline Vec Load(const int16_t * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); }
+inline Vec LoadWiden(const int8_t * p) {
+    return _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(p)));
+}
+inline Vec Add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
+inline Vec Sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
+inline void Store(int16_t * p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i *>(p), v); }
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+using Vec = int16x8_t;
+constexpr size_t lanes = 8;
+inline Vec Load(const int16_t * p) { return vld1q_s16(p); }
+inline Vec LoadWiden(const int8_t * p) { return vmovl_s8(vld1_s8(p)); }
+inline Vec Add(Vec a, Vec b) { return vaddq_s16(a, b); }
+inline Vec Sub(Vec a, Vec b) { return vsubq_s16(a, b); }
+inline void Store(int16_t * p, Vec v) { vst1q_s16(p, v); }
+#endif
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+constexpr size_t tile_regs = 8;
+constexpr size_t tile = lanes * tile_regs;
+static_assert(hidden_size % tile == 0 && hidden_size_1536 % tile == 0);
+#endif
+} // namespace Simd
 
 } // namespace
 
@@ -481,21 +571,16 @@ bool Model::UpdateThreatFeatures(
     enyo::Move move,
     enyo::PieceType captured_piece,
     enyo::square_t captured_square,
-    const std::array<ThreatFeatures *, 2> features,
-    std::array<FullThreats::IncrementalDelta, 2> & deltas) const
+    const std::array<FeatureDeltaList *, 2> deltas) const
 {
-    const std::array<FeatureIndex *, 2> values = {
-        features[enyo::white]->values.data(), features[enyo::black]->values.data()};
-    const std::array<size_t *, 2> sizes = {
-        &features[enyo::white]->size, &features[enyo::black]->size};
     switch (feature_variant_) {
     case FeatureVariant::current:
         FullThreats::UpdateActiveFeaturesIncrementally(
-            board, move, captured_piece, captured_square, values, sizes, deltas);
+            board, move, captured_piece, captured_square, deltas);
         return true;
     case FeatureVariant::legacy:
         LegacyFullThreats::UpdateActiveFeaturesIncrementally(
-            board, move, captured_piece, captured_square, values, sizes, deltas);
+            board, move, captured_piece, captured_square, deltas);
         return true;
     case FeatureVariant::current_with_pairs:
         return false;
@@ -703,65 +788,66 @@ template<size_t Hidden>
 void Model::ApplyDeltas(
     const Accumulator<Hidden> * parent,
     Accumulator<Hidden> & result,
-    const FeatureDeltaList & halfka,
-    const FeatureDeltaList & threats) const
+    DeltaView halfka,
+    DeltaView threats) const
 {
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+    // One pass per register tile: the tile stays in registers while every
+    // changed row is folded in, instead of a read-modify-write of the whole
+    // accumulator per row.
     const int16_t * source = parent ? parent->values.data() : biases_.data();
-    constexpr size_t chunk = 64;
-    for (size_t i = 0; i < Hidden; i += chunk) {
-        int16x8_t v[chunk / 8];
-        for (size_t k = 0; k < chunk / 8; ++k)
-            v[k] = vld1q_s16(source + i + 8 * k);
+    for (size_t i = 0; i < Hidden; i += Simd::tile) {
+        Simd::Vec v[Simd::tile_regs];
+        for (size_t k = 0; k < Simd::tile_regs; ++k)
+            v[k] = Simd::Load(source + i + Simd::lanes * k);
 
-        for (size_t f = 0; f < halfka.added_size; ++f) {
+        for (const FeatureIndex index : halfka.added) {
             const int16_t * row =
-                halfka_weights_.data() + size_t{halfka.added[f]} * Hidden + i;
-            for (size_t k = 0; k < chunk / 8; ++k)
-                v[k] = vaddq_s16(v[k], vld1q_s16(row + 8 * k));
+                halfka_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Add(v[k], Simd::Load(row + Simd::lanes * k));
         }
-        for (size_t f = 0; f < halfka.removed_size; ++f) {
+        for (const FeatureIndex index : halfka.removed) {
             const int16_t * row =
-                halfka_weights_.data() + size_t{halfka.removed[f]} * Hidden + i;
-            for (size_t k = 0; k < chunk / 8; ++k)
-                v[k] = vsubq_s16(v[k], vld1q_s16(row + 8 * k));
+                halfka_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Sub(v[k], Simd::Load(row + Simd::lanes * k));
         }
-        for (size_t f = 0; f < threats.added_size; ++f) {
+        for (const FeatureIndex index : threats.added) {
             const int8_t * row =
-                threat_weights_.data() + size_t{threats.added[f]} * Hidden + i;
-            for (size_t k = 0; k < chunk / 8; ++k)
-                v[k] = vaddq_s16(v[k], vmovl_s8(vld1_s8(row + 8 * k)));
+                threat_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Add(v[k], Simd::LoadWiden(row + Simd::lanes * k));
         }
-        for (size_t f = 0; f < threats.removed_size; ++f) {
+        for (const FeatureIndex index : threats.removed) {
             const int8_t * row =
-                threat_weights_.data() + size_t{threats.removed[f]} * Hidden + i;
-            for (size_t k = 0; k < chunk / 8; ++k)
-                v[k] = vsubq_s16(v[k], vmovl_s8(vld1_s8(row + 8 * k)));
+                threat_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Sub(v[k], Simd::LoadWiden(row + Simd::lanes * k));
         }
 
-        for (size_t k = 0; k < chunk / 8; ++k)
-            vst1q_s16(result.values.data() + i + 8 * k, v[k]);
+        for (size_t k = 0; k < Simd::tile_regs; ++k)
+            Simd::Store(result.values.data() + i + Simd::lanes * k, v[k]);
     }
 
-    int32x4_t psqt_lo = parent ? vld1q_s32(parent->psqt.data()) : vdupq_n_s32(0);
-    int32x4_t psqt_hi = parent ? vld1q_s32(parent->psqt.data() + 4) : vdupq_n_s32(0);
-    const auto apply_psqt = [&](const std::vector<int32_t> & weights,
-                                const FeatureDeltaList & deltas) {
-        for (size_t f = 0; f < deltas.added_size; ++f) {
-            const int32_t * row = weights.data() + size_t{deltas.added[f]} * output_buckets;
-            psqt_lo = vaddq_s32(psqt_lo, vld1q_s32(row));
-            psqt_hi = vaddq_s32(psqt_hi, vld1q_s32(row + 4));
+    std::array<int32_t, output_buckets> psqt{};
+    if (parent)
+        psqt = parent->psqt;
+    const auto apply_psqt = [&](const std::vector<int32_t> & weights, DeltaView deltas) {
+        for (const FeatureIndex index : deltas.added) {
+            const int32_t * row = weights.data() + size_t{index} * output_buckets;
+            for (size_t b = 0; b < output_buckets; ++b)
+                psqt[b] += row[b];
         }
-        for (size_t f = 0; f < deltas.removed_size; ++f) {
-            const int32_t * row = weights.data() + size_t{deltas.removed[f]} * output_buckets;
-            psqt_lo = vsubq_s32(psqt_lo, vld1q_s32(row));
-            psqt_hi = vsubq_s32(psqt_hi, vld1q_s32(row + 4));
+        for (const FeatureIndex index : deltas.removed) {
+            const int32_t * row = weights.data() + size_t{index} * output_buckets;
+            for (size_t b = 0; b < output_buckets; ++b)
+                psqt[b] -= row[b];
         }
     };
     apply_psqt(halfka_psqt_weights_, halfka);
     apply_psqt(threat_psqt_weights_, threats);
-    vst1q_s32(result.psqt.data(), psqt_lo);
-    vst1q_s32(result.psqt.data() + 4, psqt_hi);
+    result.psqt = psqt;
 #else
     if (parent) {
         if (&result != parent)
@@ -769,14 +855,14 @@ void Model::ApplyDeltas(
     } else {
         Reset(result);
     }
-    for (size_t f = 0; f < halfka.added_size; ++f)
-        UpdateHalfKa(result, halfka.added[f], 1);
-    for (size_t f = 0; f < halfka.removed_size; ++f)
-        UpdateHalfKa(result, halfka.removed[f], -1);
-    for (size_t f = 0; f < threats.added_size; ++f)
-        UpdateThreat(result, threats.added[f], 1);
-    for (size_t f = 0; f < threats.removed_size; ++f)
-        UpdateThreat(result, threats.removed[f], -1);
+    for (const FeatureIndex index : halfka.added)
+        UpdateHalfKa(result, index, 1);
+    for (const FeatureIndex index : halfka.removed)
+        UpdateHalfKa(result, index, -1);
+    for (const FeatureIndex index : threats.added)
+        UpdateThreat(result, index, 1);
+    for (const FeatureIndex index : threats.removed)
+        UpdateThreat(result, index, -1);
 #endif
 }
 
@@ -840,10 +926,10 @@ template void Model::UpdateThreat(Accumulator<hidden_size> &, FeatureIndex, int)
 template void Model::UpdateThreat(Accumulator<hidden_size_1536> &, FeatureIndex, int) const;
 template void Model::ApplyDeltas(
     const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
-    const FeatureDeltaList &, const FeatureDeltaList &) const;
+    DeltaView, DeltaView) const;
 template void Model::ApplyDeltas(
     const Accumulator<hidden_size_1536> *, Accumulator<hidden_size_1536> &,
-    const FeatureDeltaList &, const FeatureDeltaList &) const;
+    DeltaView, DeltaView) const;
 template NetworkOutput Model::Evaluate(
     const std::array<Accumulator<hidden_size>, 2> &, const enyo::Board &) const;
 template NetworkOutput Model::Evaluate(

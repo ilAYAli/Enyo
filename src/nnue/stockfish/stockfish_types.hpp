@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace NNUE::Stockfish {
 
@@ -49,6 +50,35 @@ struct FeatureList {
     void sort() {
         std::sort(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(size));
     }
+};
+
+// One node's feature changes. Only [0, *_size) is ever read, so the arrays
+// are left uninitialised: zeroing them costs stores on every update.
+template<size_t Capacity>
+struct DeltaList {
+    std::array<FeatureIndex, Capacity> added;
+    std::array<FeatureIndex, Capacity> removed;
+    size_t added_size = 0;
+    size_t removed_size = 0;
+
+    void add(FeatureIndex index) {
+        assert(added_size < Capacity);
+        added[added_size++] = index;
+    }
+    void remove(FeatureIndex index) {
+        assert(removed_size < Capacity);
+        removed[removed_size++] = index;
+    }
+};
+
+struct DeltaView {
+    std::span<const FeatureIndex> added;
+    std::span<const FeatureIndex> removed;
+
+    template<size_t Capacity>
+    DeltaView(const DeltaList<Capacity> & list)
+        : added(list.added.data(), list.added_size), removed(list.removed.data(), list.removed_size)
+    {}
 };
 
 } // namespace NNUE::Stockfish

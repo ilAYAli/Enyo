@@ -1,10 +1,10 @@
 #pragma once
 
-// Move-driven update of a sorted threat-feature list, shared by the FullThreats
-// and LegacyFullThreats feature sets. `board` is the position after the move.
+// Move-driven threat-feature changes, shared by the FullThreats and
+// LegacyFullThreats feature sets. `board` is the position after the move.
 // Only attackers on a changed square, or able to reach one, can gain or lose a
 // feature, so only they are re-enumerated before and after the move; the
-// difference is applied to the sorted list in place and reported in `deltas`.
+// difference is reported in `deltas`, each list sorted.
 //
 // Rules supplies the feature set's contract:
 //   static bool IsTarget(enyo::PieceType attacker, enyo::PieceType attacked);
@@ -36,22 +36,6 @@ struct PieceOnSquare {
     enyo::PieceType type = enyo::no_piece_type;
 
     explicit operator bool() const { return type != enyo::no_piece_type; }
-};
-
-// Unlike FeatureList, local deltas do not need their backing arrays cleared.
-// Keeping this trivial avoids zeroing 2 KB on every accumulator update.
-struct IncrementalFeatures {
-    FeatureIndex values[FullThreats::max_active_features];
-    size_t size;
-
-    void push(FeatureIndex index) {
-        assert(size < FullThreats::max_active_features);
-        values[size++] = index;
-    }
-
-    void sort() {
-        std::sort(values, values + size);
-    }
 };
 
 // RayBeyond()[from][through]: `through` and every square past it on the
@@ -97,9 +81,7 @@ void UpdateThreatsIncrementally(
     enyo::Move move,
     enyo::PieceType captured_piece,
     enyo::square_t captured_square,
-    const std::array<FeatureIndex *, 2> current_values,
-    const std::array<size_t *, 2> current_sizes,
-    std::array<FullThreats::IncrementalDelta, 2> & deltas)
+    const std::array<FullThreats::IncrementalDelta *, 2> deltas)
 {
     // The move is replayed as single-piece steps, Stockfish style: each
     // removal or placement changes only the piece's own threats, the threats
@@ -153,33 +135,21 @@ void UpdateThreatsIncrementally(
         ToStockfishSquare(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::black][enyo::king]))),
     };
 
-    std::array<IncrementalFeatures, 2> removed;
-    std::array<IncrementalFeatures, 2> added;
-    for (int side = enyo::white; side <= enyo::black; ++side) {
-        removed[side].size = 0;
-        added[side].size = 0;
+    for (auto * delta : deltas) {
+        delta->removed_size = 0;
+        delta->added_size = 0;
     }
 
     const auto occupied = [&] { return by_color[enyo::white] | by_color[enyo::black]; };
     const auto color_at = [&](enyo::square_t sq) {
         return (by_color[enyo::black] >> sq) & 1 ? enyo::black : enyo::white;
     };
-    const auto is_slider = [](enyo::PieceType type) {
-        return type == enyo::bishop || type == enyo::rook || type == enyo::queen;
-    };
-    const auto slider_attacks = [](enyo::PieceType type, enyo::square_t sq, uint64_t occ) {
-        if (type == enyo::bishop)
-            return enyo::get_bishop_attacks(sq, occ);
-        if (type == enyo::rook)
-            return enyo::get_rook_attacks(sq, occ);
-        return enyo::get_bishop_attacks(sq, occ) | enyo::get_rook_attacks(sq, occ);
-    };
 
     // A feature from (attacker on `from`) onto (target on `to`), if it counts.
     const auto emit = [&](enyo::Color attacker_color, enyo::PieceType attacker,
                           enyo::square_t from, enyo::Color target_color,
                           enyo::PieceType target, enyo::square_t to, bool push,
-                          std::array<IncrementalFeatures, 2> & out) {
+                          bool adding) {
         if (attacker == enyo::king || target == enyo::king || target == enyo::no_piece_type)
             return;
         if (push ? !Rules::pawn_push || target != enyo::pawn
@@ -192,7 +162,7 @@ void UpdateThreatsIncrementally(
                 static_cast<enyo::Color>(side), attacker_sf, from ^ 7, to ^ 7,
                 target_sf, king_square[side]);
             if (index < Rules::dimensions)
-                out[side].push(index);
+                adding ? deltas[side]->add(index) : deltas[side]->remove(index);
         }
     };
 
@@ -202,7 +172,7 @@ void UpdateThreatsIncrementally(
     };
 
     // Every feature of the piece on `sq` onto other pieces.
-    const auto own_features = [&](enyo::square_t sq, std::array<IncrementalFeatures, 2> & out) {
+    const auto own_features = [&](enyo::square_t sq, bool adding) {
         const enyo::Color color = color_at(sq);
         const enyo::PieceType type = type_at[sq];
         if (type == enyo::king)
@@ -222,22 +192,23 @@ void UpdateThreatsIncrementally(
             if constexpr (Rules::pawn_push) {
                 if ((occ >> forward) & 1)
                     emit(color, type, sq, color_at(static_cast<enyo::square_t>(forward)),
-                         type_at[forward], static_cast<enyo::square_t>(forward), true, out);
+                         type_at[forward], static_cast<enyo::square_t>(forward), true, adding);
             }
         } else if (type == enyo::knight) {
             targets = enyo::knight_attack_table[sq];
         } else {
-            targets = slider_attacks(type, sq, occ);
+            targets = (type == enyo::rook ? 0 : enyo::get_bishop_attacks(sq, occ))
+                | (type == enyo::bishop ? 0 : enyo::get_rook_attacks(sq, occ));
         }
         targets &= occ;
         while (targets) {
             const auto to = static_cast<enyo::square_t>(enyo::pop_lsb(targets));
-            emit(color, type, sq, color_at(to), type_at[to], to, false, out);
+            emit(color, type, sq, color_at(to), type_at[to], to, false, adding);
         }
     };
 
     // Every feature of other pieces onto the piece on `sq`.
-    const auto features_onto = [&](enyo::square_t sq, std::array<IncrementalFeatures, 2> & out) {
+    const auto features_onto = [&](enyo::square_t sq, bool adding) {
         const enyo::Color color = color_at(sq);
         const enyo::PieceType type = type_at[sq];
         if (type == enyo::king)
@@ -257,9 +228,9 @@ void UpdateThreatsIncrementally(
                     continue;
                 if (df == 0) {
                     if constexpr (Rules::pawn_push)
-                        emit(side, enyo::pawn, from, color, type, sq, true, out);
+                        emit(side, enyo::pawn, from, color, type, sq, true, adding);
                 } else {
-                    emit(side, enyo::pawn, from, color, type, sq, false, out);
+                    emit(side, enyo::pawn, from, color, type, sq, false, adding);
                 }
             }
         }
@@ -267,14 +238,21 @@ void UpdateThreatsIncrementally(
         while (knights) {
             const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(knights));
             if (type_at[from] == enyo::knight)
-                emit(color_at(from), enyo::knight, from, color, type, sq, false, out);
+                emit(color_at(from), enyo::knight, from, color, type, sq, false, adding);
         }
-        uint64_t sliders = (enyo::get_bishop_attacks(sq, occ) | enyo::get_rook_attacks(sq, occ)) & occ;
-        while (sliders) {
-            const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(sliders));
+        // A piece seen along a line from `sq` attacks it when it moves along
+        // such lines.
+        for (uint64_t diagonal = enyo::get_bishop_attacks(sq, occ) & occ; diagonal;) {
+            const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(diagonal));
             const enyo::PieceType attacker = type_at[from];
-            if (is_slider(attacker) && ((slider_attacks(attacker, from, occ) >> sq) & 1))
-                emit(color_at(from), attacker, from, color, type, sq, false, out);
+            if (attacker == enyo::bishop || attacker == enyo::queen)
+                emit(color_at(from), attacker, from, color, type, sq, false, adding);
+        }
+        for (uint64_t straight = enyo::get_rook_attacks(sq, occ) & occ; straight;) {
+            const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(straight));
+            const enyo::PieceType attacker = type_at[from];
+            if (attacker == enyo::rook || attacker == enyo::queen)
+                emit(color_at(from), attacker, from, color, type, sq, false, adding);
         }
     };
 
@@ -282,35 +260,37 @@ void UpdateThreatsIncrementally(
     // `sq` is empty. `opening`: the ray opens (feature onto the blocker added).
     const auto ray_through = [&](enyo::square_t sq, bool opening) {
         const uint64_t occ = occupied();                 // `sq` currently empty
-        const uint64_t occ_with = occ | (uint64_t{1} << sq);
         const auto & beyond = RayBeyond();
-        uint64_t sliders = (enyo::get_bishop_attacks(sq, occ) | enyo::get_rook_attacks(sq, occ)) & occ;
-        while (sliders) {
-            const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(sliders));
-            const enyo::PieceType attacker = type_at[from];
-            if (!is_slider(attacker) || !((slider_attacks(attacker, from, occ_with) >> sq) & 1))
-                continue;
-            const uint64_t blocker = slider_attacks(attacker, from, occ)
-                & beyond[from][sq] & ~(uint64_t{1} << sq) & occ;
-            if (!blocker)
-                continue;
-            const auto to = static_cast<enyo::square_t>(enyo::lsb(blocker));
-            emit(color_at(from), attacker, from, color_at(to), type_at[to], to, false,
-                 opening ? added : removed);
-        }
+        // The sliders among what `sq` sees along one line type, and the first
+        // piece past `sq` on the far side of each.
+        const auto through = [&](uint64_t line, enyo::PieceType slider) {
+            for (uint64_t sliders = line & occ; sliders;) {
+                const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(sliders));
+                const enyo::PieceType attacker = type_at[from];
+                if (attacker != slider && attacker != enyo::queen)
+                    continue;
+                const uint64_t blocker = line & beyond[from][sq] & occ;
+                if (!blocker)
+                    continue;
+                const auto to = static_cast<enyo::square_t>(enyo::lsb(blocker));
+                emit(color_at(from), attacker, from, color_at(to), type_at[to], to, false, opening);
+            }
+        };
+        through(enyo::get_bishop_attacks(sq, occ), enyo::bishop);
+        through(enyo::get_rook_attacks(sq, occ), enyo::rook);
     };
 
     const auto remove_piece = [&](enyo::square_t sq) {
-        own_features(sq, removed);
-        features_onto(sq, removed);
+        own_features(sq, false);
+        features_onto(sq, false);
         clear(sq);
         ray_through(sq, true);
     };
     const auto add_piece = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
         ray_through(sq, false);
         put(sq, color, type);
-        own_features(sq, added);
-        features_onto(sq, added);
+        own_features(sq, true);
+        features_onto(sq, true);
     };
 
     if (capture)
@@ -322,52 +302,28 @@ void UpdateThreatsIncrementally(
     }
     add_piece(dst, mover, arrived);
 
-    for (int side = enyo::white; side <= enyo::black; ++side) {
-        auto & gone = removed[side];
-        auto & come = added[side];
-        SortSmall(gone.values, gone.size);
-        SortSmall(come.values, come.size);
-        auto & delta = deltas[side];
-        delta.removed_size = 0;
-        delta.added_size = 0;
+    // A feature removed and re-added in the same move is no change.
+    for (auto * delta_list : deltas) {
+        auto & delta = *delta_list;
+        SortSmall(delta.removed.data(), delta.removed_size);
+        SortSmall(delta.added.data(), delta.added_size);
         size_t g = 0;
         size_t c = 0;
-        while (g < gone.size || c < come.size) {
-            if (c == come.size || (g < gone.size && gone.values[g] < come.values[c]))
-                delta.removed[delta.removed_size++] = gone.values[g++];
-            else if (g == gone.size || come.values[c] < gone.values[g])
-                delta.added[delta.added_size++] = come.values[c++];
+        size_t kept_removed = 0;
+        size_t kept_added = 0;
+        while (g < delta.removed_size || c < delta.added_size) {
+            if (c == delta.added_size
+                || (g < delta.removed_size && delta.removed[g] < delta.added[c]))
+                delta.removed[kept_removed++] = delta.removed[g++];
+            else if (g == delta.removed_size || delta.added[c] < delta.removed[g])
+                delta.added[kept_added++] = delta.added[c++];
             else {
-                ++g;   // removed and re-added in the same move: no change
+                ++g;
                 ++c;
             }
         }
-        if (delta.removed_size == 0 && delta.added_size == 0)
-            continue;
-
-        // One pass: (list - removed) + added, all three sorted.
-        auto * values = current_values[side];
-        size_t & size = *current_sizes[side];
-        FeatureIndex source[FullThreats::max_active_features];
-        std::memcpy(source, values, size * sizeof(FeatureIndex));
-        size_t read = 0;
-        size_t r = 0;
-        size_t a = 0;
-        size_t write = 0;
-        while (read < size || a < delta.added_size) {
-            if (read < size && r < delta.removed_size && source[read] == delta.removed[r]) {
-                ++read;
-                ++r;
-            } else if (a < delta.added_size
-                       && (read == size || delta.added[a] < source[read])) {
-                assert(write < FullThreats::max_active_features);
-                values[write++] = delta.added[a++];
-            } else {
-                values[write++] = source[read++];
-            }
-        }
-        assert(r == delta.removed_size);
-        size = write;
+        delta.removed_size = kept_removed;
+        delta.added_size = kept_added;
     }
 }
 
