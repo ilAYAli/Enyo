@@ -3,6 +3,7 @@
 #include "search.hpp"
 #include <chrono>
 #include <algorithm>
+#include <cassert>
 #include <thread>
 #include <iostream>
 #include <iterator>
@@ -802,8 +803,14 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
 }
 
 template <Color Us, NodeType NT>
-Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
+Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, bool cut_node)
 {
+    // cut_node: this null-window node is expected to fail high. Children
+    // alternate: reduced LMR searches are cut nodes, full-depth null-window
+    // searches, null move and probcut flip the flag, singular verification
+    // keeps it, PV searches clear it.
+    assert(!(NT != NodeType::NonPV && cut_node));
+
     if (ss->ply < MAX_PLY)
         worker.pvline.setlen(ss->ply);
 
@@ -1101,7 +1108,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
                   + std::min(Value(3), (ss->eval - beta) / cfgmgr.nmp_eval_div);
             worker.si.nnue.push(b);
             apply_null_move<Us>(b);
-            auto nullscore = -negamax<Them, NodeType::NonPV>(depth -R, worker, ss + 1, -beta, -beta + 1);
+            auto nullscore = -negamax<Them, NodeType::NonPV>(depth -R, worker, ss + 1, -beta, -beta + 1, !cut_node);
             ss->move = Move{};
             revert_null_move<Us>(b);
             worker.si.nnue.pop();
@@ -1151,7 +1158,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta)
                         worker,
                         ss + 1,
                         -probcut_beta,
-                        -probcut_beta + 1);
+                        -probcut_beta + 1,
+                        !cut_node);
                 }
 
                 revert_move<Us, true, true>(b, &worker.si.nnue);
@@ -1375,7 +1383,7 @@ moves_loop:
 
             ss->excluded_move = move;
             const Value singular_value = negamax<Us, NodeType::NonPV>(
-                singular_depth, worker, ss, singular_beta - 1, singular_beta);
+                singular_depth, worker, ss, singular_beta - 1, singular_beta, cut_node);
             ss->excluded_move = Move{};
             ss->move_count = saved_move_count;
             ss->move = move;
@@ -1479,7 +1487,7 @@ moves_loop:
                     return Value::draw;
                 }
 
-                value = -negamax<Them, NodeType::NonPV>(R, worker, ss + 1, -alpha -1, -alpha);
+                value = -negamax<Them, NodeType::NonPV>(R, worker, ss + 1, -alpha -1, -alpha, true);
 
                 do_fullsearch = value > alpha && R < new_depth;
             } else {
@@ -1492,7 +1500,7 @@ moves_loop:
                     return Value::draw;
                 }
 
-                value = -negamax<Them, NodeType::NonPV>(new_depth, worker, ss + 1, -alpha -1, -alpha);
+                value = -negamax<Them, NodeType::NonPV>(new_depth, worker, ss + 1, -alpha -1, -alpha, !cut_node);
             }
 
             // PVS: Principal Variation Search
@@ -1502,7 +1510,7 @@ moves_loop:
                     return Value::draw;
                 }
 
-                value = -negamax<Them, NodeType::PV>(new_depth, worker, ss + 1, -beta, -alpha);
+                value = -negamax<Them, NodeType::PV>(new_depth, worker, ss + 1, -beta, -alpha, false);
                 child_pv_valid = true;
             }
         }
@@ -1650,7 +1658,7 @@ Value aspiration_window(Value prev_eval, int depth, Worker & worker, Stack * ss)
     constexpr Value infinite = Value::infinite;
     constexpr Value mate_value = Value::mate;
     if (depth < cfgmgr.asp_depth || std::abs(prev_eval) >= mate_value / 2) {
-        return negamax<Us, NodeType::Root>(depth, worker, ss, -infinite, infinite);
+        return negamax<Us, NodeType::Root>(depth, worker, ss, -infinite, infinite, false);
     }
 
     Value alpha = prev_eval - initial_delta;
@@ -1659,7 +1667,7 @@ Value aspiration_window(Value prev_eval, int depth, Worker & worker, Stack * ss)
     Value score = Value::draw;
 
     while (true) {
-        score = negamax<Us, NodeType::Root>(depth, worker, ss, alpha, beta);
+        score = negamax<Us, NodeType::Root>(depth, worker, ss, alpha, beta, false);
 
         if (thread::pool.stop.load(std::memory_order_relaxed)) {
             return Value::draw;

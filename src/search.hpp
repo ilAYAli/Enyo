@@ -197,7 +197,10 @@ Value negamax(
     Worker &,
     Stack *,
     Value alpha = static_cast<Value>(-Value::infinite),
-    Value beta = Value::infinite
+    Value beta = Value::infinite,
+    // Expected cut node: a null-window node whose parent expects it to
+    // fail high. Never set on PV or root nodes.
+    bool cut_node = false
 );
 
 template <Color Us, NodeType node>
