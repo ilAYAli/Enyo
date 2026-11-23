@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <limits>
+#include <utility>
 
 #include "board.hpp"
 #include "search.hpp"
@@ -67,7 +69,7 @@ struct PrioritizedMoves {
         picked = 0;
         best_score = std::numeric_limits<int>::min();
         best_is_unique = false;
-        sorted = false;
+        tail_sorted = false;
     }
 
     void add(Move move, int score) {
@@ -83,27 +85,44 @@ struct PrioritizedMoves {
         ++size;
     }
 
+    // Strict total order: higher score first, ties to the earlier generated
+    // move. Every pick below yields exactly the sequence a full sort would.
+    static bool better(const Entry & lhs, const Entry & rhs) {
+        return lhs.score != rhs.score ? lhs.score > rhs.score : lhs.order < rhs.order;
+    }
+
+    // Most nodes cut off after the first few moves, so pick the best
+    // remaining entry on demand and only sort the tail once a node keeps
+    // going (selection is O(n) per pick; a full sort up front was ~5% of
+    // search time).
     Move next() {
         if (picked == size)
             return Move {};
 
-        // Keep the original input untouched so a later fallback sort retains
-        // its exact tie order. A unique maximum is first under either path.
         if (picked == 0 && best_is_unique) {
-            ++picked;
-            return entries[best_index].move;
+            std::swap(entries[0], entries[best_index]);
+            return entries[picked++].move;
         }
 
-        sort();
+        if (picked < selection_picks) {
+            std::size_t best = picked;
+            for (std::size_t i = picked + 1; i < size; ++i)
+                if (better(entries[i], entries[best]))
+                    best = i;
+            std::swap(entries[picked], entries[best]);
+            return entries[picked++].move;
+        }
+
+        if (!tail_sorted) {
+            std::sort(entries.begin() + static_cast<std::ptrdiff_t>(picked),
+                      entries.begin() + static_cast<std::ptrdiff_t>(size), better);
+            tail_sorted = true;
+        }
         return entries[picked++].move;
     }
 
     Move operator[](std::size_t index) const {
         assert(index < picked);
-        if (!sorted) {
-            assert(index == 0 && best_is_unique);
-            return entries[best_index].move;
-        }
         return entries[index].move;
     }
 
@@ -112,21 +131,7 @@ struct PrioritizedMoves {
     }
 
 private:
-    void sort() {
-        if (sorted)
-            return;
-
-        std::ranges::sort(
-            entries.begin(),
-            entries.begin() + static_cast<std::ptrdiff_t>(size),
-            // std::sort leaves equal scores in an implementation-defined
-            // order, so libc++ (macOS) and libstdc++ (Linux) searched
-            // different trees. Ties go to the earlier generated move.
-            [](const Entry & lhs, const Entry & rhs) {
-                return lhs.score != rhs.score ? lhs.score > rhs.score : lhs.order < rhs.order;
-            });
-        sorted = true;
-    }
+    static constexpr std::size_t selection_picks = 4;
 
     std::array<Entry, MAX_MOVES> entries;
     std::size_t size = 0;
@@ -134,7 +139,7 @@ private:
     std::size_t best_index = 0;
     int best_score = std::numeric_limits<int>::min();
     bool best_is_unique = false;
-    bool sorted = false;
+    bool tail_sorted = false;
 };
 
 template <Color Us, SearchType ST>

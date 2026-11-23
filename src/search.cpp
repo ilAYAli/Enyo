@@ -94,13 +94,33 @@ bool low_material_check_net(Board const & b)
         && (b.pt_bb[Us][queen] | b.pt_bb[Us][rook]);
 }
 
+// Whether `move` checks the opponent, from bitboards: our attackers after
+// the move (moved or promoted piece on its new square, discovered sliders
+// through the vacated square) against their king. Castling and en passant
+// are rare and keep the exact make/unmake test.
 template <Color Us>
 bool move_gives_check(Board & b, NNUE::Net * nnue, Move move)
 {
-    apply_move<Us, true, true>(b, move, nnue);
-    const bool gives_check = is_check<~Us>(b);
-    revert_move<Us, true, true>(b, nnue);
-    return gives_check;
+    if (move.flags() & (Move::Flags::castle | Move::Flags::enpassant)) {
+        apply_move<Us, true, true>(b, move, nnue);
+        const bool gives_check = is_check<~Us>(b);
+        revert_move<Us, true, true>(b, nnue);
+        return gives_check;
+    }
+
+    const square_t ksq = lsb(b.pt_bb[~Us][king]);
+    const bitboard_t from = 1ULL << move.src_sq();
+    const bitboard_t to = 1ULL << move.dst_sq();
+    const PieceType moved = (move.flags() & Move::Flags::promote) ? move.promo_piece() : move.src_piece();
+    const auto ours = [&](PieceType pt) {
+        return (b.pt_bb[Us][pt] & ~from) | (pt == moved ? to : 0);
+    };
+    const bitboard_t occupied = ((b.color_bb[white] | b.color_bb[black]) & ~from) | to;
+
+    return (ours(pawn) & pawn_attack_table[Us][ksq])
+        || (ours(knight) & knight_attack_table[ksq])
+        || (get_bishop_attacks(ksq, occupied) & (ours(bishop) | ours(queen)))
+        || (get_rook_attacks(ksq, occupied) & (ours(rook) | ours(queen)));
 }
 
 const char* tablebase_verdict(syzygy::Status status)
