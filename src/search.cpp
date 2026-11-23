@@ -1462,6 +1462,12 @@ moves_loop:
                 // stored with the was_pv bit set, the probe surfaces it
                 // into ss->ttPv, and we lighten LMR by one ply here.
                 R -= ss->ttPv;
+                // Expected cut node: one move should refute it, so late
+                // moves get much less effort. Less so on a former PV
+                // position whose TT entry is deep enough to trust.
+                if (cut_node)
+                    R += cfgmgr.lmr_cut_node
+                       - (ss->ttPv && ss->tthit && tte->depth >= depth);
                 if (is_quiet) {
                     // Full quiet-stat sum (butterfly + cmh + fmh), the same
                     // signals move ordering uses; divisor doubled since the

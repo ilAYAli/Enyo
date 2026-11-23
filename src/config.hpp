@@ -139,6 +139,8 @@ public:
     int se_double_margin = 32;
     int se_double_cap = 4;
     int lmr_cutoff_cnt = 4;
+    // Extra LMR plies at expected cut nodes.
+    int lmr_cut_node = 2;
     int lmr_hist_div = 6970;
     int hist_bonus_cap = 1712;
     int hist_bonus_scale = 33;
@@ -261,6 +263,7 @@ public:
             concat("se_double_margin", "spin", se_double_margin, int(5), int(300)) +
             concat("se_double_cap", "spin", se_double_cap, int(0), int(16)) +
             concat("lmr_cutoff_cnt", "spin", lmr_cutoff_cnt, int(1), int(10)) +
+            concat("lmr_cut_node", "spin", lmr_cut_node, int(0), int(4)) +
             concat("lmr_hist_div", "spin", lmr_hist_div, int(1024), int(65536)) +
             concat("hist_bonus_cap", "spin", hist_bonus_cap, int(256), int(8192)) +
             concat("hist_bonus_scale", "spin", hist_bonus_scale, int(4), int(128)) +
@@ -367,6 +370,8 @@ public:
             se_double_cap = std::max(0, std::stoi(value));
         else if (lc == "lmr_cutoff_cnt")
             lmr_cutoff_cnt = std::max(1, std::stoi(value));
+        else if (lc == "lmr_cut_node")
+            lmr_cut_node = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "lmr_hist_div")
             lmr_hist_div = std::max(1024, std::stoi(value));
         else if (lc == "hist_bonus_cap")
