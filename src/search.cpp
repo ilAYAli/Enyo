@@ -1579,17 +1579,6 @@ moves_loop:
                         }
                     }
 
-                    // Capture history: reward the refuting capture and
-                    // penalise the captures searched before it, whatever
-                    // kind of move produced the cutoff.
-                    if (is_capture)
-                        update_history_score(worker.capture_history_entry(Us, move), bonus);
-                    for (int i = 0; i < ss->move_count - 1; ++i) {
-                        const auto prev = mp[static_cast<size_t>(i)];
-                        if (prev.dst_piece() != no_piece_type)
-                            update_history_score(worker.capture_history_entry(Us, prev), -bonus / 2);
-                    }
-
                     // A singular verification search must not overwrite
                     // the entry it is verifying with its reduced-depth,
                     // offset-window result.

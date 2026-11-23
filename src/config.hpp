@@ -142,9 +142,6 @@ public:
     int lmr_hist_div = 6970;
     int hist_bonus_cap = 1712;
     int hist_bonus_scale = 33;
-    // Capture ordering adds capture_history / caphist_div to MVV-LVA,
-    // whose victim tiers are 1000 apart.
-    int caphist_div = 8;
     int asp_delta = 16;
     int asp_depth = 5;
     // Node-fraction time management: once an iteration reaches
@@ -267,7 +264,6 @@ public:
             concat("lmr_hist_div", "spin", lmr_hist_div, int(1024), int(65536)) +
             concat("hist_bonus_cap", "spin", hist_bonus_cap, int(256), int(8192)) +
             concat("hist_bonus_scale", "spin", hist_bonus_scale, int(4), int(128)) +
-            concat("caphist_div", "spin", caphist_div, int(1), int(64)) +
             concat("asp_delta", "spin", asp_delta, int(4), int(100)) +
             concat("asp_depth", "spin", asp_depth, int(1), int(12)) +
             concat("node_tm_depth_gate", "spin", node_tm_depth_gate, int(1), int(30)) +
@@ -377,8 +373,6 @@ public:
             hist_bonus_cap = std::max(256, std::stoi(value));
         else if (lc == "hist_bonus_scale")
             hist_bonus_scale = std::max(4, std::stoi(value));
-        else if (lc == "caphist_div")
-            caphist_div = std::clamp(std::stoi(value), 1, 64);
         else if (lc == "asp_delta")
             asp_delta = std::max(4, std::stoi(value));
         else if (lc == "asp_depth")
