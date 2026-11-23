@@ -42,10 +42,12 @@ uint64_t mix_corr_key(uint64_t key, uint64_t bitboard, uint64_t salt)
 // tables: the pawn structure of both sides, and each colour's pieces on
 // their own. Eval error tied to a pawn skeleton or to one side's piece
 // placement is then learned separately and recognised again when the rest
-// of the board differs.
+// of the board differs. The move that led to the position (piece, to)
+// keys a third table; a null move or the game start leaves it unused.
 struct CorrIndex {
     size_t pawn;
     std::array<size_t, color_nb> nonpawn;
+    Move prev_move;
 };
 
 CorrIndex corr_index(const Board & b)
@@ -62,6 +64,7 @@ CorrIndex corr_index(const Board & b)
         key = mix_corr_key(key, b.pt_bb[c][king],   0x2545F4914F6CDD1DULL);
         index.nonpawn[c] = (key ^ (key >> 32)) & (Worker::corr_size - 1);
     }
+    index.prev_move = b.histply > 0 ? b.history[b.histply - 1].move : Move{};
     return index;
 }
 
@@ -69,9 +72,12 @@ CorrIndex corr_index(const Board & b)
 int corr_history_adjustment(const Worker & worker, Color us, const CorrIndex & index)
 {
     const auto stm = static_cast<size_t>(us);
-    const int sum = 2 * worker.pawn_corr_history[stm][index.pawn]
+    int sum = 2 * worker.pawn_corr_history[stm][index.pawn]
         + worker.nonpawn_corr_history[stm][white][index.nonpawn[white]]
         + worker.nonpawn_corr_history[stm][black][index.nonpawn[black]];
+    if (index.prev_move)
+        sum += worker.cont_corr_history[stm][static_cast<size_t>(index.prev_move.src_piece())]
+            [index.prev_move.dst_sq()];
     return sum / cfgmgr.corr_hist_div;
 }
 
@@ -1231,6 +1237,11 @@ moves_loop:
         for (const Color c : {white, black})
             update_history_score(
                 worker.nonpawn_corr_history[Us][c][corr_idx.nonpawn[c]], bonus);
+        if (corr_idx.prev_move)
+            update_history_score(
+                worker.cont_corr_history[Us][static_cast<size_t>(corr_idx.prev_move.src_piece())]
+                    [corr_idx.prev_move.dst_sq()],
+                bonus);
     };
 
     while (const auto move = mp.next()) {

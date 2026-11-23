@@ -182,6 +182,8 @@ struct Worker {
     // colour, so a configuration on one wing is recognised whatever the
     // other side's pieces are doing.
     std::array<std::array<std::array<int16_t, corr_size>, color_nb>, color_nb> nonpawn_corr_history{};
+    // Keyed by the move that led here (piece, destination).
+    std::array<std::array<std::array<int16_t, square_nb>, piece_type_nb>, color_nb> cont_corr_history{};
     int id { };
 };
 

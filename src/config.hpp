@@ -86,8 +86,8 @@ public:
     // it weakens the decay; at 10000 it is effectively off.
     int rule50_eval_scale = 200;
     // Divisor of the static-eval correction: (2 * pawn + white non-pawn +
-    // black non-pawn) / corr_hist_div. At 512 the pawn table reads at 1/256
-    // and each non-pawn table at 1/512.
+    // black non-pawn + previous move) / corr_hist_div. At 512 the pawn table
+    // reads at 1/256 and each other table at 1/512.
     int corr_hist_div = 511;
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
