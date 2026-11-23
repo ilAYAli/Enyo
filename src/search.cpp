@@ -1049,8 +1049,14 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         );
     }
 
-    // IIR: Internal Iterative Reductions
-    if (depth >= 3 && !ss->tthit)
+    // IIR: Internal Iterative Reductions. An expected cut node with no TT
+    // move, or only an upper bound, has nothing to cut with; search it
+    // shallower (two plies without a move, one with an upper-bound move).
+    if (cut_node
+        && depth >= cfgmgr.iir_cut_depth
+        && (!tt_move || tt::bound_of(tte->flag) == tt::type::UpperBound))
+        depth -= 1 + !tt_move;
+    else if (depth >= 3 && !ss->tthit)
         depth--;
 
     // razoring:
