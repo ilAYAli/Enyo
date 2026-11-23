@@ -18,28 +18,33 @@ namespace NNUE::Stockfish {
 
 using ThreatFeatures = FeatureList<FullThreats::max_active_features>;
 
-struct PerspectiveAccumulator {
-    alignas(64) std::array<int16_t, hidden_size> values{};
+template<size_t Hidden>
+struct Accumulator {
+    alignas(64) std::array<int16_t, Hidden> values{};
     std::array<int32_t, output_buckets> psqt{};
 };
+
+using PerspectiveAccumulator = Accumulator<hidden_size>;
 
 struct NetworkOutput {
     int psqt = 0;
     int positional = 0;
 };
 
-// fc0 has Fc0Out outputs, the last two also feeding the output directly
-// (fc0[Fc0Out - 2] - fc0[Fc0Out - 1]); fc1 reads [sqr(fc0), crelu(fc0)] and
-// fc2 reads fc1's input followed by [sqr(fc1), crelu(fc1)].
-template<size_t Fc0Out>
+// fc0 reads the Hidden transformed values and has Fc0Out outputs, the last
+// two also feeding the output directly (fc0[Fc0Out - 2] - fc0[Fc0Out - 1]);
+// fc1 reads [sqr(fc0), crelu(fc0)] and fc2 reads fc1's input followed by
+// [sqr(fc1), crelu(fc1)].
+template<size_t Fc0Out, size_t Hidden = hidden_size>
 struct BasicLayerStack {
+    static constexpr size_t hidden = Hidden;
     static constexpr size_t fc0_out = Fc0Out;
     static constexpr size_t fc1_in = 2 * Fc0Out;
     static constexpr size_t fc1_out = 32;
     static constexpr size_t fc2_in = fc1_in + 2 * fc1_out;
 
     std::array<int32_t, fc0_out> fc0_biases{};
-    alignas(64) std::array<int8_t, fc0_out * hidden_size> fc0_weights_sparse{};
+    alignas(64) std::array<int8_t, fc0_out * Hidden> fc0_weights_sparse{};
     std::array<int32_t, fc1_out> fc1_biases{};
     std::array<int8_t, fc1_out * fc1_in> fc1_weights{};
     int32_t fc2_bias = 0;
@@ -50,12 +55,15 @@ struct BasicLayerStack {
 using LayerStack = BasicLayerStack<32>;
 // Architecture-26 fc0_out 64.
 using WideLayerStack = BasicLayerStack<64>;
+// Architecture-26 hidden 1536, fc0_out 32 and 64.
+using LayerStack1536 = BasicLayerStack<32, hidden_size_1536>;
+using WideLayerStack1536 = BasicLayerStack<64, hidden_size_1536>;
 
 // Stores fc0 weights given as [output][input] rows in the order AffineFc0
-// reads them. Instantiated for LayerStack and WideLayerStack.
-template<size_t Fc0Out>
+// reads them. Instantiated for the four layer stacks above.
+template<size_t Fc0Out, size_t Hidden>
 void SetFc0Weights(
-    BasicLayerStack<Fc0Out> & layer, std::span<const int8_t, Fc0Out * hidden_size> rows);
+    BasicLayerStack<Fc0Out, Hidden> & layer, std::span<const int8_t, Fc0Out * Hidden> rows);
 
 // What picks the layer stack and the PSQT bucket of a position.
 enum class BucketScheme : uint8_t {
@@ -95,14 +103,19 @@ public:
     LoadResult Load(const char * path);
     // The weights of a native architecture-26 net, after its layout block.
     // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
-    // fc0_out is 32 or 64 (LayerStack or WideLayerStack).
+    // hidden is 1024 or 1536, fc0_out 32 or 64.
     LoadResult LoadArchitecture26(
         KingInputs king_inputs,
+        size_t hidden,
         size_t fc0_out,
         BucketScheme bucket_scheme,
         std::span<const unsigned char> weights);
 
     KingInputs king_inputs() const { return king_inputs_; }
+    // Accumulator width: hidden_size, or hidden_size_1536 for such an
+    // architecture-26 net. The methods templated on Hidden must be called
+    // with this width.
+    size_t hidden() const { return hidden_; }
 
     void GetThreatFeatures(
         const enyo::Board & board,
@@ -121,20 +134,26 @@ public:
 
     bool uses_pawn_pairs() const;
 
-    void Reset(PerspectiveAccumulator & accumulator) const;
+    // Instantiated for hidden_size and hidden_size_1536.
+    template<size_t Hidden>
+    void Reset(Accumulator<Hidden> & accumulator) const;
+    template<size_t Hidden>
     void UpdateHalfKa(
-        PerspectiveAccumulator & accumulator, FeatureIndex index, int sign) const;
+        Accumulator<Hidden> & accumulator, FeatureIndex index, int sign) const;
+    template<size_t Hidden>
     void UpdateThreat(
-        PerspectiveAccumulator & accumulator, FeatureIndex index, int sign) const;
+        Accumulator<Hidden> & accumulator, FeatureIndex index, int sign) const;
     // Applies all of a node's row updates in one pass over the accumulator
     // (parent == nullptr starts from the bias row, i.e. a full refresh).
+    template<size_t Hidden>
     void ApplyDeltas(
-        const PerspectiveAccumulator * parent,
-        PerspectiveAccumulator & result,
+        const Accumulator<Hidden> * parent,
+        Accumulator<Hidden> & result,
         const FeatureDeltaList & halfka,
         const FeatureDeltaList & threats) const;
+    template<size_t Hidden>
     NetworkOutput Evaluate(
-        const std::array<PerspectiveAccumulator, 2> & accumulators,
+        const std::array<Accumulator<Hidden>, 2> & accumulators,
         const enyo::Board & board) const;
 
     const std::string & description() const { return description_; }
@@ -149,14 +168,19 @@ private:
         current_with_pairs,
     };
 
-    std::array<int16_t, hidden_size> biases_{};
+    // [0, hidden_) used.
+    std::array<int16_t, hidden_size_1536> biases_{};
     std::vector<int16_t> halfka_weights_;
     std::vector<int8_t> threat_weights_;
     std::vector<int32_t> halfka_psqt_weights_;
     std::vector<int32_t> threat_psqt_weights_;
     std::array<LayerStack, output_buckets> layers_{};
-    // Empty unless the net's fc0 is 64 wide; then these replace layers_.
+    // Empty unless the net's fc0 is 64 wide or its hidden 1536; then the
+    // one in use replaces layers_.
     std::vector<WideLayerStack> wide_layers_;
+    std::vector<LayerStack1536> layers_1536_;
+    std::vector<WideLayerStack1536> wide_layers_1536_;
+    size_t hidden_ = hidden_size;
     BucketScheme bucket_scheme_ = BucketScheme::piece_count;
     FeatureVariant feature_variant_ = FeatureVariant::legacy;
     KingInputs king_inputs_ = KingInputs::halfkav2_hm;

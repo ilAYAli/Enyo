@@ -16,13 +16,13 @@ inline constexpr size_t   NET_HEADER_SIZE = 40;
 
 // The block that opens an architecture-26 payload and says which network the
 // weights after it belong to. A layout loads when it is DEFAULT_LAYOUT with
-// any combination of input_set (INPUT_SET_*), fc0_out (FC0_OUT_*) and
-// bucket_scheme (BUCKET_SCHEME_*); the other values are reserved so a new
-// variant is a contained change.
+// any combination of input_set (INPUT_SET_*), hidden (HIDDEN_*), fc0_out
+// (FC0_OUT_*) and bucket_scheme (BUCKET_SCHEME_*); the other values are
+// reserved so a new variant is a contained change.
 struct NetLayout {
     uint32_t input_set;      // 0 HalfKAv2_hm as Stockfish; 1 Enyo HalfKA 32 king buckets x 12 planes
     uint32_t threats;        // 1 Stockfish FullThreats
-    uint32_t hidden;
+    uint32_t hidden;         // accumulator width per perspective: 1024 or 1536
     uint32_t psqt_buckets;
     uint32_t stacks;
     uint32_t fc0_out;        // 32 or 64, including the two passthrough outputs
@@ -37,6 +37,8 @@ inline constexpr NetLayout DEFAULT_LAYOUT{0, 1, 1024, 8, 8, 32, 32, 0};
 inline constexpr uint32_t  INPUT_SET_HALFKAV2_HM = 0;
 // Definition in nnue/enyo/enyo_halfka.hpp.
 inline constexpr uint32_t  INPUT_SET_ENYO_HALFKA = 1;
+inline constexpr uint32_t  HIDDEN_1024 = 1024;
+inline constexpr uint32_t  HIDDEN_1536 = 1536;
 inline constexpr uint32_t  FC0_OUT_32 = 32;
 inline constexpr uint32_t  FC0_OUT_64 = 64;
 // (pieces - 1) / 4, as Stockfish.

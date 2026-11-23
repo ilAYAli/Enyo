@@ -55,8 +55,9 @@ struct PerspectiveFeatures {
     ThreatFeatures threats;
 };
 
+template<size_t Hidden>
 struct PlyState {
-    std::array<PerspectiveAccumulator, 2> accumulators;
+    std::array<Accumulator<Hidden>, 2> accumulators;
     std::array<PerspectiveFeatures, 2> features;
     uint64_t hash = 0;
     uint64_t generation = 0;
@@ -101,8 +102,9 @@ void GetFeatures(
     }
 }
 
+template<size_t Hidden>
 void Refresh(
-    PlyState & state,
+    PlyState<Hidden> & state,
     const std::array<PerspectiveFeatures, 2> & features)
 {
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
@@ -112,14 +114,15 @@ void Refresh(
             halfka.add(features[perspective].halfka.values[i]);
         for (size_t i = 0; i < features[perspective].threats.size; ++i)
             threats.add(features[perspective].threats.values[i]);
-        active_model->ApplyDeltas(
+        active_model->ApplyDeltas<Hidden>(
             nullptr, state.accumulators[perspective], halfka, threats);
     }
 }
 
+template<size_t Hidden>
 void UpdateFromParent(
-    PlyState & state,
-    const PlyState & parent,
+    PlyState<Hidden> & state,
+    const PlyState<Hidden> & parent,
     const std::array<PerspectiveFeatures, 2> & features)
 {
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
@@ -181,8 +184,10 @@ void PatchFeatures(
 // orientation and HalfKA bucket, rewriting every feature of that perspective,
 // so it is left to the full path, as is a feature set without a move-driven
 // threat update. Returns false without touching `state` in those cases.
-template<KingInputs Inputs>
-bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState & parent) {
+template<KingInputs Inputs, size_t Hidden>
+bool UpdateFromMove(
+    const enyo::Board & board, PlyState<Hidden> & state, const PlyState<Hidden> & parent)
+{
     if (board.histply < 1)
         return false;
     const enyo::Move move = board.history[board.histply - 1].move;
@@ -285,7 +290,8 @@ bool UpdateFromMove(const enyo::Board & board, PlyState & state, const PlyState 
     return true;
 }
 
-uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState & root) {
+template<size_t Hidden>
+uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState<Hidden> & root) {
     if (board.histply >= 2)
         return board.history[board.histply - 2].hash;
     return root.hash;
@@ -318,13 +324,13 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
 
 // Brings plies[ply] up to date with `board`: from its parent when that holds
 // the previous position, from scratch otherwise.
-template<KingInputs Inputs>
-void Rebuild(std::vector<PlyState> & plies, const enyo::Board & board, size_t ply) {
-    PlyState & state = plies[ply];
+template<KingInputs Inputs, size_t Hidden>
+void Rebuild(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply) {
+    PlyState<Hidden> & state = plies[ply];
     bool updated = false;
     if (ply > 0) {
-        const PlyState & parent = plies[ply - 1];
-        const PlyState & root = plies[0];
+        const PlyState<Hidden> & parent = plies[ply - 1];
+        const PlyState<Hidden> & root = plies[0];
         if (parent.valid
             && parent.generation == model_generation
             && parent.hash == ExpectedParentHash(board, root)) {
@@ -347,10 +353,68 @@ void Rebuild(std::vector<PlyState> & plies, const enyo::Board & board, size_t pl
     state.eval_valid = false;
 }
 
+constexpr size_t initial_plies = 512;
+
+// Plies of the active net's accumulator width; a net of the other width
+// releases the stack it does not use.
+template<size_t Hidden, size_t Other>
+std::vector<PlyState<Hidden>> & PliesFor(
+    std::vector<PlyState<Hidden>> & plies, std::vector<PlyState<Other>> & other, size_t ply)
+{
+    if (ply >= plies.size()) {
+        plies.resize(std::max(ply + 1, initial_plies));
+        other = {};
+    }
+    return plies;
+}
+
+template<size_t Hidden>
+void PrepareIn(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply) {
+    const PlyState<Hidden> & state = plies[ply];
+    if (state.valid && state.generation == model_generation && state.hash == board.hash)
+        return;
+
+    if (active_model->king_inputs() == KingInputs::halfkav2_hm)
+        Rebuild<KingInputs::halfkav2_hm>(plies, board, ply);
+    else
+        Rebuild<KingInputs::enyo_halfka>(plies, board, ply);
+}
+
+template<size_t Hidden>
+int EvaluateIn(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply) {
+    PrepareIn(plies, board, ply);
+    PlyState<Hidden> & state = plies[ply];
+    if (state.eval_valid)
+        return state.eval;
+
+    const NetworkOutput output = active_model->Evaluate(state.accumulators, board);
+    state.eval = ScaleNetOutput(output, board);
+    state.eval_valid = true;
+    return state.eval;
+}
+
+template<size_t Hidden>
+std::array<int, 2> EvaluateTermsIn(
+    std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply)
+{
+    PrepareIn(plies, board, ply);
+    const NetworkOutput output = active_model->Evaluate(plies[ply].accumulators, board);
+    return {output.psqt, output.positional};
+}
+
 } // namespace
 
+// Only the stack of the active net's width is allocated.
 struct State::Impl {
-    std::vector<PlyState> plies = std::vector<PlyState>(512);
+    std::vector<PlyState<hidden_size>> plies;
+    std::vector<PlyState<hidden_size_1536>> plies_1536;
+
+    std::vector<PlyState<hidden_size>> & Plies(size_t ply) {
+        return PliesFor(plies, plies_1536, ply);
+    }
+    std::vector<PlyState<hidden_size_1536>> & Plies1536(size_t ply) {
+        return PliesFor(plies_1536, plies, ply);
+    }
 };
 
 LoadResult LoadNetwork(const char * path) {
@@ -405,40 +469,30 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
         return;
     if (!impl_)
         impl_ = std::make_unique<Impl>();
-    if (ply >= impl_->plies.size())
-        impl_->plies.resize(ply + 1);
-
-    PlyState & state = impl_->plies[ply];
-    if (state.valid && state.generation == model_generation && state.hash == board.hash)
-        return;
-
-    if (active_model->king_inputs() == KingInputs::halfkav2_hm)
-        Rebuild<KingInputs::halfkav2_hm>(impl_->plies, board, ply);
+    if (active_model->hidden() == hidden_size)
+        PrepareIn(impl_->Plies(ply), board, ply);
     else
-        Rebuild<KingInputs::enyo_halfka>(impl_->plies, board, ply);
+        PrepareIn(impl_->Plies1536(ply), board, ply);
 }
 
 int State::Evaluate(const enyo::Board & board, size_t ply) {
     if (!active_model)
         return 0;
-    Prepare(board, ply);
-
-    PlyState & state = impl_->plies[ply];
-    if (state.eval_valid)
-        return state.eval;
-
-    const NetworkOutput output = active_model->Evaluate(state.accumulators, board);
-    state.eval = ScaleNetOutput(output, board);
-    state.eval_valid = true;
-    return state.eval;
+    if (!impl_)
+        impl_ = std::make_unique<Impl>();
+    if (active_model->hidden() == hidden_size)
+        return EvaluateIn(impl_->Plies(ply), board, ply);
+    return EvaluateIn(impl_->Plies1536(ply), board, ply);
 }
 
 std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
     if (!active_model)
         return {};
-    Prepare(board, ply);
-    const NetworkOutput output = active_model->Evaluate(impl_->plies[ply].accumulators, board);
-    return {output.psqt, output.positional};
+    if (!impl_)
+        impl_ = std::make_unique<Impl>();
+    if (active_model->hidden() == hidden_size)
+        return EvaluateTermsIn(impl_->Plies(ply), board, ply);
+    return EvaluateTermsIn(impl_->Plies1536(ply), board, ply);
 }
 
 void State::Clear() {

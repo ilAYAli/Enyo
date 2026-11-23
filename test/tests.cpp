@@ -1830,7 +1830,7 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     const size_t payload = payload_offset(good);
     const std::string supported =
-        "input_set=0|1 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
+        "input_set=0|1 threats=1 hidden=1024|1536 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
         "bucket_scheme=0|1";
     bytes = good;
     patch_u32(bytes, payload + 8, 512);
@@ -1865,6 +1865,14 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     patch_u32(bytes, payload + 20, 64);
     reseal(bytes);
     expect_invalid(bytes, "net payload is truncated in fc0 weights");
+
+    // A 1024-wide payload declared 1536 wide reads its biases into the HalfKA
+    // stream.
+    bytes = good;
+    patch_u32(bytes, payload + 8, 1536);
+    reseal(bytes);
+    EXPECT_EQ(load_net_bytes(bytes).status, NNUE::LoadStatus::invalid);
+    EXPECT_EQ(NNUE::Stockfish::Generation(), generation);
 
     bytes.assign(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(payload + 16));
     reseal(bytes);
@@ -2685,6 +2693,182 @@ TEST(native_net, phase_buckets_select_stack_and_psqt) {
         EXPECT_GT(same_bucket, 50);
         EXPECT_GT(differ, 50);
         EXPECT_GT(audit_random_trees(), 1000);
+    }
+}
+
+// --- Architecture-26 hidden 1536 ------------------------------------------------
+
+namespace {
+
+// `source` (a 1024-wide architecture-26 net, any input set, fc0_out and
+// bucket scheme) rewritten with hidden 1536. Accumulator lane i of the first
+// half stays at i, lane 512 + i of the second moves to 768 + i, and fc0 reads
+// each moved product from its new column; the new lanes 512-767 and 1280-1535
+// are zero, so their products are zero and the twin computes its source's
+// function. With `fill` the new lanes copy lanes 0-255 and 512-767 and fc0
+// reads their products like those of lanes 0-255: a different function, but
+// one whose every lane is live, for incremental-versus-refresh audits.
+std::vector<unsigned char> widened_hidden(const std::vector<unsigned char> & source, bool fill) {
+    namespace sf = NNUE::Stockfish;
+    constexpr size_t narrow = sf::hidden_size;
+    constexpr size_t wide = sf::hidden_size_1536;
+    constexpr size_t fc1_out = sf::LayerStack::fc1_out;
+    const size_t layout = payload_offset(source);
+    EXPECT_EQ(read_u32(source, layout + 8), narrow);
+    const size_t fc0_out = read_u32(source, layout + 20);
+    const size_t rows = read_u32(source, layout) == Network::INPUT_SET_ENYO_HALFKA
+        ? size_t{NNUE::Enyo::HalfKa::dimensions}
+        : size_t{sf::HalfKAv2Hm::dimensions};
+
+    // Lane `to` of the wide accumulator and the narrow lane it takes, if any.
+    const auto lane_source = [fill](size_t to) -> std::optional<size_t> {
+        const size_t half = to < wide / 2 ? 0 : 1;
+        const size_t i = to - half * wide / 2;
+        if (i < narrow / 2)
+            return half * narrow / 2 + i;
+        if (fill)
+            return half * narrow / 2 + i - narrow / 2;
+        return std::nullopt;
+    };
+    // Same for fc0's input columns: per perspective the products of lanes
+    // [0, H/2), which follow the first half's lanes.
+    const auto column_source = [&](size_t to) -> std::optional<size_t> {
+        const size_t perspective = to < wide / 2 ? 0 : 1;
+        const auto lane = lane_source(to - perspective * wide / 2);
+        if (!lane)
+            return std::nullopt;
+        return perspective * narrow / 2 + *lane;
+    };
+    const auto widen_rows = [&]<typename T>(const T * from, size_t count) {
+        std::vector<T> out(count * wide);
+        for (size_t row = 0; row < count; ++row)
+            for (size_t to = 0; to < wide; ++to)
+                if (const auto lane = lane_source(to))
+                    out[row * wide + to] = from[row * narrow + *lane];
+        return out;
+    };
+    const auto append = [](std::vector<unsigned char> & net, const auto & values) {
+        const auto * bytes = reinterpret_cast<const unsigned char *>(values.data());
+        net.insert(net.end(), bytes, bytes + values.size() * sizeof(values[0]));
+    };
+
+    size_t offset = layout + Network::NET_LAYOUT_SIZE;
+    std::vector<unsigned char> net(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(offset));
+    patch_u32(net, layout + 8, static_cast<uint32_t>(wide));
+
+    std::vector<int16_t> biases(narrow);
+    std::memcpy(biases.data(), source.data() + offset, 2 * narrow);
+    offset += 2 * narrow;
+    append(net, widen_rows(biases.data(), 1));
+
+    const uint32_t weights_size = read_u32(source, offset);
+    const auto weights = decode_leb128<int16_t>(source.data() + offset + 4, weights_size, rows * narrow);
+    offset += 4 + weights_size;
+    append_leb128(net, widen_rows(weights.data(), rows));
+
+    const uint32_t psqt_size = read_u32(source, offset);
+    net.insert(net.end(), source.begin() + static_cast<std::ptrdiff_t>(offset),
+               source.begin() + static_cast<std::ptrdiff_t>(offset + 4 + psqt_size));
+    offset += 4 + psqt_size;
+
+    const auto * threats = reinterpret_cast<const int8_t *>(source.data() + offset);
+    append(net, widen_rows(threats, sf::FullThreats::dimensions));
+    offset += size_t{sf::FullThreats::dimensions} * narrow;
+    const uint32_t threat_psqt_size = read_u32(source, offset);
+    net.insert(net.end(), source.begin() + static_cast<std::ptrdiff_t>(offset),
+               source.begin() + static_cast<std::ptrdiff_t>(offset + 4 + threat_psqt_size));
+    offset += 4 + threat_psqt_size;
+
+    const size_t rest = 4 * fc1_out + fc1_out * 2 * fc0_out + 4 + 2 * fc0_out + 2 * fc1_out;
+    for (size_t stack = 0; stack < sf::output_buckets; ++stack) {
+        net.insert(net.end(), source.begin() + static_cast<std::ptrdiff_t>(offset),
+                   source.begin() + static_cast<std::ptrdiff_t>(offset + 4 * fc0_out));
+        offset += 4 * fc0_out;
+        const auto * fc0 = reinterpret_cast<const int8_t *>(source.data() + offset);
+        std::vector<int8_t> rows_wide(fc0_out * wide);
+        for (size_t o = 0; o < fc0_out; ++o)
+            for (size_t to = 0; to < wide; ++to)
+                if (const auto column = column_source(to))
+                    rows_wide[o * wide + to] = fc0[o * narrow + *column];
+        append(net, rows_wide);
+        offset += fc0_out * narrow;
+        net.insert(net.end(), source.begin() + static_cast<std::ptrdiff_t>(offset),
+                   source.begin() + static_cast<std::ptrdiff_t>(offset + rest));
+        offset += rest;
+    }
+    EXPECT_EQ(offset, source.size());
+    reseal(net);
+    return net;
+}
+
+} // namespace
+
+TEST(native_net, hidden_1536_twin_evaluates_as_its_source) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto expected = fresh_evaluations(fens);
+
+    const auto phase = with_bucket_scheme(embedded_net_bytes(), Network::BUCKET_SCHEME_PHASE);
+    ASSERT_EQ(load_net_bytes(phase).status, NNUE::LoadStatus::loaded);
+    const auto expected_phase = fresh_evaluations(fens);
+
+    const std::pair<std::vector<unsigned char>, const std::vector<int> *> sources[] = {
+        {embedded_net_bytes(), &expected},
+        {widened_fc0(embedded_net_bytes()), &expected},
+        {enyo_halfka_twin_of_default(), &expected},
+        {widened_fc0(phase), &expected_phase},
+    };
+    for (const auto & [source, evals] : sources) {
+        const auto twin = widened_hidden(source, false);
+        const auto loaded = load_net_bytes(twin);
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+        const auto actual = fresh_evaluations(fens);
+        ASSERT_EQ(actual.size(), evals->size());
+        for (size_t i = 0; i < fens.size(); ++i)
+            ASSERT_EQ(actual[i], (*evals)[i]) << fens[i];
+    }
+    EXPECT_GT(audit_random_trees(), 1000);
+}
+
+// Every lane of the filled twin is live, so lanes 1024-1535 go through the
+// incremental updates, the pairwise product and fc0 too.
+TEST(native_net, hidden_1536_all_lanes_incremental_matches_refresh) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto narrow = fresh_evaluations(fens);
+    for (const auto & source : {embedded_net_bytes(), widened_fc0(enyo_halfka_twin_of_default())}) {
+        const auto loaded = load_net_bytes(widened_hidden(source, true));
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+        const auto wide = fresh_evaluations(fens);
+        size_t differ = 0;
+        for (size_t i = 0; i < fens.size(); ++i)
+            differ += wide[i] != narrow[i];
+        EXPECT_GT(differ, fens.size() / 2);
+        EXPECT_GT(audit_random_trees(), 1000);
+    }
+}
+
+// Switching between nets of both widths in one State reallocates its plies
+// and evaluates each net as a fresh State does.
+TEST(native_net, hidden_switch_reuses_state) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    const auto wide_net = widened_hidden(embedded_net_bytes(), true);
+    ASSERT_EQ(load_net_bytes(wide_net).status, NNUE::LoadStatus::loaded);
+    const auto wide = fresh_evaluations(fens);
+    load_default_net();
+    const auto narrow = fresh_evaluations(fens);
+
+    NNUE::Stockfish::State state;
+    for (int round = 0; round < 2; ++round) {
+        for (size_t i = 0; i < 20; ++i)
+            ASSERT_EQ(state.Evaluate(Board{fens[i]}, 0), narrow[i]) << fens[i];
+        ASSERT_EQ(load_net_bytes(wide_net).status, NNUE::LoadStatus::loaded);
+        for (size_t i = 0; i < 20; ++i)
+            ASSERT_EQ(state.Evaluate(Board{fens[i]}, 0), wide[i]) << fens[i];
+        load_default_net();
     }
 }
 

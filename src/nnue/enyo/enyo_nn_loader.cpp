@@ -14,7 +14,8 @@
 //           stacks, fc0_out, fc1_out, bucket_scheme (NetLayout)
 //         feature transformer, F = 22528 HalfKAv2_hm features (input_set 0)
 //         or 24576 Enyo HalfKA features (input_set 1, see enyo_halfka.hpp),
-//         T = 59808 FullThreats features, H = hidden, P = psqt_buckets:
+//         T = 59808 FullThreats features, H = hidden (1024 or 1536),
+//         P = psqt_buckets:
 //           biases          i16[H]
 //           HalfKA weights  leb i16[F][H]
 //           HalfKA PSQT     leb i32[F][P]
@@ -31,9 +32,10 @@
 // layer-stacks .nnue (HalfKAv2_hm + FullThreats, sfnnv15 layout), so an
 // input_set-0, fc0_out-32, bucket_scheme-0 net converts losslessly in both
 // directions. fc0_out 64 is the same network with a wider fc0 (passthrough
-// fc0[62] - fc0[63]); bucket_scheme 1 picks the layer stack and the PSQT
-// bucket by game phase instead of piece count. Every variant evaluates
-// through the same model.
+// fc0[62] - fc0[63]); hidden 1536 a wider accumulator (the pairwise product
+// of its two 768 halves gives fc0 768 inputs per perspective); bucket_scheme
+// 1 picks the layer stack and the PSQT bucket by game phase instead of piece
+// count. Every variant evaluates through the same model.
 
 #include "enyo_nn_loader.hpp"
 
@@ -119,23 +121,24 @@ NetLayout ReadLayout(const unsigned char * p) {
 }
 
 std::string FormatLayout(
-    const NetLayout & l, std::string_view input_set, std::string_view fc0_out,
-    std::string_view bucket_scheme)
+    const NetLayout & l, std::string_view input_set, std::string_view hidden,
+    std::string_view fc0_out, std::string_view bucket_scheme)
 {
     return std::format(
         "input_set={} threats={} hidden={} psqt_buckets={} stacks={} fc0_out={} fc1_out={} bucket_scheme={}",
-        input_set, l.threats, l.hidden, l.psqt_buckets, l.stacks, fc0_out, l.fc1_out,
+        input_set, l.threats, hidden, l.psqt_buckets, l.stacks, fc0_out, l.fc1_out,
         bucket_scheme);
 }
 
 std::string FormatLayout(const NetLayout & l) {
-    return FormatLayout(l, std::to_string(l.input_set), std::to_string(l.fc0_out),
-                        std::to_string(l.bucket_scheme));
+    return FormatLayout(l, std::to_string(l.input_set), std::to_string(l.hidden),
+                        std::to_string(l.fc0_out), std::to_string(l.bucket_scheme));
 }
 
 std::string FormatSupportedLayouts() {
     return FormatLayout(DEFAULT_LAYOUT,
         std::format("{}|{}", INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA),
+        std::format("{}|{}", HIDDEN_1024, HIDDEN_1536),
         std::format("{}|{}", FC0_OUT_32, FC0_OUT_64),
         std::format("{}|{}", BUCKET_SCHEME_PIECE_COUNT, BUCKET_SCHEME_PHASE));
 }
@@ -143,10 +146,12 @@ std::string FormatSupportedLayouts() {
 bool IsSupported(const NetLayout & layout) {
     NetLayout rest = layout;
     rest.input_set = DEFAULT_LAYOUT.input_set;
+    rest.hidden = DEFAULT_LAYOUT.hidden;
     rest.fc0_out = DEFAULT_LAYOUT.fc0_out;
     rest.bucket_scheme = DEFAULT_LAYOUT.bucket_scheme;
     return rest == DEFAULT_LAYOUT
         && (layout.input_set == INPUT_SET_HALFKAV2_HM || layout.input_set == INPUT_SET_ENYO_HALFKA)
+        && (layout.hidden == HIDDEN_1024 || layout.hidden == HIDDEN_1536)
         && (layout.fc0_out == FC0_OUT_32 || layout.fc0_out == FC0_OUT_64)
         && (layout.bucket_scheme == BUCKET_SCHEME_PIECE_COUNT
             || layout.bucket_scheme == BUCKET_SCHEME_PHASE);
@@ -286,7 +291,7 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
         : NNUE::Stockfish::BucketScheme::piece_count;
     auto model = std::make_unique<NNUE::Stockfish::Model>();
     const auto loaded = model->LoadArchitecture26(
-        king_inputs, layout.fc0_out, bucket_scheme,
+        king_inputs, layout.hidden, layout.fc0_out, bucket_scheme,
         {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
     if (loaded.status != LoadStatus::loaded)
         return loaded;
@@ -351,7 +356,8 @@ namespace {
 
 template<typename Layers>
 bool ReadLayerStacks(Network::PayloadReader & in, Layers & layers) {
-    constexpr size_t rows_size = Layers::value_type::fc0_out * hidden_size;
+    using Layer = Layers::value_type;
+    constexpr size_t rows_size = Layer::fc0_out * Layer::hidden;
     std::vector<int8_t> fc0_rows(rows_size);
     const std::span<const int8_t, rows_size> rows(fc0_rows.data(), rows_size);
     for (auto & layer : layers) {
@@ -371,6 +377,7 @@ bool ReadLayerStacks(Network::PayloadReader & in, Layers & layers) {
 
 LoadResult Model::LoadArchitecture26(
     KingInputs king_inputs,
+    size_t hidden,
     size_t fc0_out,
     BucketScheme bucket_scheme,
     std::span<const unsigned char> weights)
@@ -379,7 +386,9 @@ LoadResult Model::LoadArchitecture26(
         ? Enyo::HalfKa::dimensions
         : HalfKAv2Hm::dimensions;
     constexpr size_t threat_rows = FullThreats::dimensions;
-    static_assert(Network::DEFAULT_LAYOUT.hidden == hidden_size
+    static_assert(Network::HIDDEN_1024 == hidden_size
+        && Network::HIDDEN_1536 == hidden_size_1536
+        && Network::DEFAULT_LAYOUT.hidden == hidden_size
         && Network::DEFAULT_LAYOUT.psqt_buckets == output_buckets
         && Network::DEFAULT_LAYOUT.stacks == output_buckets
         && Network::DEFAULT_LAYOUT.fc1_out == LayerStack::fc1_out
@@ -389,25 +398,37 @@ LoadResult Model::LoadArchitecture26(
     feature_variant_ = FeatureVariant::current;
     king_inputs_ = king_inputs;
     bucket_scheme_ = bucket_scheme;
-    halfka_weights_.resize(halfka_rows * hidden_size);
+    hidden_ = hidden;
+    halfka_weights_.resize(halfka_rows * hidden);
     halfka_psqt_weights_.resize(halfka_rows * output_buckets);
-    threat_weights_.resize(threat_rows * hidden_size);
+    threat_weights_.resize(threat_rows * hidden);
     threat_psqt_weights_.resize(threat_rows * output_buckets);
 
     Network::PayloadReader in(weights);
     const auto invalid = [&in] { return LoadResult{LoadStatus::invalid, in.error()}; };
-    if (!in.Raw(std::span{biases_}, "feature biases")
+    if (!in.Raw(std::span{biases_}.first(hidden), "feature biases")
         || !in.Leb128(std::span{halfka_weights_}, "HalfKA weights")
         || !in.Leb128(std::span{halfka_psqt_weights_}, "HalfKA PSQT weights")
         || !in.Raw(std::span{threat_weights_}, "threat weights")
         || !in.Leb128(std::span{threat_psqt_weights_}, "threat PSQT weights"))
         return invalid();
 
-    if (fc0_out == WideLayerStack::fc0_out)
+    const bool wide = fc0_out == WideLayerStack::fc0_out;
+    bool stacks_read;
+    if (hidden == hidden_size_1536) {
+        if (wide) {
+            wide_layers_1536_.resize(output_buckets);
+            stacks_read = ReadLayerStacks(in, wide_layers_1536_);
+        } else {
+            layers_1536_.resize(output_buckets);
+            stacks_read = ReadLayerStacks(in, layers_1536_);
+        }
+    } else if (wide) {
         wide_layers_.resize(output_buckets);
-    const bool stacks_read = wide_layers_.empty()
-        ? ReadLayerStacks(in, layers_)
-        : ReadLayerStacks(in, wide_layers_);
+        stacks_read = ReadLayerStacks(in, wide_layers_);
+    } else {
+        stacks_read = ReadLayerStacks(in, layers_);
+    }
     if (!stacks_read)
         return invalid();
     if (in.remaining() != 0)
