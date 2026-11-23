@@ -55,9 +55,9 @@ struct BasicLayerStack {
 using LayerStack = BasicLayerStack<32>;
 // Architecture-26 fc0_out 64.
 using WideLayerStack = BasicLayerStack<64>;
-// Architecture-26 hidden 1536, fc0_out 32 and 64.
-using LayerStack1536 = BasicLayerStack<32, hidden_size_1536>;
-using WideLayerStack1536 = BasicLayerStack<64, hidden_size_1536>;
+// Architecture-26 hidden 1280, fc0_out 32 and 64.
+using LayerStack1280 = BasicLayerStack<32, hidden_size_1280>;
+using WideLayerStack1280 = BasicLayerStack<64, hidden_size_1280>;
 
 // Stores fc0 weights given as [output][input] rows in the order AffineFc0
 // reads them. Instantiated for the four layer stacks above.
@@ -93,7 +93,7 @@ public:
     LoadResult Load(const char * path);
     // The weights of a native architecture-26 net, after its layout block.
     // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
-    // hidden is 1024 or 1536, fc0_out 32 or 64.
+    // hidden is 1024 or 1280, fc0_out 32 or 64.
     LoadResult LoadArchitecture26(
         KingInputs king_inputs,
         size_t hidden,
@@ -102,7 +102,7 @@ public:
         std::span<const unsigned char> weights);
 
     KingInputs king_inputs() const { return king_inputs_; }
-    // Accumulator width: hidden_size, or hidden_size_1536 for such an
+    // Accumulator width: hidden_size, or hidden_size_1280 for such an
     // architecture-26 net. The methods templated on Hidden must be called
     // with this width.
     size_t hidden() const { return hidden_; }
@@ -123,7 +123,7 @@ public:
 
     bool uses_pawn_pairs() const;
 
-    // Instantiated for hidden_size and hidden_size_1536.
+    // Instantiated for hidden_size and hidden_size_1280.
     template<size_t Hidden>
     void Reset(Accumulator<Hidden> & accumulator) const;
     template<size_t Hidden>
@@ -157,17 +157,17 @@ private:
     };
 
     // [0, hidden_) used.
-    std::array<int16_t, hidden_size_1536> biases_{};
+    std::array<int16_t, hidden_size_1280> biases_{};
     std::vector<int16_t> halfka_weights_;
     std::vector<int8_t> threat_weights_;
     std::vector<int32_t> halfka_psqt_weights_;
     std::vector<int32_t> threat_psqt_weights_;
     std::array<LayerStack, output_buckets> layers_{};
-    // Empty unless the net's fc0 is 64 wide or its hidden 1536; then the
+    // Empty unless the net's fc0 is 64 wide or its hidden 1280; then the
     // one in use replaces layers_.
     std::vector<WideLayerStack> wide_layers_;
-    std::vector<LayerStack1536> layers_1536_;
-    std::vector<WideLayerStack1536> wide_layers_1536_;
+    std::vector<LayerStack1280> layers_1280_;
+    std::vector<WideLayerStack1280> wide_layers_1280_;
     size_t hidden_ = hidden_size;
     BucketScheme bucket_scheme_ = BucketScheme::piece_count;
     FeatureVariant feature_variant_ = FeatureVariant::legacy;

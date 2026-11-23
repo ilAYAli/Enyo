@@ -1838,7 +1838,7 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     const size_t payload = payload_offset(good);
     const std::string supported =
-        "input_set=0|1 threats=1 hidden=1024|1536 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
+        "input_set=0|1 threats=1 hidden=1024|1280 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
         "bucket_scheme=0|1";
     bytes = good;
     patch_u32(bytes, payload + 8, 512);
@@ -1874,10 +1874,10 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     reseal(bytes);
     expect_invalid(bytes, "net payload is truncated in fc0 weights");
 
-    // A 1024-wide payload declared 1536 wide reads its biases into the HalfKA
+    // A 1024-wide payload declared 1280 wide reads its biases into the HalfKA
     // stream.
     bytes = good;
-    patch_u32(bytes, payload + 8, 1536);
+    patch_u32(bytes, payload + 8, 1280);
     reseal(bytes);
     EXPECT_EQ(load_net_bytes(bytes).status, NNUE::LoadStatus::invalid);
     EXPECT_EQ(NNUE::Stockfish::Generation(), generation);
@@ -2737,22 +2737,22 @@ TEST(native_net, phase_buckets_select_stack_and_psqt) {
     }
 }
 
-// --- Architecture-26 hidden 1536 ------------------------------------------------
+// --- Architecture-26 hidden 1280 ------------------------------------------------
 
 namespace {
 
 // `source` (a 1024-wide architecture-26 net, any input set, fc0_out and
-// bucket scheme) rewritten with hidden 1536. Accumulator lane i of the first
-// half stays at i, lane 512 + i of the second moves to 768 + i, and fc0 reads
-// each moved product from its new column; the new lanes 512-767 and 1280-1535
+// bucket scheme) rewritten with hidden 1280. Accumulator lane i of the first
+// half stays at i, lane 512 + i of the second moves to 640 + i, and fc0 reads
+// each moved product from its new column; the new lanes 512-639 and 1152-1279
 // are zero, so their products are zero and the twin computes its source's
-// function. With `fill` the new lanes copy lanes 0-255 and 512-767 and fc0
-// reads their products like those of lanes 0-255: a different function, but
+// function. With `fill` the new lanes copy lanes 0-127 and 512-639 and fc0
+// reads their products like those of lanes 0-127: a different function, but
 // one whose every lane is live, for incremental-versus-refresh audits.
 std::vector<unsigned char> widened_hidden(const std::vector<unsigned char> & source, bool fill) {
     namespace sf = NNUE::Stockfish;
     constexpr size_t narrow = sf::hidden_size;
-    constexpr size_t wide = sf::hidden_size_1536;
+    constexpr size_t wide = sf::hidden_size_1280;
     constexpr size_t fc1_out = sf::LayerStack::fc1_out;
     const size_t layout = payload_offset(source);
     EXPECT_EQ(read_u32(source, layout + 8), narrow);
@@ -2844,7 +2844,7 @@ std::vector<unsigned char> widened_hidden(const std::vector<unsigned char> & sou
 
 } // namespace
 
-TEST(native_net, hidden_1536_twin_evaluates_as_its_source) {
+TEST(native_net, hidden_1280_twin_evaluates_as_its_source) {
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
     load_default_net();
@@ -2872,9 +2872,9 @@ TEST(native_net, hidden_1536_twin_evaluates_as_its_source) {
     EXPECT_GT(audit_random_trees(), 1000);
 }
 
-// Every lane of the filled twin is live, so lanes 1024-1535 go through the
+// Every lane of the filled twin is live, so the new lanes go through the
 // incremental updates, the pairwise product and fc0 too.
-TEST(native_net, hidden_1536_all_lanes_incremental_matches_refresh) {
+TEST(native_net, hidden_1280_all_lanes_incremental_matches_refresh) {
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
     load_default_net();

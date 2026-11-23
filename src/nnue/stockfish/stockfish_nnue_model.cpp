@@ -443,7 +443,7 @@ inline void Store(int16_t * p, Vec v) { vst1q_s16(p, v); }
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
 constexpr size_t tile_regs = 8;
 constexpr size_t tile = lanes * tile_regs;
-static_assert(hidden_size % tile == 0 && hidden_size_1536 % tile == 0);
+static_assert(hidden_size % tile == 0 && hidden_size_1280 % tile == 0);
 #endif
 } // namespace Simd
 
@@ -462,8 +462,8 @@ void SetFc0Weights(
 
 template void SetFc0Weights(LayerStack &, std::span<const int8_t, 32 * hidden_size>);
 template void SetFc0Weights(WideLayerStack &, std::span<const int8_t, 64 * hidden_size>);
-template void SetFc0Weights(LayerStack1536 &, std::span<const int8_t, 32 * hidden_size_1536>);
-template void SetFc0Weights(WideLayerStack1536 &, std::span<const int8_t, 64 * hidden_size_1536>);
+template void SetFc0Weights(LayerStack1280 &, std::span<const int8_t, 32 * hidden_size_1280>);
+template void SetFc0Weights(WideLayerStack1280 &, std::span<const int8_t, 64 * hidden_size_1280>);
 
 size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board) {
     using enyo::white, enyo::black;
@@ -912,27 +912,27 @@ NetworkOutput Model::Evaluate(
             ? Propagate(layers_[bucket], transformed)
             : Propagate(wide_layers_[bucket], transformed);
     else
-        positional = wide_layers_1536_.empty()
-            ? Propagate(layers_1536_[bucket], transformed)
-            : Propagate(wide_layers_1536_[bucket], transformed);
+        positional = wide_layers_1280_.empty()
+            ? Propagate(layers_1280_[bucket], transformed)
+            : Propagate(wide_layers_1280_[bucket], transformed);
     return {psqt / 16, positional / 16};
 }
 
 template void Model::Reset(Accumulator<hidden_size> &) const;
-template void Model::Reset(Accumulator<hidden_size_1536> &) const;
+template void Model::Reset(Accumulator<hidden_size_1280> &) const;
 template void Model::UpdateHalfKa(Accumulator<hidden_size> &, FeatureIndex, int) const;
-template void Model::UpdateHalfKa(Accumulator<hidden_size_1536> &, FeatureIndex, int) const;
+template void Model::UpdateHalfKa(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
 template void Model::UpdateThreat(Accumulator<hidden_size> &, FeatureIndex, int) const;
-template void Model::UpdateThreat(Accumulator<hidden_size_1536> &, FeatureIndex, int) const;
+template void Model::UpdateThreat(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
 template void Model::ApplyDeltas(
     const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
     DeltaView, DeltaView) const;
 template void Model::ApplyDeltas(
-    const Accumulator<hidden_size_1536> *, Accumulator<hidden_size_1536> &,
+    const Accumulator<hidden_size_1280> *, Accumulator<hidden_size_1280> &,
     DeltaView, DeltaView) const;
 template NetworkOutput Model::Evaluate(
     const std::array<Accumulator<hidden_size>, 2> &, const enyo::Board &) const;
 template NetworkOutput Model::Evaluate(
-    const std::array<Accumulator<hidden_size_1536>, 2> &, const enyo::Board &) const;
+    const std::array<Accumulator<hidden_size_1280>, 2> &, const enyo::Board &) const;
 
 } // namespace NNUE::Stockfish

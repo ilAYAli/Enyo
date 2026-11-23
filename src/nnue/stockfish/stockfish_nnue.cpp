@@ -465,13 +465,13 @@ std::array<int, 2> EvaluateTermsIn(
 // Only the stack of the active net's width is allocated.
 struct State::Impl {
     std::vector<PlyState<hidden_size>> plies;
-    std::vector<PlyState<hidden_size_1536>> plies_1536;
+    std::vector<PlyState<hidden_size_1280>> plies_1280;
 
     std::vector<PlyState<hidden_size>> & Plies(size_t ply) {
-        return PliesFor(plies, plies_1536, ply);
+        return PliesFor(plies, plies_1280, ply);
     }
-    std::vector<PlyState<hidden_size_1536>> & Plies1536(size_t ply) {
-        return PliesFor(plies_1536, plies, ply);
+    std::vector<PlyState<hidden_size_1280>> & Plies1280(size_t ply) {
+        return PliesFor(plies_1280, plies, ply);
     }
 };
 
@@ -526,7 +526,7 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
     if (active_model->hidden() == hidden_size)
         PrepareIn(impl_->Plies(ply), board, ply);
     else
-        PrepareIn(impl_->Plies1536(ply), board, ply);
+        PrepareIn(impl_->Plies1280(ply), board, ply);
 }
 
 int State::Evaluate(const enyo::Board & board, size_t ply) {
@@ -536,7 +536,7 @@ int State::Evaluate(const enyo::Board & board, size_t ply) {
         impl_ = std::make_unique<Impl>();
     if (active_model->hidden() == hidden_size)
         return EvaluateIn(impl_->Plies(ply), board, ply);
-    return EvaluateIn(impl_->Plies1536(ply), board, ply);
+    return EvaluateIn(impl_->Plies1280(ply), board, ply);
 }
 
 std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
@@ -546,7 +546,7 @@ std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
         impl_ = std::make_unique<Impl>();
     if (active_model->hidden() == hidden_size)
         return EvaluateTermsIn(impl_->Plies(ply), board, ply);
-    return EvaluateTermsIn(impl_->Plies1536(ply), board, ply);
+    return EvaluateTermsIn(impl_->Plies1280(ply), board, ply);
 }
 
 void State::Clear() {
