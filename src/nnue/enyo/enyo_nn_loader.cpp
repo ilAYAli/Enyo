@@ -329,6 +329,9 @@ NNUE::LoadResult LoadEnyoNetwork(const char * path) {
 std::optional<NetMetadata> PeekNetMetadata(const unsigned char * data, size_t size) {
     if (data == nullptr || size < NET_HEADER_SIZE || !HasMagic(data, size))
         return std::nullopt;
+    // Only a net this build can load is worth naming (the banner uses this).
+    if (ReadLE<uint32_t>(data + 8) != NET_FORMAT_VERSION || ReadLE<uint32_t>(data + 12) != ARCHITECTURE)
+        return std::nullopt;
     const auto metadata_size = ReadLE<uint32_t>(data + 16);
     if (metadata_size > size - NET_HEADER_SIZE)
         return std::nullopt;
