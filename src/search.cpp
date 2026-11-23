@@ -1417,6 +1417,11 @@ moves_loop:
                 // very likely to fail high regardless — search the TT
                 // move shallower rather than deeper (negative extension).
                 extension = -1;
+            } else if (cut_node) {
+                // Not singular and the TT bound is below beta, but this
+                // node is expected to fail high: some other move likely
+                // does it, so give the TT move less depth.
+                extension = -cfgmgr.se_cut_node_reduction;
             }
         }
         ss->doubleExtensions = (ss - 1)->doubleExtensions + (extension == 2);

@@ -138,6 +138,8 @@ public:
     int se_entry_slack = 2;
     int se_double_margin = 32;
     int se_double_cap = 4;
+    // Negative extension of a non-singular TT move at an expected cut node.
+    int se_cut_node_reduction = 2;
     int lmr_cutoff_cnt = 4;
     // Extra LMR plies at expected cut nodes.
     int lmr_cut_node = 2;
@@ -264,6 +266,7 @@ public:
             concat("se_entry_slack", "spin", se_entry_slack, int(0), int(10)) +
             concat("se_double_margin", "spin", se_double_margin, int(5), int(300)) +
             concat("se_double_cap", "spin", se_double_cap, int(0), int(16)) +
+            concat("se_cut_node_reduction", "spin", se_cut_node_reduction, int(0), int(3)) +
             concat("lmr_cutoff_cnt", "spin", lmr_cutoff_cnt, int(1), int(10)) +
             concat("lmr_cut_node", "spin", lmr_cut_node, int(0), int(4)) +
             concat("iir_cut_depth", "spin", iir_cut_depth, int(2), int(20)) +
@@ -371,6 +374,8 @@ public:
             se_double_margin = std::max(5, std::stoi(value));
         else if (lc == "se_double_cap")
             se_double_cap = std::max(0, std::stoi(value));
+        else if (lc == "se_cut_node_reduction")
+            se_cut_node_reduction = std::clamp(std::stoi(value), 0, 3);
         else if (lc == "lmr_cutoff_cnt")
             lmr_cutoff_cnt = std::max(1, std::stoi(value));
         else if (lc == "lmr_cut_node")
