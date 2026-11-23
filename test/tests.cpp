@@ -2928,6 +2928,95 @@ TEST(native_net, trained_layout_variants_incremental_match_refresh) {
     }
 }
 
+// A random line biased to king moves, evaluated at every ply by `live` and by
+// a fresh Net. The fresh one's refresh cache is empty, so it adds every row
+// to the biases: the uncached computation.
+template <Color Us>
+void walk_king_line(Board & b, NNUE::Net & live, std::mt19937 & rng, int plies, int & checked)
+{
+    const int incremental = live.Evaluate(b);
+    const auto fresh = std::make_unique<NNUE::Net>();
+    fresh->refresh();
+    ASSERT_EQ(incremental, fresh->Evaluate(b)) << b.fen();
+    ++checked;
+    if (plies == 0)
+        return;
+
+    const auto moves = generate_legal_moves<Us>(b);
+    if (moves.empty())
+        return;
+    std::vector<Move> kings;
+    for (const Move move : moves)
+        if (move.src_piece() == king)
+            kings.push_back(move);
+    const bool king_move = !kings.empty() && rng() % 4 != 0;
+    const Move move = king_move
+        ? kings[rng() % kings.size()]
+        : *std::next(moves.begin(), static_cast<std::ptrdiff_t>(rng() % moves.size()));
+    apply_move<Us, true, true>(b, move, &live);
+    walk_king_line<~Us>(b, live, rng, plies - 1, checked);
+    revert_move<Us, true, true>(b, &live);
+}
+
+// Many lines from each start through one live Net, so the refresh cache holds
+// entries left by earlier lines, by other positions and by the other side.
+int walk_king_lines(NNUE::Net & live, unsigned seed) {
+    const char * fens[] = {
+        "r3k2r/pppqppbp/2np1np1/8/8/2NP1NP1/PPPQPPBP/R3K2R w KQkq - 0 1",
+        "4k3/8/8/8/8/8/3PPP2/3K4 w - - 0 1",
+        "8/8/2k5/3pP3/3Kp3/8/8/8 w - - 0 1",
+        "r4rk1/1pp2ppp/p1n1bn2/4p3/4P3/1NN1B3/PPP2PPP/2KR3R b - - 0 12",
+        "8/5pk1/6p1/3R4/1r6/6P1/5PK1/8 w - - 0 40",
+    };
+    int checked = 0;
+    std::mt19937 rng(seed);
+    for (int line = 0; line < 12; ++line) {
+        for (const char * fen : fens) {
+            Board b{fen};
+            if (b.side == white)
+                walk_king_line<white>(b, live, rng, 24, checked);
+            else
+                walk_king_line<black>(b, live, rng, 24, checked);
+            if (::testing::Test::HasFatalFailure()) {
+                ADD_FAILURE() << "diverged on a line from " << fen;
+                return checked;
+            }
+        }
+    }
+    return checked;
+}
+
+// The refresh cache must give exactly the uncached accumulators for every
+// width and input set, and must not carry entries over a net change: each
+// net follows one of the same width in the same live Net, so a stale entry
+// would show.
+TEST(native_net, refresh_cache_matches_uncached_evaluation) {
+    const RestoreDefaultNet restore;
+    const std::vector<std::vector<unsigned char>> nets = {
+        embedded_net_bytes(),
+        enyo_halfka_twin_of_default(),
+        widened_hidden(embedded_net_bytes(), true),
+        widened_hidden(enyo_halfka_twin_of_default(), true),
+        embedded_net_bytes(),
+    };
+    const auto live = std::make_unique<NNUE::Net>();
+    live->refresh();
+    unsigned seed = 1;
+    for (const auto & net : nets) {
+        const auto loaded = load_net_bytes(net);
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+        EXPECT_GT(walk_king_lines(*live, seed++), 1000);
+    }
+    for (const char * name : {"ENYO_STOCKFISH_NNUE_TEST_FILE", "ENYO_STOCKFISH_NNUE_V16_TEST_FILE"}) {
+        const char * path = std::getenv(name);
+        if (!path || !fs::exists(path))
+            continue;
+        const auto loaded = NNUE::Stockfish::LoadNetwork(path);
+        ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
+        EXPECT_GT(walk_king_lines(*live, seed++), 1000) << name;
+    }
+}
+
 } // anon ns
 
 // Syzygy probing expects bitboards in A1=0 layout: a1=bit0, h1=bit7, a8=bit56.

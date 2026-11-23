@@ -171,8 +171,15 @@ void UpdateThreatsIncrementally(
         return rank < 0 || rank >= 8 ? -1 : rank * 8 + sq % 8;
     };
 
+    // The slider attacks from a square, which do not depend on whether the
+    // square itself is occupied: one lookup serves every step at the square.
+    struct Lines {
+        uint64_t diagonal;
+        uint64_t straight;
+    };
+
     // Every feature of the piece on `sq` onto other pieces.
-    const auto own_features = [&](enyo::square_t sq, bool adding) {
+    const auto own_features = [&](enyo::square_t sq, const Lines & lines, bool adding) {
         const enyo::Color color = color_at(sq);
         const enyo::PieceType type = type_at[sq];
         if (type == enyo::king)
@@ -197,8 +204,8 @@ void UpdateThreatsIncrementally(
         } else if (type == enyo::knight) {
             targets = enyo::knight_attack_table[sq];
         } else {
-            targets = (type == enyo::rook ? 0 : enyo::get_bishop_attacks(sq, occ))
-                | (type == enyo::bishop ? 0 : enyo::get_rook_attacks(sq, occ));
+            targets = (type == enyo::rook ? 0 : lines.diagonal)
+                | (type == enyo::bishop ? 0 : lines.straight);
         }
         targets &= occ;
         while (targets) {
@@ -208,7 +215,7 @@ void UpdateThreatsIncrementally(
     };
 
     // Every feature of other pieces onto the piece on `sq`.
-    const auto features_onto = [&](enyo::square_t sq, bool adding) {
+    const auto features_onto = [&](enyo::square_t sq, const Lines & lines, bool adding) {
         const enyo::Color color = color_at(sq);
         const enyo::PieceType type = type_at[sq];
         if (type == enyo::king)
@@ -242,13 +249,13 @@ void UpdateThreatsIncrementally(
         }
         // A piece seen along a line from `sq` attacks it when it moves along
         // such lines.
-        for (uint64_t diagonal = enyo::get_bishop_attacks(sq, occ) & occ; diagonal;) {
+        for (uint64_t diagonal = lines.diagonal & occ; diagonal;) {
             const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(diagonal));
             const enyo::PieceType attacker = type_at[from];
             if (attacker == enyo::bishop || attacker == enyo::queen)
                 emit(color_at(from), attacker, from, color, type, sq, false, adding);
         }
-        for (uint64_t straight = enyo::get_rook_attacks(sq, occ) & occ; straight;) {
+        for (uint64_t straight = lines.straight & occ; straight;) {
             const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(straight));
             const enyo::PieceType attacker = type_at[from];
             if (attacker == enyo::rook || attacker == enyo::queen)
@@ -258,7 +265,7 @@ void UpdateThreatsIncrementally(
 
     // Sliders whose ray runs through `sq` reach the next piece beyond it while
     // `sq` is empty. `opening`: the ray opens (feature onto the blocker added).
-    const auto ray_through = [&](enyo::square_t sq, bool opening) {
+    const auto ray_through = [&](enyo::square_t sq, const Lines & lines, bool opening) {
         const uint64_t occ = occupied();                 // `sq` currently empty
         const auto & beyond = RayBeyond();
         // The sliders among what `sq` sees along one line type, and the first
@@ -276,21 +283,27 @@ void UpdateThreatsIncrementally(
                 emit(color_at(from), attacker, from, color_at(to), type_at[to], to, false, opening);
             }
         };
-        through(enyo::get_bishop_attacks(sq, occ), enyo::bishop);
-        through(enyo::get_rook_attacks(sq, occ), enyo::rook);
+        through(lines.diagonal, enyo::bishop);
+        through(lines.straight, enyo::rook);
     };
 
+    const auto lines_from = [&](enyo::square_t sq) {
+        const uint64_t occ = occupied();
+        return Lines{enyo::get_bishop_attacks(sq, occ), enyo::get_rook_attacks(sq, occ)};
+    };
     const auto remove_piece = [&](enyo::square_t sq) {
-        own_features(sq, false);
-        features_onto(sq, false);
+        const Lines lines = lines_from(sq);
+        own_features(sq, lines, false);
+        features_onto(sq, lines, false);
         clear(sq);
-        ray_through(sq, true);
+        ray_through(sq, lines, true);
     };
     const auto add_piece = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
-        ray_through(sq, false);
+        const Lines lines = lines_from(sq);
+        ray_through(sq, lines, false);
         put(sq, color, type);
-        own_features(sq, true);
-        features_onto(sq, true);
+        own_features(sq, lines, true);
+        features_onto(sq, lines, true);
     };
 
     if (capture)

@@ -79,6 +79,9 @@ struct DeltaView {
     DeltaView(const DeltaList<Capacity> & list)
         : added(list.added.data(), list.added_size), removed(list.removed.data(), list.removed_size)
     {}
+    DeltaView(std::span<const FeatureIndex> added_, std::span<const FeatureIndex> removed_)
+        : added(added_), removed(removed_)
+    {}
 };
 
 } // namespace NNUE::Stockfish

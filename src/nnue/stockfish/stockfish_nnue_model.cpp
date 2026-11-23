@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -867,6 +868,113 @@ void Model::ApplyDeltas(
 }
 
 template<size_t Hidden>
+void Model::ApplyCachedKing(
+    const Accumulator<Hidden> * parent,
+    Accumulator<Hidden> & result,
+    Accumulator<Hidden> * from,
+    DeltaView from_halfka,
+    Accumulator<Hidden> & to,
+    DeltaView to_halfka,
+    DeltaView threats) const
+{
+    assert((parent == nullptr) == (from == nullptr));
+#if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const auto fold_halfka = [&](Simd::Vec (&v)[Simd::tile_regs], DeltaView deltas, size_t i) {
+        for (const FeatureIndex index : deltas.added) {
+            const int16_t * row = halfka_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Add(v[k], Simd::Load(row + Simd::lanes * k));
+        }
+        for (const FeatureIndex index : deltas.removed) {
+            const int16_t * row = halfka_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Sub(v[k], Simd::Load(row + Simd::lanes * k));
+        }
+    };
+    for (size_t i = 0; i < Hidden; i += Simd::tile) {
+        Simd::Vec v[Simd::tile_regs];
+        int16_t * to_tile = to.values.data() + i;
+        for (size_t k = 0; k < Simd::tile_regs; ++k)
+            v[k] = Simd::Load(to_tile + Simd::lanes * k);
+        fold_halfka(v, to_halfka, i);
+        for (size_t k = 0; k < Simd::tile_regs; ++k)
+            Simd::Store(to_tile + Simd::lanes * k, v[k]);
+
+        if (from) {
+            int16_t * from_tile = from->values.data() + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Load(from_tile + Simd::lanes * k);
+            fold_halfka(v, from_halfka, i);
+            const int16_t * parent_tile = parent->values.data() + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k) {
+                Simd::Store(from_tile + Simd::lanes * k, v[k]);
+                v[k] = Simd::Add(
+                    Simd::Sub(Simd::Load(parent_tile + Simd::lanes * k), v[k]),
+                    Simd::Load(to_tile + Simd::lanes * k));
+            }
+        }
+
+        for (const FeatureIndex index : threats.added) {
+            const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Add(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+        }
+        for (const FeatureIndex index : threats.removed) {
+            const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Sub(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+        }
+        for (size_t k = 0; k < Simd::tile_regs; ++k)
+            Simd::Store(result.values.data() + i + Simd::lanes * k, v[k]);
+    }
+#else
+    // Values only: the PSQT terms follow below for every build.
+    const auto fold_rows = [&](int16_t * values, const auto & weights, DeltaView deltas) {
+        for (const FeatureIndex index : deltas.added)
+            for (size_t i = 0; i < Hidden; ++i)
+                AddWrapped(values[i], weights[size_t{index} * Hidden + i]);
+        for (const FeatureIndex index : deltas.removed)
+            for (size_t i = 0; i < Hidden; ++i)
+                AddWrapped(values[i], -weights[size_t{index} * Hidden + i]);
+    };
+    fold_rows(to.values.data(), halfka_weights_, to_halfka);
+    if (from) {
+        fold_rows(from->values.data(), halfka_weights_, from_halfka);
+        for (size_t i = 0; i < Hidden; ++i) {
+            result.values[i] = parent->values[i];
+            AddWrapped(result.values[i], to.values[i] - from->values[i]);
+        }
+    } else {
+        result.values = to.values;
+    }
+    fold_rows(result.values.data(), threat_weights_, threats);
+#endif
+
+    const auto apply_psqt = [&](std::array<int32_t, output_buckets> & psqt,
+                                const std::vector<int32_t> & weights, DeltaView deltas) {
+        for (const FeatureIndex index : deltas.added) {
+            const int32_t * row = weights.data() + size_t{index} * output_buckets;
+            for (size_t b = 0; b < output_buckets; ++b)
+                psqt[b] += row[b];
+        }
+        for (const FeatureIndex index : deltas.removed) {
+            const int32_t * row = weights.data() + size_t{index} * output_buckets;
+            for (size_t b = 0; b < output_buckets; ++b)
+                psqt[b] -= row[b];
+        }
+    };
+    apply_psqt(to.psqt, halfka_psqt_weights_, to_halfka);
+    std::array<int32_t, output_buckets> psqt = to.psqt;
+    if (from) {
+        apply_psqt(from->psqt, halfka_psqt_weights_, from_halfka);
+        for (size_t b = 0; b < output_buckets; ++b)
+            psqt[b] += parent->psqt[b] - from->psqt[b];
+    }
+    apply_psqt(psqt, threat_psqt_weights_, threats);
+    result.psqt = psqt;
+}
+
+template<size_t Hidden>
 NetworkOutput Model::Evaluate(
     const std::array<Accumulator<Hidden>, 2> & accumulators,
     const enyo::Board & board) const
@@ -930,6 +1038,13 @@ template void Model::ApplyDeltas(
 template void Model::ApplyDeltas(
     const Accumulator<hidden_size_1280> *, Accumulator<hidden_size_1280> &,
     DeltaView, DeltaView) const;
+template void Model::ApplyCachedKing(
+    const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
+    Accumulator<hidden_size> *, DeltaView, Accumulator<hidden_size> &, DeltaView, DeltaView) const;
+template void Model::ApplyCachedKing(
+    const Accumulator<hidden_size_1280> *, Accumulator<hidden_size_1280> &,
+    Accumulator<hidden_size_1280> *, DeltaView, Accumulator<hidden_size_1280> &, DeltaView,
+    DeltaView) const;
 template NetworkOutput Model::Evaluate(
     const std::array<Accumulator<hidden_size>, 2> &, const enyo::Board &) const;
 template NetworkOutput Model::Evaluate(

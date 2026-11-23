@@ -140,6 +140,20 @@ public:
         Accumulator<Hidden> & result,
         DeltaView halfka,
         DeltaView threats) const;
+    // The refresh-cache update of a perspective whose king moved. Each cache
+    // entry holds the biases plus a set of HalfKA rows; first `to` gets
+    // `to_halfka` and, if given, `from` gets `from_halfka`, both stored back.
+    // Then result = (*parent - *from) + *to + threats with a parent, or
+    // *to + threats without one (a refresh: `threats` lists them all).
+    template<size_t Hidden>
+    void ApplyCachedKing(
+        const Accumulator<Hidden> * parent,
+        Accumulator<Hidden> & result,
+        Accumulator<Hidden> * from,
+        DeltaView from_halfka,
+        Accumulator<Hidden> & to,
+        DeltaView to_halfka,
+        DeltaView threats) const;
     template<size_t Hidden>
     NetworkOutput Evaluate(
         const std::array<Accumulator<Hidden>, 2> & accumulators,

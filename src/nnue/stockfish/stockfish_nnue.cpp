@@ -63,6 +63,9 @@ struct PendingUpdate {
     FullThreats::IncrementalDelta threats;
     // Rebuild from this ply's own feature lists instead.
     bool refresh = false;
+    // This perspective's king moved: its HalfKA rows come from the refresh
+    // cache instead of `halfka`, which is left empty.
+    bool king = false;
 };
 
 template<size_t Hidden>
@@ -70,6 +73,7 @@ struct PlyState {
     std::array<Accumulator<Hidden>, 2> accumulators;
     std::array<PerspectiveFeatures, 2> features;
     std::array<PendingUpdate, 2> pending;
+    std::array<enyo::square_t, 2> kings{};
     uint64_t hash = 0;
     uint64_t generation = 0;
     int eval = 0;
@@ -81,6 +85,38 @@ struct PlyState {
     // features[].threats hold this position's lists. The move-driven update
     // only needs the changes, so it leaves them stale.
     bool threats_listed = false;
+};
+
+// The refresh cache (Stockfish's AccumulatorCaches, "Finny tables"): per
+// perspective and king square, the biases plus the HalfKA rows of the pieces
+// last seen with the king there. A king move or refresh brings the entry to
+// the current pieces with the few rows that differ instead of rebuilding
+// every row. Threat rows are not cached: they depend on the king only through
+// its half of the board.
+template<size_t Hidden>
+struct CacheEntry {
+    Accumulator<Hidden> accumulator;
+    HalfKAv2Hm::ActiveFeatures features;
+};
+
+template<size_t Hidden>
+struct Stack {
+    std::vector<PlyState<Hidden>> plies;
+    // [perspective * 64 + king square]; empty until first used.
+    std::vector<CacheEntry<Hidden>> cache;
+    uint64_t cache_generation = 0;
+
+    CacheEntry<Hidden> & Entry(enyo::Color perspective, enyo::square_t king) {
+        if (cache_generation != model_generation) {
+            cache.resize(2 * square_count);
+            for (CacheEntry<Hidden> & entry : cache) {
+                active_model->Reset(entry.accumulator);
+                entry.features.size = 0;
+            }
+            cache_generation = model_generation;
+        }
+        return cache[static_cast<size_t>(perspective) * square_count + static_cast<size_t>(king)];
+    }
 };
 
 template<size_t Capacity, typename Update>
@@ -119,58 +155,95 @@ void GetFeatures(
     }
 }
 
+template<size_t Capacity>
+void CopyFeatures(FeatureList<Capacity> & dest, const FeatureList<Capacity> & src) {
+    dest.size = src.size;
+    std::copy_n(src.values.begin(), src.size, dest.values.begin());
+}
+
+// The rows that take a cache entry to `features`, which it then holds.
 template<size_t Hidden>
-void RefreshPerspective(Accumulator<Hidden> & accumulator, const PerspectiveFeatures & features) {
-    FeatureDeltaList halfka;
-    FeatureDeltaList threats;
-    for (size_t i = 0; i < features.halfka.size; ++i)
-        halfka.add(features.halfka.values[i]);
-    for (size_t i = 0; i < features.threats.size; ++i)
-        threats.add(features.threats.values[i]);
-    active_model->ApplyDeltas<Hidden>(nullptr, accumulator, halfka, threats);
+DeltaList<HalfKAv2Hm::max_active_features> CacheDifference(
+    CacheEntry<Hidden> & entry, const HalfKAv2Hm::ActiveFeatures & features)
+{
+    DeltaList<HalfKAv2Hm::max_active_features> delta;
+    ApplyFeatureDifference(entry.features, features, [&](FeatureIndex index, int sign) {
+        sign > 0 ? delta.add(index) : delta.remove(index);
+    });
+    CopyFeatures(entry.features, features);
+    return delta;
+}
+
+// Rebuilds one perspective of `state` from its feature lists: the HalfKA
+// rows from the refresh cache, every threat row from scratch.
+template<size_t Hidden>
+void RefreshPerspective(Stack<Hidden> & stack, PlyState<Hidden> & state, enyo::Color perspective) {
+    const PerspectiveFeatures & features = state.features[perspective];
+    CacheEntry<Hidden> & entry = stack.Entry(perspective, state.kings[perspective]);
+    const auto halfka = CacheDifference(entry, features.halfka);
+    active_model->ApplyCachedKing<Hidden>(
+        nullptr, state.accumulators[perspective], nullptr, DeltaView{{}, {}},
+        entry.accumulator, halfka,
+        DeltaView{{features.threats.values.data(), features.threats.size}, {}});
+}
+
+// `state` = `parent` with this perspective's king moved: the HalfKA rows
+// swap through the cache entries of both king squares.
+template<size_t Hidden>
+void UpdateKingPerspective(
+    Stack<Hidden> & stack,
+    PlyState<Hidden> & state,
+    const PlyState<Hidden> & parent,
+    enyo::Color perspective,
+    DeltaView threats)
+{
+    CacheEntry<Hidden> & from = stack.Entry(perspective, parent.kings[perspective]);
+    CacheEntry<Hidden> & to = stack.Entry(perspective, state.kings[perspective]);
+    const auto from_halfka = CacheDifference(from, parent.features[perspective].halfka);
+    const auto to_halfka = CacheDifference(to, state.features[perspective].halfka);
+    active_model->ApplyCachedKing<Hidden>(
+        &parent.accumulators[perspective], state.accumulators[perspective],
+        &from.accumulator, from_halfka, to.accumulator, to_halfka, threats);
 }
 
 template<size_t Hidden>
-void Refresh(
-    PlyState<Hidden> & state,
-    const std::array<PerspectiveFeatures, 2> & features)
-{
+void Refresh(Stack<Hidden> & stack, PlyState<Hidden> & state) {
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective)
-        RefreshPerspective(state.accumulators[perspective], features[perspective]);
+        RefreshPerspective(stack, state, static_cast<enyo::Color>(perspective));
 }
 
 template<size_t Hidden>
 void UpdateFromParent(
+    Stack<Hidden> & stack,
     PlyState<Hidden> & state,
-    const PlyState<Hidden> & parent,
-    const std::array<PerspectiveFeatures, 2> & features)
+    const PlyState<Hidden> & parent)
 {
+    const auto & features = state.features;
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
-        FeatureDeltaList halfka;
         FeatureDeltaList threats;
-        ApplyFeatureDifference(
-            parent.features[perspective].halfka,
-            features[perspective].halfka,
-            [&](FeatureIndex index, int sign) {
-                sign > 0 ? halfka.add(index) : halfka.remove(index);
-            });
         ApplyFeatureDifference(
             parent.features[perspective].threats,
             features[perspective].threats,
             [&](FeatureIndex index, int sign) {
                 sign > 0 ? threats.add(index) : threats.remove(index);
             });
+        if (state.kings[perspective] != parent.kings[perspective]) {
+            UpdateKingPerspective(
+                stack, state, parent, static_cast<enyo::Color>(perspective), threats);
+            continue;
+        }
+        FeatureDeltaList halfka;
+        ApplyFeatureDifference(
+            parent.features[perspective].halfka,
+            features[perspective].halfka,
+            [&](FeatureIndex index, int sign) {
+                sign > 0 ? halfka.add(index) : halfka.remove(index);
+            });
         active_model->ApplyDeltas(
             &parent.accumulators[perspective],
             state.accumulators[perspective],
             halfka, threats);
     }
-}
-
-template<size_t Capacity>
-void CopyFeatures(FeatureList<Capacity> & dest, const FeatureList<Capacity> & src) {
-    dest.size = src.size;
-    std::copy_n(src.values.begin(), src.size, dest.values.begin());
 }
 
 // dest = (src - removed) + added, all sorted; removed must all be in src.
@@ -203,7 +276,8 @@ void PatchFeatures(
 // parent's features instead of regenerating and diffing every feature; they
 // are applied when an evaluation needs them. A king move that changes its
 // perspective's orientation rewrites every feature of that perspective, which
-// is refreshed instead. A feature set without a move-driven threat update is
+// is refreshed instead; one that keeps it takes its HalfKA rows from the
+// refresh cache. A feature set without a move-driven threat update is
 // left to the full path. Returns false without touching `state` then.
 template<KingInputs Inputs, size_t Hidden>
 bool UpdateFromMove(
@@ -222,6 +296,7 @@ bool UpdateFromMove(
             pending.halfka.added_size = pending.halfka.removed_size = 0;
             pending.threats.added_size = pending.threats.removed_size = 0;
             pending.refresh = false;
+            pending.king = false;
         }
         state.threats_listed = parent.threats_listed;
         return true;
@@ -270,21 +345,16 @@ bool UpdateFromMove(
         auto & halfka = pending.halfka;
         halfka.added_size = halfka.removed_size = 0;
         pending.refresh = reoriented && color == mover;
+        pending.king = king_move && color == mover && !reoriented;
         if (pending.refresh) {
             std::array<ThreatFeatures, 2> threats;
             active_model->GetThreatFeatures(board, threats);
             state.features[color].halfka = KingFeatures<Inputs>(board, color);
             state.features[color].threats = threats[color];
-        } else if (king_move && color == mover) {
+        } else if (pending.king) {
             // This perspective's king bucket changed: every piece-square
             // feature does.
             state.features[color].halfka = KingFeatures<Inputs>(board, color);
-            ApplyFeatureDifference(
-                parent.features[color].halfka,
-                state.features[color].halfka,
-                [&](FeatureIndex index, int sign) {
-                    sign > 0 ? halfka.add(index) : halfka.remove(index);
-                });
         } else {
             // This perspective's king did not move: at most two pieces leave
             // a square and two arrive.
@@ -315,7 +385,8 @@ bool UpdateFromMove(
 // of it and of every ancestor not yet computed. Every ply up to `ply` holds
 // the current line.
 template<size_t Hidden>
-void Materialize(std::vector<PlyState<Hidden>> & plies, size_t ply) {
+void Materialize(Stack<Hidden> & stack, size_t ply) {
+    std::vector<PlyState<Hidden>> & plies = stack.plies;
     size_t first = ply;
     while (!plies[first].computed) {
         assert(first > 0);
@@ -324,9 +395,12 @@ void Materialize(std::vector<PlyState<Hidden>> & plies, size_t ply) {
     for (size_t p = first + 1; p <= ply; ++p) {
         PlyState<Hidden> & state = plies[p];
         for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
-            const PendingUpdate & pending = state.pending[perspective];
+            const auto color = static_cast<enyo::Color>(perspective);
+            const PendingUpdate & pending = state.pending[color];
             if (pending.refresh)
-                RefreshPerspective(state.accumulators[perspective], state.features[perspective]);
+                RefreshPerspective(stack, state, color);
+            else if (pending.king)
+                UpdateKingPerspective(stack, state, plies[p - 1], color, pending.threats);
             else
                 active_model->ApplyDeltas(
                     &plies[p - 1].accumulators[perspective], state.accumulators[perspective],
@@ -371,13 +445,17 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
 // Brings plies[ply] up to date with `board`: from its parent when that holds
 // the previous position, from scratch otherwise.
 template<KingInputs Inputs, size_t Hidden>
-void Rebuild(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply) {
+void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+    std::vector<PlyState<Hidden>> & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
     // A child still pending holds changes relative to the position this ply
     // held; it must not be reused under the new one.
     if (ply + 1 < plies.size() && !plies[ply + 1].computed)
         plies[ply + 1].valid = false;
     state.computed = false;
+    for (int perspective = enyo::white; perspective <= enyo::black; ++perspective)
+        state.kings[perspective] = static_cast<enyo::square_t>(
+            enyo::lsb(board.pt_bb[perspective][enyo::king]));
     bool updated = false;
     if (ply > 0) {
         const PlyState<Hidden> & parent = plies[ply - 1];
@@ -387,9 +465,9 @@ void Rebuild(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, s
             && parent.hash == ExpectedParentHash(board, root)) {
             updated = UpdateFromMove<Inputs>(board, state, parent);
             if (!updated && parent.threats_listed) {
-                Materialize(plies, ply - 1);
+                Materialize(stack, ply - 1);
                 GetFeatures<Inputs>(board, state.features);
-                UpdateFromParent(state, parent, state.features);
+                UpdateFromParent(stack, state, parent);
                 state.computed = true;
                 state.threats_listed = true;
                 updated = true;
@@ -398,7 +476,7 @@ void Rebuild(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, s
     }
     if (!updated) {
         GetFeatures<Inputs>(board, state.features);
-        Refresh(state, state.features);
+        Refresh(stack, state);
         state.computed = true;
         state.threats_listed = true;
     }
@@ -411,39 +489,37 @@ void Rebuild(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, s
 
 constexpr size_t initial_plies = 512;
 
-// Plies of the active net's accumulator width; a net of the other width
+// The stack of the active net's accumulator width; a net of the other width
 // releases the stack it does not use.
 template<size_t Hidden, size_t Other>
-std::vector<PlyState<Hidden>> & PliesFor(
-    std::vector<PlyState<Hidden>> & plies, std::vector<PlyState<Other>> & other, size_t ply)
-{
-    if (ply >= plies.size()) {
-        plies.resize(std::max(ply + 1, initial_plies));
+Stack<Hidden> & StackFor(Stack<Hidden> & stack, Stack<Other> & other, size_t ply) {
+    if (ply >= stack.plies.size()) {
+        stack.plies.resize(std::max(ply + 1, initial_plies));
         other = {};
     }
-    return plies;
+    return stack;
 }
 
 template<size_t Hidden>
-void PrepareIn(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply) {
-    const PlyState<Hidden> & state = plies[ply];
+void PrepareIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+    const PlyState<Hidden> & state = stack.plies[ply];
     if (state.valid && state.generation == model_generation && state.hash == board.hash)
         return;
 
     if (active_model->king_inputs() == KingInputs::halfkav2_hm)
-        Rebuild<KingInputs::halfkav2_hm>(plies, board, ply);
+        Rebuild<KingInputs::halfkav2_hm>(stack, board, ply);
     else
-        Rebuild<KingInputs::enyo_halfka>(plies, board, ply);
+        Rebuild<KingInputs::enyo_halfka>(stack, board, ply);
 }
 
 template<size_t Hidden>
-int EvaluateIn(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply) {
-    PrepareIn(plies, board, ply);
-    PlyState<Hidden> & state = plies[ply];
+int EvaluateIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+    PrepareIn(stack, board, ply);
+    PlyState<Hidden> & state = stack.plies[ply];
     if (state.eval_valid)
         return state.eval;
 
-    Materialize(plies, ply);
+    Materialize(stack, ply);
     const NetworkOutput output = active_model->Evaluate(state.accumulators, board);
     state.eval = ScaleNetOutput(output, board);
     state.eval_valid = true;
@@ -452,11 +528,11 @@ int EvaluateIn(std::vector<PlyState<Hidden>> & plies, const enyo::Board & board,
 
 template<size_t Hidden>
 std::array<int, 2> EvaluateTermsIn(
-    std::vector<PlyState<Hidden>> & plies, const enyo::Board & board, size_t ply)
+    Stack<Hidden> & stack, const enyo::Board & board, size_t ply)
 {
-    PrepareIn(plies, board, ply);
-    Materialize(plies, ply);
-    const NetworkOutput output = active_model->Evaluate(plies[ply].accumulators, board);
+    PrepareIn(stack, board, ply);
+    Materialize(stack, ply);
+    const NetworkOutput output = active_model->Evaluate(stack.plies[ply].accumulators, board);
     return {output.psqt, output.positional};
 }
 
@@ -464,14 +540,14 @@ std::array<int, 2> EvaluateTermsIn(
 
 // Only the stack of the active net's width is allocated.
 struct State::Impl {
-    std::vector<PlyState<hidden_size>> plies;
-    std::vector<PlyState<hidden_size_1280>> plies_1280;
+    Stack<hidden_size> stack;
+    Stack<hidden_size_1280> stack_1280;
 
-    std::vector<PlyState<hidden_size>> & Plies(size_t ply) {
-        return PliesFor(plies, plies_1280, ply);
+    Stack<hidden_size> & Plies(size_t ply) {
+        return StackFor(stack, stack_1280, ply);
     }
-    std::vector<PlyState<hidden_size_1280>> & Plies1280(size_t ply) {
-        return PliesFor(plies_1280, plies, ply);
+    Stack<hidden_size_1280> & Plies1280(size_t ply) {
+        return StackFor(stack_1280, stack, ply);
     }
 };
 
