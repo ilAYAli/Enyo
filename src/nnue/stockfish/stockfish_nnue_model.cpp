@@ -533,8 +533,8 @@ LoadResult Model::Load(const char * path) {
     if (description_size > 1 << 20)
         return {LoadStatus::invalid, "Stockfish NNUE description is too large"};
 
-    description_.resize(description_size);
-    if (!reader.read(description_.data(), description_.size(), "Stockfish description"))
+    std::string description(description_size, '\0');  // read and discarded
+    if (!reader.read(description.data(), description.size(), "Stockfish description"))
         return {LoadStatus::invalid, reader.error()};
 
     std::string error;

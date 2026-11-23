@@ -156,7 +156,6 @@ public:
         const std::array<Accumulator<Hidden>, 2> & accumulators,
         const enyo::Board & board) const;
 
-    const std::string & description() const { return description_; }
 
 private:
     // current: FullThreats (nnue-pytorch Full_Threats+HalfKAv2_hm^ nets);
@@ -184,7 +183,6 @@ private:
     BucketScheme bucket_scheme_ = BucketScheme::piece_count;
     FeatureVariant feature_variant_ = FeatureVariant::legacy;
     KingInputs king_inputs_ = KingInputs::halfkav2_hm;
-    std::string description_;
 };
 
 inline constexpr uint32_t format_version = 0x6A448AFAu;

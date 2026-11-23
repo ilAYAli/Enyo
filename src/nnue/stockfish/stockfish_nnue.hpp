@@ -21,7 +21,6 @@ void Activate(std::unique_ptr<Model> model);
 bool Enabled();
 bool UsesPawnPairs();
 uint64_t Generation();
-std::string_view Description();
 
 class State {
 public:
