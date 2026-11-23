@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "board.hpp"
+#include "config.hpp"
 #include "search.hpp"
 #include "movelist.hpp"
 #include "movegen.hpp"
@@ -184,11 +185,14 @@ static inline void prioritize_moves(
             }
             // Losing captures (SEE < 0) go below killers, counters and
             // quiets: searching QxP-defended before good quiet moves
-            // wastes nodes at every ABSEARCH node. MVV-LVA orders within
+            // wastes nodes at every ABSEARCH node. MVV-LVA plus the
+            // learned capture history orders within each band.
+            const int capture_score = mvvlva(move)
+                + worker.capture_history_entry(Us, move) / cfgmgr.caphist_div;
             if (ST == ABSEARCH && !see_ge<Us>(board, move))
-                score = NEGATIVE_SCORE + mvvlva(move);
+                score = NEGATIVE_SCORE + capture_score;
             else
-                score = CAPTURE_SCORE + mvvlva(move);
+                score = CAPTURE_SCORE + capture_score;
         } else if (move.flags() & Move::Flags::promote) {
             score = (move.promo_piece() == queen) ? PROMOTE_SCORE : DRAW_SCORE;
         } else if constexpr (ST == QSEARCH) {

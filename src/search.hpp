@@ -182,6 +182,16 @@ struct Worker {
     // colour, so a configuration on one wing is recognised whatever the
     // other side's pieces are doing.
     std::array<std::array<std::array<int16_t, corr_size>, color_nb>, color_nb> nonpawn_corr_history{};
+    // Capture history: [side][moving piece][to][captured piece type],
+    // learned like the quiet history and added to MVV-LVA when ordering
+    // captures.
+    using CaptureHistoryTable =
+        std::array<std::array<std::array<int16_t, piece_type_nb>, square_nb>, piece_type_nb>;
+    std::array<CaptureHistoryTable, color_nb> capture_history{};
+    int16_t & capture_history_entry(Color us, Move move) {
+        return capture_history[us][static_cast<size_t>(move.src_piece())][move.dst_sq()]
+            [static_cast<size_t>(move.dst_piece())];
+    }
     int id { };
 };
 
