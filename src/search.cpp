@@ -774,30 +774,26 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             }
         }
     }
-    // qsearch's move list is captures-only (plus legal evasions when in
-    // check). A fail-high (best_value >= beta) is a genuine lower bound
-    // on the true score — a capture that beats beta refutes the position
-    // regardless of what quiet moves would have done. But a fail-low is
-    // an upper bound only *over the captures-only subset*; a quiet move
-    // we never generated could still beat alpha. Storing it as
-    // UpperBound with full depth is unsound — a later negamax probe at
-    // `tte->depth >= depth` would cut on a value that didn't see the
-    // quiet moves. Same class of bug as the qsearch-ExactBound attempt
-    // we already reverted (see exactbound stash tags).
-    //
-    // Fix: only store the fail-high LowerBound from qsearch. Drop the
-    // fail-low UpperBound path entirely. Loses some move-ordering hint
-    // via tt_move but removes the unsoundness.
-    if (!thread::pool.stop.load(std::memory_order_relaxed)
-        && best_move
-        && best_value >= beta) {
-        tt::ttable.store(
-            b.hash,
-            best_move,
-            tt::value_to(best_value, ss->ply),
-            tt::type::LowerBound,
-            depth
-        );
+    // qsearch results are stored at a fixed depth of 0 (Stockfish's
+    // DEPTH_QS), whatever qsearch's own ply counter says. Its `depth`
+    // counts up (each capture passes depth + 1, and razoring enters with
+    // depth > 0), so storing it made captures-only bounds look like
+    // depth-1..3 main-search results: negamax took `tte->depth >= depth`
+    // cutoffs on values that never saw a quiet move. At depth 0 only
+    // qsearch reuses them (negamax nodes have depth >= 1). Fail-low upper
+    // bounds are not stored: with single-entry TT slots, storing one at
+    // nearly every qsearch node evicted deep entries and lost Elo
+    // (-4.3 +-7.6).
+    if (!thread::pool.stop.load(std::memory_order_relaxed)) {
+        if (best_move && best_value >= beta) {
+            tt::ttable.store(
+                b.hash,
+                best_move,
+                tt::value_to(best_value, ss->ply),
+                tt::type::LowerBound,
+                0
+            );
+        }
     }
 
     return best_value;
