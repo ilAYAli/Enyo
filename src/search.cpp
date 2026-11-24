@@ -1154,6 +1154,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
                 if ((si.nodes & 1023U) == 0 && worker.time_expired())
                     return Value::draw;
 
+                si.nodes++;
                 apply_move<Us, true, true>(b, move, &worker.si.nnue);
                 tt::ttable.prefetch(b.hash);
                 Value probcut_value = -qsearch<Them, NodeType::NonPV>(
@@ -1269,7 +1270,6 @@ moves_loop:
             return Value::draw;
         }
 
-        si.nodes++;
         ss->move = move;
         ss->move_count++;
 
@@ -1438,7 +1438,10 @@ moves_loop:
         // it may be needed in LMR below (after apply_move where b is the child).
         if (is_quiet) protect_quiet_check();
 
-        // make move
+        // make move. Count the node here, as Stockfish does, not when the
+        // move is picked: a move the pruning above skips is never searched,
+        // and counting it made "go nodes" and nps cover ~20% fewer real nodes.
+        si.nodes++;
         apply_move<Us, true, true>(b, move, &worker.si.nnue);
         tt::ttable.prefetch(b.hash);
         bool child_pv_valid = false;
