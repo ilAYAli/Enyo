@@ -2067,7 +2067,7 @@ void search_position(Worker & worker)
                 std::string info_string = std::format(
                     "info depth {} score {}{} nodes {} nps {} time {} hashfull {} pv {}",
                     depth,
-                    mate_distance ? std::format("mate {}", mate_distance) : std::format("cp {}", value),
+                    mate_distance ? std::format("mate {}", mate_distance) : std::format("cp {}", uci_cp(value, board)),
                     worker.bestmove_lowerbound ? " lowerbound" : "",
                     thread::pool.get_nodes(),
                     thread::pool.get_nps(),
@@ -2188,7 +2188,7 @@ void search_position(Worker & worker)
 
         const std::string score_info = mate_distance
             ? std::format("mate {}", mate_distance)
-            : std::format("cp {}", value);
+            : std::format("cp {}", uci_cp(value, board));
 
         si.update_elapsed_time();
 
@@ -2229,7 +2229,7 @@ void search_position(Worker & worker)
     if (worker.id == 0) {
         si.update_elapsed_time();
         if (si.has_searchmoves)
-            ucilog("info string forced score {}\n", value);
+            ucilog("info string forced score {}\n", uci_cp(value, board));
 
         Move out = is_active_root_move(shortest_mate.move) ? shortest_mate.move : worker.bestmove;
 
