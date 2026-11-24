@@ -178,6 +178,13 @@ struct Worker {
     // best move that ate most of the iteration's nodes means the search
     // has converged, so the next iteration's soft deadline can shrink.
     std::array<std::array<uint64_t, square_nb>, square_nb> root_move_nodes{};
+    // Running average of each root move's search scores over the whole
+    // `go` (src/dst-indexed, Value::none until searched): the score becomes
+    // (score + average) / 2 each time the move finishes, as in Stockfish.
+    std::array<std::array<Value, square_nb>, square_nb> root_move_average{};
+    // Eval bias per side to move, in cp, set from the best root move's
+    // average at the start of each iteration (see cfgmgr.optimism_scale).
+    std::array<int, color_nb> optimism{};
     // Follow-up move history: like cmh but keyed by our own move two
     // plies back ((ss-2)->move) instead of the opponent's reply.
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> fmh{};

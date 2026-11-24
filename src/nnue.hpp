@@ -2,6 +2,7 @@
 #include "types.hpp"
 #include "nnue/stockfish/stockfish_nnue.hpp"
 
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -14,10 +15,12 @@ namespace enyo {
 namespace NNUE {
 
 struct Net {
+    // Holds the net's terms, not the score: the score also depends on the
+    // search's optimism. `key` is the hash with the index bits set, which
+    // the slot already implies, so a zeroed entry matches no position.
     struct NetworkEvalCacheEntry {
-        uint64_t hash {};
-        int32_t eval {};
-        uint8_t valid {};
+        uint64_t key {};
+        std::array<int, 2> terms {};
     };
 
     // Direct-mapped hash-indexed Evaluate cache. Sizing is identity-safe: it
@@ -62,7 +65,8 @@ struct Net {
 
     void refresh();
 
-    int Evaluate(const enyo::Board & board);
+    // Centipawns for the side to move; `optimism` as in Stockfish::Scale.
+    int Evaluate(const enyo::Board & board, int optimism = 0);
 };
 
 // The build-time INCBIN blob of net/default.nn (a format-1 Enyo net).

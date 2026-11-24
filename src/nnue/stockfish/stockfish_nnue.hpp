@@ -21,6 +21,10 @@ void Activate(std::unique_ptr<Model> model);
 bool Enabled();
 bool UsesPawnPairs();
 uint64_t Generation();
+// The search score of the net terms below: centipawns for the side to move.
+// `optimism` (centipawns) biases it toward the search's root score; zero
+// outside search.
+int Scale(std::array<int, 2> terms, const enyo::Board & board, int optimism);
 
 class State {
 public:
@@ -32,9 +36,10 @@ public:
     State & operator=(State && other) noexcept;
 
     void Prepare(const enyo::Board & board, size_t ply);
-    int Evaluate(const enyo::Board & board, size_t ply);
+    int Evaluate(const enyo::Board & board, size_t ply, int optimism = 0);
     // The net's PSQT and positional terms for the side to move, in Stockfish
-    // internal units, before Evaluate's scaling (trainer parity checks).
+    // internal units, before Evaluate's scaling (trainer parity checks and
+    // the eval cache).
     std::array<int, 2> EvaluateTerms(const enyo::Board & board, size_t ply);
     void Clear();
 

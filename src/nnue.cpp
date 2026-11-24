@@ -1,6 +1,8 @@
 #include "nnue.hpp"
 #include "board.hpp"
 
+#include <algorithm>
+
 #define INCBIN_STYLE INCBIN_STYLE_CAMEL
 #include "incbin/incbin.h"
 INCBIN(EVAL, EVAL_FILE);
@@ -22,29 +24,19 @@ void Net::ensure_eval_cache_current() {
     const uint64_t generation = Stockfish::Generation();
     if (eval_cache_generation == generation)
         return;
-    for (auto & entry : network_eval_cache) {
-        entry.hash = 0;
-        entry.valid = 0;
-    }
+    std::ranges::fill(network_eval_cache, NetworkEvalCacheEntry{});
     eval_cache_generation = generation;
 }
 
-int32_t Net::Evaluate(const enyo::Board & board) {
+int32_t Net::Evaluate(const enyo::Board & board, int optimism) {
     ensure_eval_cache_current();
 
-    auto & entry = network_eval_cache[
-        board.hash & (network_eval_cache_size - 1)];
-    if (entry.hash == board.hash && entry.valid)
-        return entry.eval;
-
-    const int32_t eval = state.Evaluate(board, ply);
-    if (entry.hash != board.hash) {
-        entry.hash = board.hash;
-        entry.valid = 0;
-    }
-    entry.eval = eval;
-    entry.valid = 1;
-    return eval;
+    constexpr uint64_t index_mask = network_eval_cache_size - 1;
+    auto & entry = network_eval_cache[board.hash & index_mask];
+    const uint64_t key = board.hash | index_mask;
+    if (entry.key != key)
+        entry = {key, state.EvaluateTerms(board, ply)};
+    return Stockfish::Scale(entry.terms, board, optimism);
 }
 
 const unsigned char * EmbeddedNetworkData() {

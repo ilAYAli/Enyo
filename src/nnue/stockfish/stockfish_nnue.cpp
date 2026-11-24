@@ -76,7 +76,7 @@ struct PlyState {
     std::array<enyo::square_t, 2> kings{};
     uint64_t hash = 0;
     uint64_t generation = 0;
-    int eval = 0;
+    NetworkOutput output;
     bool valid = false;
     bool eval_valid = false;
     // accumulators hold this position; otherwise they are the parent's plus
@@ -419,12 +419,13 @@ uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState<Hidden> & 
 
 constexpr double stockfish_pawn_value = 208.0;
 
-// Shapes the raw net output into a search score (the idea follows
-// Stockfish's evaluate(), without optimism): weight the two output terms,
-// damp positions where they disagree, and scale with material so an
-// advantage weighs more with pieces on. The knobs are UCI options so
-// SPSA can fit them to Enyo's search.
-int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
+// Shapes the raw net output into a search score, as Stockfish's evaluate()
+// does: weight the two output terms, damp positions where they disagree, and
+// scale with material so an advantage weighs more with pieces on. Optimism
+// (centipawns, for the side to move) is the search's bias toward its root
+// score; it grows with the disagreement and joins the material blend. The
+// knobs are UCI options so SPSA can fit them to Enyo's search.
+int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int optimism) {
     using enyo::white, enyo::black;
     const auto & cfg = enyo::cfgmgr;
     const int64_t weighted =
@@ -432,13 +433,17 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board) {
          + int64_t{cfg.eval_positional_weight} * output.positional) / 128;
     const int64_t disagreement = std::abs(output.psqt - output.positional);
     const int64_t damped = weighted - weighted * disagreement / cfg.eval_complexity_div;
+    int64_t bias = std::llround(optimism * stockfish_pawn_value / 100.0);
+    bias += bias * disagreement / cfg.optimism_complexity_div;
     const auto count = [&](enyo::PieceType p) {
         return enyo::count_bits(board.pt_bb[white][p] | board.pt_bb[black][p]);
     };
     const int64_t material = int64_t{cfg.eval_material_pawn} * count(enyo::pawn)
         + 781 * count(enyo::knight) + 825 * count(enyo::bishop)
         + 1276 * count(enyo::rook) + 2538 * count(enyo::queen);
-    const int64_t v = damped * (cfg.eval_material_base + material) / cfg.eval_material_base;
+    const int64_t v = (damped * (cfg.eval_material_base + material)
+                       + bias * (cfg.optimism_material_base + material))
+        / cfg.eval_material_base;
     return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / stockfish_pawn_value));
 }
 
@@ -512,28 +517,18 @@ void PrepareIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
         Rebuild<KingInputs::enyo_halfka>(stack, board, ply);
 }
 
+// The terms are cached rather than the score: the score also depends on the
+// search's optimism, which changes between iterations.
 template<size_t Hidden>
-int EvaluateIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+NetworkOutput EvaluateTermsIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     PrepareIn(stack, board, ply);
     PlyState<Hidden> & state = stack.plies[ply];
-    if (state.eval_valid)
-        return state.eval;
-
-    Materialize(stack, ply);
-    const NetworkOutput output = active_model->Evaluate(state.accumulators, board);
-    state.eval = ScaleNetOutput(output, board);
-    state.eval_valid = true;
-    return state.eval;
-}
-
-template<size_t Hidden>
-std::array<int, 2> EvaluateTermsIn(
-    Stack<Hidden> & stack, const enyo::Board & board, size_t ply)
-{
-    PrepareIn(stack, board, ply);
-    Materialize(stack, ply);
-    const NetworkOutput output = active_model->Evaluate(stack.plies[ply].accumulators, board);
-    return {output.psqt, output.positional};
+    if (!state.eval_valid) {
+        Materialize(stack, ply);
+        state.output = active_model->Evaluate(state.accumulators, board);
+        state.eval_valid = true;
+    }
+    return state.output;
 }
 
 } // namespace
@@ -578,6 +573,12 @@ uint64_t Generation() {
     return model_generation;
 }
 
+int Scale(std::array<int, 2> terms, const enyo::Board & board, int optimism) {
+    if (!active_model)
+        return 0;
+    return ScaleNetOutput({terms[0], terms[1]}, board, optimism);
+}
+
 State::State() = default;
 State::~State() = default;
 
@@ -605,14 +606,8 @@ void State::Prepare(const enyo::Board & board, size_t ply) {
         PrepareIn(impl_->Plies1280(ply), board, ply);
 }
 
-int State::Evaluate(const enyo::Board & board, size_t ply) {
-    if (!active_model)
-        return 0;
-    if (!impl_)
-        impl_ = std::make_unique<Impl>();
-    if (active_model->hidden() == hidden_size)
-        return EvaluateIn(impl_->Plies(ply), board, ply);
-    return EvaluateIn(impl_->Plies1280(ply), board, ply);
+int State::Evaluate(const enyo::Board & board, size_t ply, int optimism) {
+    return Scale(EvaluateTerms(board, ply), board, optimism);
 }
 
 std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
@@ -620,9 +615,10 @@ std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
         return {};
     if (!impl_)
         impl_ = std::make_unique<Impl>();
-    if (active_model->hidden() == hidden_size)
-        return EvaluateTermsIn(impl_->Plies(ply), board, ply);
-    return EvaluateTermsIn(impl_->Plies1280(ply), board, ply);
+    const NetworkOutput output = active_model->hidden() == hidden_size
+        ? EvaluateTermsIn(impl_->Plies(ply), board, ply)
+        : EvaluateTermsIn(impl_->Plies1280(ply), board, ply);
+    return {output.psqt, output.positional};
 }
 
 void State::Clear() {

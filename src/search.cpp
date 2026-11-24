@@ -364,11 +364,12 @@ bool mop_up_score(Board const & b, Value & score)
 }
 
 template <Color Us>
-Value evaluate(Board & b, NNUE::Net * nnue)
+Value evaluate(Board & b, Worker & worker)
 {
     if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
         return scale_by_halfmove_clock(b, known);
-    return scale_by_halfmove_clock(b, static_cast<Value>(nnue->Evaluate(b)));
+    return scale_by_halfmove_clock(
+        b, static_cast<Value>(worker.si.nnue.Evaluate(b, worker.optimism[Us])));
 }
 
 template <Color Us, NodeType Node>
@@ -680,7 +681,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
     if (ss->ply >= MAX_PLY) {
         return ss->in_check
             ? Value::draw
-            : evaluate<Us>(b, &si.nnue);
+            : evaluate<Us>(b, worker);
     }
 
     if (is_repetition_draw(b, ss->ply) || fifty_move_draw_at_node<Us>(b, ss->in_check)) {
@@ -725,7 +726,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             return mated_in(ss->ply);
     } else {
         best_value = ss->eval = static_cast<Value>(
-            evaluate<Us>(b, &si.nnue)
+            evaluate<Us>(b, worker)
             + corr_history_adjustment(worker, Us, corr_index(b)));
         if (best_value >= beta) {
             // No TT store here. A stand-pat cutoff is a static eval, not a
@@ -829,7 +830,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     if (ss->ply >= MAX_PLY) {
         ss->in_check = is_check<Us>(b);
         return !ss->in_check
-            ? evaluate<Us>(b, &si.nnue)
+            ? evaluate<Us>(b, worker)
             : Value::draw;
     }
 
@@ -1012,7 +1013,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // Other combinations would widen, not tighten, so raw wins.
     corr_idx = corr_index(b);
     ss->eval = static_cast<Value>(
-        evaluate<Us>(b, &si.nnue)
+        evaluate<Us>(b, worker)
         + corr_history_adjustment(worker, Us, corr_idx));
     ss->static_eval = ss->eval;
     if (ss->tthit && tt_value != Value::none) {
@@ -1539,6 +1540,8 @@ moves_loop:
 
         if constexpr (NT == NodeType::Root) {
             worker.root_move_nodes[move.src_sq()][move.dst_sq()] += si.nodes - root_nodes_before;
+            Value & average = worker.root_move_average[move.src_sq()][move.dst_sq()];
+            average = average == Value::none ? value : static_cast<Value>((value + average) / 2);
         }
 
         if (value > best_value) {
@@ -1753,6 +1756,9 @@ void search_position(Worker & worker)
         : generate_legal_moves<black>(board);
 
     worker.root_moves = legal_fallback;
+    for (auto & row : worker.root_move_average)
+        row.fill(Value::none);
+    worker.optimism = {};
     if (legal_fallback.empty()) {
         if (worker.id == 0)
             log_terminal_root_bestmove(board);
@@ -2035,6 +2041,20 @@ void search_position(Worker & worker)
         const Move bestmove_before_iter = worker.bestmove;
         const Value completed_value = value;
         worker.bestmove_scored = false;
+
+        // Optimism from the running average of the move searched first,
+        // the previous iteration's best; none before the first iteration.
+        {
+            const Move first = worker.bestmove;
+            const int average = first
+                ? worker.root_move_average[first.src_sq()][first.dst_sq()]
+                : Value::none;
+            const int optimism = average == Value::none
+                ? 0
+                : cfgmgr.optimism_scale * average / (std::abs(average) + cfgmgr.optimism_offset);
+            worker.optimism[board.side] = optimism;
+            worker.optimism[~board.side] = -optimism;
+        }
 
         value = si.board.side == white
             ? aspiration_window<white>(value, depth, worker, ss)

@@ -102,6 +102,17 @@ public:
     int eval_complexity_div = 17911;
     int eval_material_base = 78480;
     int eval_material_pawn = 542;
+    // Optimism, Stockfish's root-score bias of the eval: at the start of each
+    // root iteration a thread sets optimism_scale * avg / (|avg| +
+    // optimism_offset) cp for the side to move and its negation for the
+    // other, avg being the running average root score in cp. The eval grows
+    // it by disagreement / optimism_complexity_div and weighs it with
+    // (optimism_material_base + material) / eval_material_base. Stockfish's
+    // 137 and 81 internal units are 66 and 39 cp.
+    int optimism_scale = 66;
+    int optimism_offset = 39;
+    int optimism_complexity_div = 476;
+    int optimism_material_base = 7191;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
@@ -239,6 +250,10 @@ public:
             concat("eval_complexity_div", "spin", eval_complexity_div, int(2000), int(100000)) +
             concat("eval_material_base", "spin", eval_material_base, int(10000), int(400000)) +
             concat("eval_material_pawn", "spin", eval_material_pawn, int(0), int(2000)) +
+            concat("optimism_scale", "spin", optimism_scale, int(0), int(500)) +
+            concat("optimism_offset", "spin", optimism_offset, int(1), int(1000)) +
+            concat("optimism_complexity_div", "spin", optimism_complexity_div, int(50), int(10000)) +
+            concat("optimism_material_base", "spin", optimism_material_base, int(0), int(100000)) +
             concat("lmr_base", "spin", lmr_base, int(1), int(500)) +
             concat("lmr_divisor", "spin", lmr_divisor, int(50), int(1000)) +
             concat("razor_depth", "spin", razor_depth, int(1), int(10)) +
@@ -316,6 +331,14 @@ public:
             eval_material_base = std::clamp(std::stoi(value), 10000, 400000);
         else if (lc == "eval_material_pawn")
             eval_material_pawn = std::clamp(std::stoi(value), 0, 2000);
+        else if (lc == "optimism_scale")
+            optimism_scale = std::clamp(std::stoi(value), 0, 500);
+        else if (lc == "optimism_offset")
+            optimism_offset = std::clamp(std::stoi(value), 1, 1000);
+        else if (lc == "optimism_complexity_div")
+            optimism_complexity_div = std::clamp(std::stoi(value), 50, 10000);
+        else if (lc == "optimism_material_base")
+            optimism_material_base = std::clamp(std::stoi(value), 0, 100000);
         else if (lc == "lmr_base") {
             lmr_base = std::max(1, std::stoi(value));
             lmr_dirty = true;
