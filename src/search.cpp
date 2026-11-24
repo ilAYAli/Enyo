@@ -1560,6 +1560,9 @@ moves_loop:
                 // search actually scored.
                 if constexpr (NT == NodeType::Root) {
                     worker.bestmove = move;
+                    worker.bestmove_scored = true;
+                    worker.bestmove_lowerbound = value >= beta;
+                    worker.bestmove_value = value;
                 }
 
                 if (value >= beta) {
@@ -2030,13 +2033,53 @@ void search_position(Worker & worker)
         // current iteration's pvbm. The TM instability check (further
         // down) needs the pre-iteration value to detect bestmove changes.
         const Move bestmove_before_iter = worker.bestmove;
+        const Value completed_value = value;
+        worker.bestmove_scored = false;
 
         value = si.board.side == white
             ? aspiration_window<white>(value, depth, worker, ss)
             : aspiration_window<black>(value, depth, worker, ss);
 
         if (worker.time_expired()) {
-            restore_completed_bestmove();
+            // Interrupted iteration. As Stockfish does, keep its best move if
+            // a root move finished its search and raised alpha before the
+            // stop: the first move searched is the previous best, so any
+            // later move that replaced it scored better at this depth. An
+            // unresolved fail-low never raised alpha and keeps the previous
+            // move, as does an unproven loss score.
+            const bool keep_partial =
+                   worker.id == 0
+                && worker.bestmove_scored
+                && is_active_root_move(worker.bestmove)
+                && worker.bestmove_value > -Value::mate_in_max_ply;
+            if (!keep_partial) {
+                restore_completed_bestmove();
+                value = completed_value;
+                break;
+            }
+
+            value = worker.bestmove_value;
+            if (worker.bestmove != last_legal_bestmove) {
+                // Report the partial iteration so the last info PV leads
+                // with the move played.
+                const auto mate_distance = mate_in_moves(value);
+                si.update_elapsed_time();
+                std::string info_string = std::format(
+                    "info depth {} score {}{} nodes {} nps {} time {} hashfull {} pv {}",
+                    depth,
+                    mate_distance ? std::format("mate {}", mate_distance) : std::format("cp {}", value),
+                    worker.bestmove_lowerbound ? " lowerbound" : "",
+                    thread::pool.get_nodes(),
+                    thread::pool.get_nps(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
+                    tt::ttable.get_hashfull(),
+                    worker.pvline.bestmove() == worker.bestmove
+                        ? root_pv_string_until_terminal(board, worker.pvline)
+                        : std::format("{}", worker.bestmove));
+                ucilog("{}\n", info_string);
+                score_info_emitted = true;
+                last_legal_bestmove = worker.bestmove;
+            }
             break;
         }
 

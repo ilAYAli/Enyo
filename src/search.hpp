@@ -159,6 +159,13 @@ struct Worker {
     Stack * ss { nullptr };
     Move killers[2] { 0, 0 };
     Move bestmove{};
+    // Set when a root move of the current iteration finished its search and
+    // raised alpha, so bestmove carries a score from this iteration: exact,
+    // or a lower bound when it failed high. Reset at the top of each
+    // iteration; lets an interrupted iteration keep its best move.
+    bool bestmove_scored = false;
+    bool bestmove_lowerbound = false;
+    Value bestmove_value = Value::none;
     Movelist root_moves {};
     QuadraticPV pvline {};
     std::array<std::array<std::array<int16_t, square_nb>, square_nb>, color_nb> history{};
