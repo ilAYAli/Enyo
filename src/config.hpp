@@ -88,55 +88,55 @@ public:
     // Divisor of the static-eval correction: (2 * pawn + white non-pawn +
     // black non-pawn + previous move) / corr_hist_div. At 512 the pawn table
     // reads at 1/256 and each other table at 1/512.
-    int corr_hist_div = 511;
+    int corr_hist_div = 521;
     // Score swing (cp) between iterations that counts as instability for
     // the soft-time extension. TODO Track 1: SPRT 60/80/150 variants.
-    int tm_volatility_threshold = 98;
+    int tm_volatility_threshold = 97;
     // Sudden death with increment: soft = time / tm_inc_time_div
     // + inc * tm_inc_frac / 100; hard = min(time / 6, soft * 3).
     int tm_inc_time_div = 30;
     int tm_inc_frac = 75;
     // Shaping of a Stockfish-format net's output (see ScaleNetOutput).
-    int eval_psqt_weight = 125;          // /128
-    int eval_positional_weight = 131;    // /128
-    int eval_complexity_div = 18000;
-    int eval_material_base = 77777;
-    int eval_material_pawn = 535;
+    int eval_psqt_weight = 127;          // /128
+    int eval_positional_weight = 130;    // /128
+    int eval_complexity_div = 17962;
+    int eval_material_base = 79441;
+    int eval_material_pawn = 538;
     // LMR formula constants used by init_search() to precompute the
     // [depth][move_count] reduction table. Stored *100 so UCI spin can
     // express fractions (e.g. lmr_base 125 -> 1.25). Changing either
     // forces a rebuild of the table via init_search().
-    int lmr_base = 138;
-    int lmr_divisor = 159;
+    int lmr_base = 140;
+    int lmr_divisor = 173;
     // Set when either lmr_* knob is touched at runtime; consumers must
     // re-run init_search() and clear it. Kept out of setopt's return so
     // callers don't have to special-case the recompute.
     bool lmr_dirty = false;
     // Search defaults promoted from SPSA; UCI options may override them.
     int razor_depth = 3;
-    int razor_margin = 56;
+    int razor_margin = 55;
     int razor_depth_factor = 200;
     int rfp_depth = 7;
-    int rfp_margin = 74;
+    int rfp_margin = 70;
     int rfp_improving = 65;
     int nmp_base = 7;
     int nmp_depth_div = 4;
-    int nmp_eval_div = 189;
-    int probcut_margin = 141;
+    int nmp_eval_div = 186;
+    int probcut_margin = 138;
     int futility_depth = 6;
-    int futility_margin = 134;
+    int futility_margin = 131;
     int corr_bonus_div = 8;
-    int hist_prune_mult = 4000;
+    int hist_prune_mult = 4126;
     int probcut_reduction = 4;
     int see_prune_depth = 5;
-    int see_prune_margin = 98;
+    int see_prune_margin = 102;
     int lmp_depth = 5;
     int lmp_base = 5;
     int lmp_improving_base = 8;
     int se_depth = 11;
     int se_margin_mult = 4;
     int se_entry_slack = 2;
-    int se_double_margin = 32;
+    int se_double_margin = 31;
     int se_double_cap = 4;
     // Negative extension of a non-singular TT move at an expected cut node.
     int se_cut_node_reduction = 2;
@@ -145,10 +145,10 @@ public:
     int lmr_cut_node = 2;
     // Minimum depth for the cut-node internal iterative reduction.
     int iir_cut_depth = 8;
-    int lmr_hist_div = 6970;
-    int hist_bonus_cap = 1712;
+    int lmr_hist_div = 6786;
+    int hist_bonus_cap = 1743;
     int hist_bonus_scale = 33;
-    int asp_delta = 16;
+    int asp_delta = 15;
     int asp_depth = 5;
     // Node-fraction time management: once an iteration reaches
     // node_tm_depth_gate, the next iteration's soft deadline is rescaled by
