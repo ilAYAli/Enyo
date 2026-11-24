@@ -78,6 +78,12 @@ struct SearchInfo {
     Movelist searchmoves{};
     bool has_searchmoves = false;
     bool suppress_tablebase_cutoffs = false;
+    // A won root that only WDL covers (no DTZ): positions with this many
+    // pieces that are still won for the root side are searched, not cut on
+    // the table, so the eval and its halfmove-clock decay can tell progress
+    // from shuffling. 0 = off.
+    int wdl_only_win_pieces = 0;
+    Color wdl_only_winner = white;
 
     uint64_t nodes {};
     uint64_t nodes_limit {};

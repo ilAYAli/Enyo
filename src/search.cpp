@@ -913,7 +913,18 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
                 && !board.gamestate.can_castle(CastlingRights::any_castling)) {
 
                 const auto status = syzygy::WDL_probe(board);
-                if (status != syzygy::Status::Error) {
+                // Below a WDL-only won root every winning line scores the
+                // same table win, so the search cannot see progress and
+                // shuffles into the 50-move rule. There, a position with as
+                // many pieces as the root that the root side still wins is
+                // left to the search; draws, losses and positions with fewer
+                // pieces (DTZ territory) still cut.
+                const bool search_wdl_only_win =
+                    worker.si.wdl_only_win_pieces != 0
+                    && num_pieces >= worker.si.wdl_only_win_pieces
+                    && status == (Us == worker.si.wdl_only_winner
+                        ? syzygy::Status::Win : syzygy::Status::Loss);
+                if (status != syzygy::Status::Error && !search_wdl_only_win) {
                     Value tb_value = Value::draw;
                     auto tb_flag = tt::type::ExactBound;
                     switch (status) {
@@ -1892,6 +1903,10 @@ void search_position(Worker & worker)
                     const auto filtered = syzygy::root_WDL_filter(board, root_candidates, &wdl_filter_complete);
                     if (wdl_filter_complete && !filtered.empty()) {
                         let_search_choose = use_root_filter(filtered, "winning");
+                        if (let_search_choose && tb_dtz < 0) {
+                            si.wdl_only_win_pieces = num_pieces;
+                            si.wdl_only_winner = board.side;
+                        }
                         if (worker.id == 0)
                             ucilog("info string tbhit {} WDL root filter complete {}/{}\n",
                                 verdict, filtered.size(), root_candidate_count);
