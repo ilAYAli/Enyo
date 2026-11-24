@@ -1301,18 +1301,32 @@ moves_loop:
             return pqc_value;
         };
 
-        // Futility pruning: skip quiet moves at shallow depth when static
-        // eval plus a depth-scaled margin is still below alpha.
+        // Futility pruning, Stockfish-style: the margin scales with the
+        // depth the move would get after LMR (lmr_depth, shifted by its
+        // history), not the node's depth, so late and badly ranked quiets
+        // are pruned well above the old eval + margin * depth line, and a
+        // node with no best move yet or an eval above alpha keeps more.
         if (!pv_node
             && !ss->in_check
             && is_quiet
-            && depth <= cfgmgr.futility_depth
             && ss->move_count > 1
             && ss->eval != Value::none
-            && ss->eval + cfgmgr.futility_margin * depth <= alpha
-            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY
-            && !protect_quiet_check()) {
-            continue;
+            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY) {
+            int h = worker.history[Us][move.src_sq()][move.dst_sq()];
+            if (cmh_slice)
+                h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+            if (fmh_slice)
+                h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+            const int lmr_depth = depth - 1
+                - lmr_reductions[std::min(depth, MAX_PLY - 1)][std::min(ss->move_count, MAX_MOVES - 1)]
+                + h / cfgmgr.futility_hist_div;
+            if (lmr_depth < cfgmgr.futility_depth
+                && ss->eval + cfgmgr.futility_base
+                    + cfgmgr.futility_no_best * !best_move
+                    + cfgmgr.futility_above_alpha * (ss->eval > alpha)
+                    + cfgmgr.futility_margin * lmr_depth <= alpha
+                && !protect_quiet_check())
+                continue;
         }
 
         // LMP: Late Move Pruning

@@ -134,8 +134,15 @@ public:
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
     int probcut_margin = 138;
-    int futility_depth = 6;
-    int futility_margin = 129;
+    int futility_depth = 12;
+    int futility_margin = 117;
+    // Futility on the LMR depth: eval + base + no_best (no best move yet)
+    // + above_alpha (eval > alpha) + margin * lmr_depth <= alpha prunes,
+    // lmr_depth = depth - 1 - LMR table + quiet history / hist_div.
+    int futility_base = 40;
+    int futility_no_best = 138;
+    int futility_above_alpha = 90;
+    int futility_hist_div = 6000;
     int corr_bonus_div = 7;
     int hist_prune_mult = 4111;
     int probcut_reduction = 4;
@@ -266,8 +273,12 @@ public:
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
             concat("nmp_eval_div", "spin", nmp_eval_div, int(50), int(1000)) +
             concat("probcut_margin", "spin", probcut_margin, int(50), int(500)) +
-            concat("futility_depth", "spin", futility_depth, int(1), int(15)) +
+            concat("futility_depth", "spin", futility_depth, int(1), int(20)) +
             concat("futility_margin", "spin", futility_margin, int(20), int(500)) +
+            concat("futility_base", "spin", futility_base, int(-200), int(500)) +
+            concat("futility_no_best", "spin", futility_no_best, int(0), int(500)) +
+            concat("futility_above_alpha", "spin", futility_above_alpha, int(0), int(500)) +
+            concat("futility_hist_div", "spin", futility_hist_div, int(1000), int(65536)) +
             concat("corr_bonus_div", "spin", corr_bonus_div, int(1), int(64)) +
             concat("hist_prune_mult", "spin", hist_prune_mult, int(500), int(12000)) +
             concat("probcut_reduction", "spin", probcut_reduction, int(1), int(8)) +
@@ -371,6 +382,14 @@ public:
             futility_depth = std::max(1, std::stoi(value));
         else if (lc == "futility_margin")
             futility_margin = std::max(20, std::stoi(value));
+        else if (lc == "futility_base")
+            futility_base = std::clamp(std::stoi(value), -200, 500);
+        else if (lc == "futility_no_best")
+            futility_no_best = std::clamp(std::stoi(value), 0, 500);
+        else if (lc == "futility_above_alpha")
+            futility_above_alpha = std::clamp(std::stoi(value), 0, 500);
+        else if (lc == "futility_hist_div")
+            futility_hist_div = std::clamp(std::stoi(value), 1000, 65536);
         else if (lc == "corr_bonus_div")
             corr_bonus_div = std::clamp(std::stoi(value), 1, 64);
         else if (lc == "hist_prune_mult")
