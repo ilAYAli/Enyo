@@ -127,7 +127,7 @@ public:
     int razor_depth = 3;
     int razor_margin = 55;
     int razor_depth_factor = 200;
-    int rfp_depth = 7;
+    int rfp_depth = 18;
     int rfp_margin = 70;
     int rfp_improving = 64;
     int nmp_base = 7;

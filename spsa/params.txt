@@ -2,7 +2,7 @@
 #   c_end: final perturbation size (knob units)
 #   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
 # Defaults must match the engine's UCI defaults in ../src/config.hpp.
-rfp_depth,               7,    1,   20,    1,   0.03
+rfp_depth,               18,    1,   20,    1,   0.03
 rfp_margin,             70,    1,  300,   10,   0.03
 rfp_improving,          64,    0,  300,   10,   0.03
 razor_depth,             3,    1,   10,    1,   0.03
