@@ -1988,6 +1988,10 @@ void search_position(Worker & worker)
     // iteration unchanged, only the redundant reprint is suppressed.
     std::string last_reported_score_info;
     std::string last_reported_pv;
+    // The last completed iteration's line when the dedup above held it
+    // back; printed before bestmove so the final info shows the depth
+    // actually reached, not the last depth whose score or PV changed.
+    std::string suppressed_info;
 
     // Root search publishes worker.bestmove while the current iteration is
     // still in progress. If time cuts an iteration short, report the last
@@ -2112,6 +2116,7 @@ void search_position(Worker & worker)
                         : std::format("{}", worker.bestmove));
                 ucilog("{}\n", info_string);
                 score_info_emitted = true;
+                suppressed_info.clear();
                 last_legal_bestmove = worker.bestmove;
             }
             break;
@@ -2237,20 +2242,23 @@ void search_position(Worker & worker)
         last_reported_score_info = score_info;
         last_reported_pv = info_pv;
 
-        if (!result_unchanged) {
-            std::string info_string = std::format("info depth {} score {} nodes {} nps {} time {} hashfull {}",
-                depth,
-                score_info,
-                thread::pool.get_nodes(),
-                thread::pool.get_nps(),
-                std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
-                tt::ttable.get_hashfull());
+        std::string info_string = std::format("info depth {} score {} nodes {} nps {} time {} hashfull {}",
+            depth,
+            score_info,
+            thread::pool.get_nodes(),
+            thread::pool.get_nps(),
+            std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
+            tt::ttable.get_hashfull());
 
-            if (!info_pv.empty())
-                info_string += std::format(" pv {}", info_pv);
+        if (!info_pv.empty())
+            info_string += std::format(" pv {}", info_pv);
 
+        if (result_unchanged) {
+            suppressed_info = std::move(info_string);
+        } else {
             ucilog("{}\n", info_string);
             score_info_emitted = true;
+            suppressed_info.clear();
         }
 
         if (shortest_mate.moves == 1) {
@@ -2296,6 +2304,9 @@ void search_position(Worker & worker)
             out = tablebase_win_choice(tb_win_plan, worker.bestmove, value, reason);
             ucilog("info string tbhit win plays {} ({})\n", out, reason);
         }
+
+        if (!suppressed_info.empty())
+            ucilog("{}\n", suppressed_info);
 
         if (!score_info_emitted) {
             ucilog("info depth 1 score cp 0 nodes {} nps {} time {} hashfull {} pv {}\n",
