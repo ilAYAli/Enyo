@@ -144,8 +144,8 @@ public:
     int lmp_depth = 5;
     int lmp_base = 5;
     int lmp_improving_base = 8;
-    int se_depth = 10;
-    int se_margin_mult = 4;
+    int se_depth = 6;
+    int se_margin_mult = 2;
     int se_entry_slack = 2;
     int se_double_margin = 31;
     int se_double_cap = 4;

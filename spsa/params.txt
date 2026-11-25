@@ -19,8 +19,8 @@ see_prune_margin,      102,   20,  400,   15,   0.03
 lmp_depth,               5,    1,   15,    1,   0.03
 lmp_base,                5,    0,   20,    1,   0.03
 lmp_improving_base,      8,    0,   20,    1,   0.03
-se_depth,               10,    4,   16,    1,   0.03
-se_margin_mult,          4,    1,   10,    1,   0.03
+se_depth,                6,    4,   16,    1,   0.03
+se_margin_mult,          2,    1,   10,    1,   0.03
 se_entry_slack,          2,    0,   10,    1,   0.03
 se_double_margin,       31,    5,  300,   10,   0.03
 se_double_cap,           4,    0,   16,    1,   0.03
