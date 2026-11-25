@@ -183,6 +183,19 @@ static inline void prioritize_moves(
         threat_by_lesser[queen] = by_pawn | by_minor | by_rook;
     }
 
+    // Squares from which each of our piece types would give direct check.
+    std::array<bitboard_t, piece_type_nb> check_squares {};
+    if constexpr (ST == ABSEARCH) {
+        constexpr Color Them = ~Us;
+        const bitboard_t occ = board.color_bb[white] | board.color_bb[black];
+        const square_t ksq = lsb(board.pt_bb[Them][king]);
+        check_squares[pawn]   = pawn_attack_table[Us][ksq];  // where our pawn hits ksq
+        check_squares[knight] = knight_attack_table[ksq];
+        check_squares[bishop] = get_bishop_attacks(ksq, occ);
+        check_squares[rook]   = get_rook_attacks(ksq, occ);
+        check_squares[queen]  = check_squares[bishop] | check_squares[rook];
+    }
+
     for (const auto move : moves) {
         int score = DRAW_SCORE;
         // In QSEARCH, reject a quiet (non-capture, non-promotion) tt_move
@@ -245,6 +258,12 @@ static inline void prioritize_moves(
                     const int escapes = static_cast<int>((threat >> move.src_sq()) & 1)
                                       - static_cast<int>((threat >> move.dst_sq()) & 1);
                     score += 24 * piece_value(pt) * escapes;
+                }
+                // A quiet move that gives direct check and does not simply
+                // lose the piece: about one full main-history value.
+                if (((check_squares[static_cast<size_t>(move.src_piece())] >> move.dst_sq()) & 1)
+                    && see_ge<Us>(board, move, -40)) {
+                    score += 16000;
                 }
                 if (cmh_slice) {
                     score += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
