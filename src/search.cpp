@@ -892,7 +892,9 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
             // so it must not answer.
             && ss->excluded_move == Move{}
             && tt_value != Value::none
-            && tte->depth >= depth
+            && tte->depth >= depth - (tt_value <= beta ? cfgmgr.tt_cut_depth_slack : 0)
+            && (cfgmgr.tt_cut_rule50 == 0
+                || b.half_moves + static_cast<int>(b.gamestate.half_moves) < cfgmgr.tt_cut_rule50)
             && (tte_bound == tt::type::ExactBound
              || (tte_bound == tt::type::UpperBound && tt_value <= alpha)
              || (tte_bound == tt::type::LowerBound && tt_value >= beta));
@@ -903,6 +905,15 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         if constexpr (NT == NodeType::NonPV) {
             if (can_tt_cut) {
                 tt::ttable.cut++;
+                if (cfgmgr.tt_cut_hist_bonus > 0
+                    && tt_value >= beta
+                    && tt_move
+                    && tt_move.dst_piece() == no_piece_type
+                    && (tt_move.flags() & Move::Flags::promote) == 0) {
+                    const int bonus = std::min(cfgmgr.hist_bonus_cap, depth * depth * cfgmgr.hist_bonus_scale)
+                                    * cfgmgr.tt_cut_hist_bonus / 100;
+                    update_history_score(worker.history[Us][tt_move.src_sq()][tt_move.dst_sq()], bonus);
+                }
                 return tt_value;
             }
         }
@@ -1240,8 +1251,24 @@ moves_loop:
     const Worker::CmhPieceTable * fmh_slice = followup_move
         ? &worker.fmh[Us][static_cast<size_t>(followup_move.src_piece())][followup_move.dst_sq()]
         : nullptr;
+    // Continuation history from 3, 4 and 6 plies back (off unless weighted):
+    // ply 3 is an opponent move like ply 1 (counter-move table), plies 4 and
+    // 6 are our own moves like ply 2 (follow-up table).
+    DeepConthist deep {};
+    {
+        const int weights[3] = { cfgmgr.cont_hist_ply3, cfgmgr.cont_hist_ply4, cfgmgr.cont_hist_ply6 };
+        const int plies[3] = { 3, 4, 6 };
+        for (int i = 0; i < 3; i++) {
+            const Move m = weights[i] ? (ss - plies[i])->move : Move{};
+            if (!m)
+                continue;
+            auto & table = plies[i] == 3 ? worker.cmh : worker.fmh;
+            deep.slice[i] = &table[Us][static_cast<size_t>(m.src_piece())][m.dst_sq()];
+            deep.weight[i] = weights[i];
+        }
+    }
     PrioritizedMoves mp;
-    prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice);
+    prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice, &deep);
 
     bool do_fullsearch = false;
     ss->move_count = 0;
@@ -1402,8 +1429,10 @@ moves_loop:
             && (tt::bound_of(tte->flag) & tt::type::LowerBound)
             && tte->depth >= depth - cfgmgr.se_entry_slack) {
 
+            const int margin_mult = cfgmgr.se_margin_mult
+                + ((ss->ttPv && !pv_node) ? cfgmgr.se_margin_ttpv : 0);
             const auto singular_beta =
-                static_cast<Value>(static_cast<int>(tt_value) - cfgmgr.se_margin_mult * depth);
+                static_cast<Value>(static_cast<int>(tt_value) - margin_mult * depth);
             const int singular_depth = (depth - 1) / 2;
             // The verification runs on this same stack frame; save the
             // move-loop state it will clobber.
@@ -1430,6 +1459,9 @@ moves_loop:
                     && singular_value < singular_beta - static_cast<Value>(cfgmgr.se_double_margin)
                     && (ss - 1)->doubleExtensions <= cfgmgr.se_double_cap) {
                     extension = 2;
+                    if (cfgmgr.se_triple_margin > 0
+                        && singular_value < singular_beta - static_cast<Value>(cfgmgr.se_triple_margin))
+                        extension = 3;
                 }
             } else if (singular_beta >= beta) {
                 return singular_beta;
@@ -1446,7 +1478,7 @@ moves_loop:
                 extension = -cfgmgr.se_cut_node_reduction;
             }
         }
-        ss->doubleExtensions = (ss - 1)->doubleExtensions + (extension == 2);
+        ss->doubleExtensions = (ss - 1)->doubleExtensions + (extension >= 2);
         int new_depth = depth -1 + extension;
 
         // Snapshot for node-fraction time management: nodes spent in this
@@ -1627,9 +1659,24 @@ moves_loop:
                                 bonus);
                         }
 
+                        for (int k = 0; k < 3; k++) {
+                            if (deep.slice[k]) {
+                                auto & entry = const_cast<Worker::CmhPieceTable &>(*deep.slice[k])
+                                    [static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                                update_history_score(entry, bonus);
+                            }
+                        }
+
                         for (int i = 0; i < ss->move_count - 1; ++i) {
                             const auto prev = mp[static_cast<size_t>(i)];
                             if (prev.dst_piece() == no_piece_type && prev.flags() != Move::Flags::promote) {
+                                for (int k = 0; k < 3; k++) {
+                                    if (deep.slice[k]) {
+                                        auto & entry = const_cast<Worker::CmhPieceTable &>(*deep.slice[k])
+                                            [static_cast<size_t>(prev.src_piece())][prev.dst_sq()];
+                                        update_history_score(entry, -bonus / 2);
+                                    }
+                                }
                                 update_history_score(worker.history[Us][prev.src_sq()][prev.dst_sq()], -bonus / 2);
                                 if (cmh_update) {
                                     update_history_score(
@@ -1785,14 +1832,15 @@ void search_position(Worker & worker)
 {
     auto & si = worker.si;
     auto & board = si.board;
-    Stack stack[MAX_PLY + 5];
-    stack[0].ply = 4;
-    stack[1].ply = 3;
-    stack[2].ply = 2;
-    stack[3].ply = 1;
+    // Seven padding entries below the root: continuation history reads up
+    // to (ss-6)->move.
+    constexpr int stack_pad = 7;
+    Stack stack[MAX_PLY + stack_pad + 1];
+    for (int i = 0; i < stack_pad; i++)
+        stack[i].ply = stack_pad - i;
     for (int i = 0; i <= MAX_PLY; i++)
-        stack[i + 4].ply = i;
-    Stack *ss = stack + 4;
+        stack[i + stack_pad].ply = i;
+    Stack *ss = stack + stack_pad;
 
     const auto legal_fallback = board.side == white
         ? generate_legal_moves<white>(board)

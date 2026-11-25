@@ -157,6 +157,11 @@ public:
     int se_margin_mult = 2;
     int se_entry_slack = 2;
     int se_double_margin = 31;
+    // Optional singular refinements, off by default: +3 when the verification
+    // misses singular_beta by more than se_triple_margin; on ttPv non-PV nodes
+    // the margin multiplier grows by se_margin_ttpv.
+    int se_triple_margin = 0;
+    int se_margin_ttpv = 0;
     int se_double_cap = 4;
     // Negative extension of a non-singular TT move at an expected cut node.
     int se_cut_node_reduction = 2;
@@ -167,6 +172,20 @@ public:
     int iir_cut_depth = 8;
     int lmr_hist_div = 6706;
     int hist_bonus_cap = 1762;
+    // Optional non-PV TT cutoff refinements, off by default:
+    // tt_cut_depth_slack: an upper bound at or below beta may be that many
+    // plies shallower; tt_cut_rule50: no TT cutoff once the halfmove clock
+    // reaches it (0 = off); tt_cut_hist_bonus: a quiet TT move that cuts gets
+    // that percentage of the normal cutoff history bonus (0 = off).
+    int tt_cut_depth_slack = 0;
+    int tt_cut_rule50 = 0;
+    int tt_cut_hist_bonus = 0;
+    // Continuation history from 3, 4 and 6 plies back in quiet ordering and
+    // updates (weights 0..4, 0 = off). Ply 3 shares the counter-move table,
+    // plies 4 and 6 the follow-up table, keyed by that earlier move.
+    int cont_hist_ply3 = 0;
+    int cont_hist_ply4 = 0;
+    int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
     int asp_delta = 15;
     int asp_depth = 5;
@@ -269,6 +288,14 @@ public:
             concat("razor_margin", "spin", razor_margin, int(1), int(500)) +
             concat("razor_depth_factor", "spin", razor_depth_factor, int(1), int(1000)) +
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
+            concat("se_triple_margin", "spin", se_triple_margin, int(0), int(500)) +
+            concat("se_margin_ttpv", "spin", se_margin_ttpv, int(0), int(10)) +
+            concat("tt_cut_depth_slack", "spin", tt_cut_depth_slack, int(0), int(2)) +
+            concat("tt_cut_rule50", "spin", tt_cut_rule50, int(0), int(100)) +
+            concat("tt_cut_hist_bonus", "spin", tt_cut_hist_bonus, int(0), int(200)) +
+            concat("cont_hist_ply3", "spin", cont_hist_ply3, int(0), int(4)) +
+            concat("cont_hist_ply4", "spin", cont_hist_ply4, int(0), int(4)) +
+            concat("cont_hist_ply6", "spin", cont_hist_ply6, int(0), int(4)) +
             concat("rfp_margin", "spin", rfp_margin, int(1), int(300)) +
             concat("rfp_improving", "spin", rfp_improving, int(0), int(300)) +
             concat("rfp_margin_base", "spin", rfp_margin_base, int(0), int(300)) +
@@ -366,6 +393,22 @@ public:
             razor_margin = std::max(1, std::stoi(value));
         else if (lc == "razor_depth_factor")
             razor_depth_factor = std::max(1, std::stoi(value));
+        else if (lc == "se_triple_margin")
+            se_triple_margin = std::clamp(std::stoi(value), 0, 500);
+        else if (lc == "se_margin_ttpv")
+            se_margin_ttpv = std::clamp(std::stoi(value), 0, 10);
+        else if (lc == "tt_cut_depth_slack")
+            tt_cut_depth_slack = std::clamp(std::stoi(value), 0, 2);
+        else if (lc == "tt_cut_rule50")
+            tt_cut_rule50 = std::clamp(std::stoi(value), 0, 100);
+        else if (lc == "tt_cut_hist_bonus")
+            tt_cut_hist_bonus = std::clamp(std::stoi(value), 0, 200);
+        else if (lc == "cont_hist_ply3")
+            cont_hist_ply3 = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "cont_hist_ply4")
+            cont_hist_ply4 = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "cont_hist_ply6")
+            cont_hist_ply6 = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "rfp_depth")
             rfp_depth = std::max(1, std::stoi(value));
         else if (lc == "rfp_margin")

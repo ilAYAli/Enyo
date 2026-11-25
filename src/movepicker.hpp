@@ -148,6 +148,13 @@ private:
     bool tail_sorted = false;
 };
 
+// Continuation-history slices from further back (3, 4, 6 plies), each with
+// an ordering weight; null slices are skipped.
+struct DeepConthist {
+    const Worker::CmhPieceTable * slice[3] {};
+    int weight[3] {};
+};
+
 template <Color Us, SearchType ST>
 static inline void prioritize_moves(
     PrioritizedMoves & out,
@@ -157,7 +164,8 @@ static inline void prioritize_moves(
     const Move * killers = nullptr,
     Move countermove = Move{},
     const typename Worker::CmhPieceTable * cmh_slice = nullptr,
-    const typename Worker::CmhPieceTable * fmh_slice = nullptr)
+    const typename Worker::CmhPieceTable * fmh_slice = nullptr,
+    const DeepConthist * deep = nullptr)
 {
     auto & board = worker.si.board;
     out.clear();
@@ -270,6 +278,12 @@ static inline void prioritize_moves(
                 }
                 if (fmh_slice) {
                     score += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                }
+                if (deep) {
+                    for (int k = 0; k < 3; k++)
+                        if (deep->slice[k])
+                            score += deep->weight[k]
+                                   * (*deep->slice[k])[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 }
             }
         }
