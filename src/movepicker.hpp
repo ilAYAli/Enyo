@@ -16,6 +16,12 @@ namespace enyo {
 
 enum SearchType { QSEARCH, ABSEARCH };
 
+// Stockfish 19 middlegame piece values, for capture ordering.
+inline static constexpr int capture_victim_value(PieceType pt) {
+    constexpr std::array<int, piece_type_nb> value = { 0, 208, 781, 825, 1276, 2538, 0 };
+    return value[static_cast<size_t>(pt)];
+}
+
 inline static constexpr int mvvlva(Move move) {
     constexpr std::array<std::array<int, piece_type_nb>, piece_type_nb> MVV_LVA = {{
         // attacker ... ->
@@ -185,10 +191,15 @@ static inline void prioritize_moves(
             // Losing captures (SEE < 0) go below killers, counters and
             // quiets: searching QxP-defended before good quiet moves
             // wastes nodes at every ABSEARCH node. MVV-LVA orders within
+            // Stockfish 19: 7 * victim value + capture history (moving
+            // piece, destination, victim) replaces MVV-LVA.
+            const int capture_value = 7 * capture_victim_value(move.dst_piece())
+                + worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
+                                        [move.dst_sq()][static_cast<size_t>(move.dst_piece())];
             if (ST == ABSEARCH && !see_ge<Us>(board, move))
-                score = NEGATIVE_SCORE + mvvlva(move);
+                score = NEGATIVE_SCORE + capture_value;
             else
-                score = CAPTURE_SCORE + mvvlva(move);
+                score = CAPTURE_SCORE + capture_value;
         } else if (move.flags() & Move::Flags::promote) {
             score = (move.promo_piece() == queen) ? PROMOTE_SCORE : DRAW_SCORE;
         } else if constexpr (ST == QSEARCH) {

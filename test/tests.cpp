@@ -1334,7 +1334,10 @@ TEST(search, hypersion_check_net_root_evasions_find_safer_defenses) {
     cfgmgr.num_threads = old_threads;
 }
 
-static std::optional<std::string> last_non_bound_pv_head(std::string_view out)
+// Head of the last reported PV, bound lines included: since the partial-
+// iteration change (ae79ed5) an interrupted iteration that found a better
+// move reports it on a lowerbound line and plays it.
+static std::optional<std::string> last_pv_head(std::string_view out)
 {
     std::optional<std::string> head;
     size_t line_start = 0;
@@ -1343,10 +1346,7 @@ static std::optional<std::string> last_non_bound_pv_head(std::string_view out)
         const auto line = out.substr(
             line_start,
             line_end == std::string_view::npos ? out.size() - line_start : line_end - line_start);
-        if (line.starts_with("info ")
-            && line.find(" pv ") != std::string_view::npos
-            && line.find(" lowerbound ") == std::string_view::npos
-            && line.find(" upperbound ") == std::string_view::npos) {
+        if (line.starts_with("info ") && line.find(" pv ") != std::string_view::npos) {
             const size_t pv = line.find(" pv ") + 4;
             const size_t move_end = line.find(' ', pv);
             head = std::string(line.substr(pv, move_end == std::string_view::npos ? line.size() - pv : move_end - pv));
@@ -1557,7 +1557,7 @@ TEST(uci_root, expired_root_still_reports_score_before_bestmove) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
-TEST(search, timed_root_bestmove_matches_last_completed_pv) {
+TEST(search, timed_root_bestmove_matches_last_reported_pv) {
     const int old_threads = cfgmgr.num_threads;
     const bool old_use_syzygy = cfgmgr.use_syzygy;
     cfgmgr.num_threads = 1;
@@ -1573,7 +1573,7 @@ TEST(search, timed_root_bestmove_matches_last_completed_pv) {
     uci("go movetime 20");
     const auto out = testing::internal::GetCapturedStdout();
 
-    const auto pv_head = last_non_bound_pv_head(out);
+    const auto pv_head = last_pv_head(out);
     const auto best = final_bestmove(out);
     ASSERT_TRUE(pv_head.has_value()) << out;
     ASSERT_TRUE(best.has_value()) << out;

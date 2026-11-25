@@ -1631,6 +1631,25 @@ moves_loop:
                         }
                     }
 
+                    // Capture history: reward the capture that cut, and
+                    // penalise the captures searched before the cutoff move
+                    // (whether that move was quiet or a capture).
+                    if (move.dst_piece() != no_piece_type) {
+                        update_history_score(
+                            worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
+                                                  [move.dst_sq()][static_cast<size_t>(move.dst_piece())],
+                            bonus);
+                    }
+                    for (int i = 0; i < ss->move_count - 1; ++i) {
+                        const auto prev = mp[static_cast<size_t>(i)];
+                        if (prev.dst_piece() != no_piece_type) {
+                            update_history_score(
+                                worker.capture_history[Us][static_cast<size_t>(prev.src_piece())]
+                                                      [prev.dst_sq()][static_cast<size_t>(prev.dst_piece())],
+                                -bonus / 2);
+                        }
+                    }
+
                     // A singular verification search must not overwrite
                     // the entry it is verifying with its reduced-depth,
                     // offset-window result.

@@ -106,6 +106,7 @@ void Pool::save_stats()
         if (!saved_stats_[id])
             saved_stats_[id] = std::make_unique<WorkerStats>();
         saved_stats_[id]->history = worker->history;
+        saved_stats_[id]->capture_history = worker->capture_history;
         saved_stats_[id]->countermove = worker->countermove;
         saved_stats_[id]->cmh = worker->cmh;
         saved_stats_[id]->fmh = worker->fmh;
@@ -148,6 +149,7 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
         if (static_cast<size_t>(i) < saved_stats_.size() && saved_stats_[static_cast<size_t>(i)]) {
             const auto & saved = *saved_stats_[static_cast<size_t>(i)];
             worker->history = saved.history;
+            worker->capture_history = saved.capture_history;
             worker->countermove = saved.countermove;
             worker->cmh = saved.cmh;
             worker->fmh = saved.fmh;
@@ -155,6 +157,7 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
             worker->nonpawn_corr_history = saved.nonpawn_corr_history;
             worker->cont_corr_history = saved.cont_corr_history;
             halve_scores(worker->history);
+            halve_scores(worker->capture_history);
             halve_scores(worker->cmh);
             halve_scores(worker->fmh);
             halve_scores(worker->pawn_corr_history);

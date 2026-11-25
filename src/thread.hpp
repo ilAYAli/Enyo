@@ -32,6 +32,7 @@ private:
     // from zero on every move. Indexed by thread id.
     struct WorkerStats {
         decltype(enyo::Worker::history) history;
+        decltype(enyo::Worker::capture_history) capture_history;
         decltype(enyo::Worker::countermove) countermove;
         decltype(enyo::Worker::cmh) cmh;
         decltype(enyo::Worker::fmh) fmh;

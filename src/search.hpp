@@ -175,6 +175,12 @@ struct Worker {
     Movelist root_moves {};
     QuadraticPV pvline {};
     std::array<std::array<std::array<int16_t, square_nb>, square_nb>, color_nb> history{};
+    // Capture history (Stockfish's captureHistory): [side][moving piece type]
+    // [destination][captured piece type]. Orders captures together with the
+    // victim's value; trained at every beta cutoff.
+    using CaptureHistoryTable =
+        std::array<std::array<std::array<std::array<int16_t, piece_type_nb>, square_nb>, piece_type_nb>, color_nb>;
+    CaptureHistoryTable capture_history{};
     std::array<std::array<std::array<Move, square_nb>, square_nb>, color_nb> countermove{};
     using CmhPieceTable = std::array<std::array<int16_t, square_nb>, piece_type_nb>;
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> cmh{};
