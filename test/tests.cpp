@@ -204,45 +204,8 @@ TEST(tt, hash_size_matches_allocated_entry_capacity)
     const auto & table = tt::ttable;
 
     EXPECT_EQ(
-        table.clusters * sizeof(tt::Cluster),
+        table.buckets * sizeof(tt::SMPentry),
         static_cast<size_t>(table.size_mb()) * bytes_per_megabyte);
-    EXPECT_EQ(sizeof(tt::Cluster), 64U);
-}
-
-TEST(tt, cluster_keeps_colliding_positions_and_replaces_the_least_valuable)
-{
-    auto & table = tt::ttable;
-    table.clear();
-    table.prepare();
-
-    // Keys differing only in their low bits index the same cluster.
-    const uint64_t base = 0x123456789ABCDEF0ULL;
-    const Move move {e2, white, pawn, e4};
-    for (int i = 0; i < tt::cluster_size; ++i)
-        table.store(base + i, move, static_cast<Value>(i), tt::LowerBound, 10 + i);
-    for (int i = 0; i < tt::cluster_size; ++i) {
-        const auto hit = table.probe(base + i);
-        ASSERT_TRUE(hit.has_value());
-        EXPECT_EQ(hit->value, static_cast<Value>(i));
-        EXPECT_EQ(hit->depth, 10 + i);
-    }
-
-    // A fifth position evicts the shallowest entry (depth 10).
-    table.store(base + 100, move, static_cast<Value>(100), tt::UpperBound, 1);
-    EXPECT_FALSE(table.probe(base).has_value());
-    EXPECT_TRUE(table.probe(base + 100).has_value());
-    for (int i = 1; i < tt::cluster_size; ++i)
-        EXPECT_TRUE(table.probe(base + i).has_value());
-
-    // Entries from an older search lose 8 depth per generation: after two
-    // searches the deepest old entry (13 - 16) is worth less than depth 0.
-    table.prepare();
-    table.prepare();
-    table.store(base + 1, move, static_cast<Value>(7), tt::LowerBound, 0);
-    table.store(base + 200, move, static_cast<Value>(200), tt::LowerBound, 0);
-    EXPECT_TRUE(table.probe(base + 1).has_value());
-    EXPECT_TRUE(table.probe(base + 200).has_value());
-    EXPECT_FALSE(table.probe(base + 100).has_value());
 }
 
 TEST(tt, packed_table_preserves_replacement_contract)
