@@ -130,6 +130,15 @@ public:
     int rfp_depth = 18;
     int rfp_margin = 70;
     int rfp_improving = 64;
+    // Optional reverse-futility shapes, off by default (each tested alone):
+    // rfp_margin_step > 0: per-ply margin min(rfp_margin_base +
+    // rfp_margin_step * depth, rfp_margin) instead of rfp_margin;
+    // rfp_no_tt: per-ply margin reduction without a TT entry;
+    // rfp_beta_weight: return (w * beta + (1024 - w) * eval) / 1024 (512 = midpoint).
+    int rfp_margin_base = 45;
+    int rfp_margin_step = 0;
+    int rfp_no_tt = 0;
+    int rfp_beta_weight = 512;
     int nmp_base = 7;
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
@@ -262,6 +271,10 @@ public:
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
             concat("rfp_margin", "spin", rfp_margin, int(1), int(300)) +
             concat("rfp_improving", "spin", rfp_improving, int(0), int(300)) +
+            concat("rfp_margin_base", "spin", rfp_margin_base, int(0), int(300)) +
+            concat("rfp_margin_step", "spin", rfp_margin_step, int(0), int(50)) +
+            concat("rfp_no_tt", "spin", rfp_no_tt, int(0), int(100)) +
+            concat("rfp_beta_weight", "spin", rfp_beta_weight, int(0), int(1024)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
             concat("nmp_eval_div", "spin", nmp_eval_div, int(50), int(1000)) +
@@ -359,6 +372,14 @@ public:
             rfp_margin = std::max(1, std::stoi(value));
         else if (lc == "rfp_improving")
             rfp_improving = std::max(0, std::stoi(value));
+        else if (lc == "rfp_margin_base")
+            rfp_margin_base = std::max(0, std::stoi(value));
+        else if (lc == "rfp_margin_step")
+            rfp_margin_step = std::max(0, std::stoi(value));
+        else if (lc == "rfp_no_tt")
+            rfp_no_tt = std::max(0, std::stoi(value));
+        else if (lc == "rfp_beta_weight")
+            rfp_beta_weight = std::clamp(std::stoi(value), 0, 1024);
         else if (lc == "nmp_base")
             nmp_base = std::max(1, std::stoi(value));
         else if (lc == "nmp_depth_div")

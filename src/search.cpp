@@ -34,6 +34,19 @@ void update_history_score(int16_t & entry, int bonus)
     entry += static_cast<int16_t>(bonus - (entry * std::abs(bonus)) / max_history);
 }
 
+// Reverse futility margin. Default: rfp_margin per ply. Optional shapes
+// (config.hpp): a per-ply margin that grows with depth up to rfp_margin, and
+// a smaller margin when the position has no TT entry.
+int rfp_margin(int depth, bool tthit)
+{
+    int per_ply = cfgmgr.rfp_margin_step > 0
+        ? std::min(cfgmgr.rfp_margin_base + cfgmgr.rfp_margin_step * depth, cfgmgr.rfp_margin)
+        : cfgmgr.rfp_margin;
+    if (!tthit)
+        per_ply -= cfgmgr.rfp_no_tt;
+    return per_ply * depth;
+}
+
 uint64_t mix_corr_key(uint64_t key, uint64_t bitboard, uint64_t salt)
 {
     return key ^ (bitboard + salt + (key << 6) + (key >> 2));
@@ -1089,8 +1102,9 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && depth < cfgmgr.rfp_depth
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
-        && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
-        return static_cast<Value>((static_cast<int>(ss->eval) + static_cast<int>(beta)) / 2);
+        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving >= beta)
+        return static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
+                                   + (1024 - cfgmgr.rfp_beta_weight) * static_cast<int>(ss->eval)) / 1024);
 
     // todo: futility pruning
 
