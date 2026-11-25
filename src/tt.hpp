@@ -20,6 +20,8 @@
 #else
     #include <unistd.h>
 #endif
+#include <algorithm>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -156,6 +158,16 @@ constexpr inline Value value_to(Value v, int plies) {
     return v;
 }
 
+// Four 16-byte entries share one 64-byte cache line. Each entry keeps its
+// key XOR'd with its data, so a torn lockless write fails verification.
+inline constexpr int cluster_size = 4;
+
+struct alignas(64) Cluster {
+    SMPentry entry[cluster_size] {};
+};
+
+static_assert(sizeof(Cluster) == 64);
+
 class Transposition {
 public:
      static Transposition& instance() {
@@ -172,7 +184,7 @@ public:
         release_table(hash_table);
         hash_table = nullptr;
         size_megabytes = 0;
-        buckets = 0;
+        clusters = 0;
     }
 
     Transposition(const Transposition&) = delete;
@@ -184,89 +196,109 @@ public:
         if (flag == NoneBound)
             return;
 
-        auto index = poskey & bucket_mask;
-        auto & entry = hash_table[index];
-        const auto previous_data = entry.data;
+        auto & cluster = cluster_for(poskey);
+        SMPentry * replace = nullptr;
+        uint64_t previous_data = 0;
 
-        // age is stored in 7 bits; mask the counter so the comparison
-        // stays consistent when current_age wraps past 127.
-        if (previous_data != 0
-            && unpack_age(previous_data) == (current_age & age_mask)
-            && unpack_entry(previous_data).depth > depth
-            && flag != ExactBound) {
-            return;
+        for (auto & entry : cluster.entry) {
+            const auto data = entry.data;
+            if (data != 0 && (entry.key ^ data) == poskey) {
+                replace = &entry;
+                previous_data = data;
+                break;
+            }
         }
 
-        // A move-less bound (fail-low, stand-pat, TB probe) replacing an
-        // entry for the same position would erase its move-ordering hint;
-        // keep the previous move alongside the new bound.
-        if (move == enyo::Move::no_move
-            && previous_data != 0
-            && (entry.key ^ previous_data) == poskey) {
-            move = unpack_entry(previous_data).move;
-        }
+        if (replace) {
+            // Same position: keep a deeper entry of this search unless the
+            // new bound is exact.
+            if (relative_age(previous_data) == 0
+                && unpack_entry(previous_data).depth > depth
+                && flag != ExactBound) {
+                return;
+            }
 
-        if (previous_data == 0)
-            new_write++;
-        else
-            over_write++;
+            // A move-less bound (fail-low, stand-pat, TB probe) must not
+            // erase the position's move-ordering hint.
+            if (move == enyo::Move::no_move)
+                move = unpack_entry(previous_data).move;
+        } else {
+            // Different position: replace the least valuable entry, an
+            // empty one first, then the lowest depth minus 8 per generation
+            // of age.
+            int worst = std::numeric_limits<int>::max();
+            for (auto & entry : cluster.entry) {
+                const auto data = entry.data;
+                const int worth = data == 0
+                    ? std::numeric_limits<int>::min()
+                    : unpack_entry(data).depth - 8 * relative_age(data);
+                if (worth < worst) {
+                    worst = worth;
+                    replace = &entry;
+                }
+            }
+        }
 
         // Pack wasPv into flag bit 2; the bound stays in bits 0-1.
         const int packed_flag = static_cast<int>(flag) | (was_pv ? was_pv_bit : 0);
         const auto data = pack_entry(move, value, packed_flag, depth, current_age);
-        entry.data = data;
-        entry.key = poskey ^ data;
+        replace->data = data;
+        replace->key = poskey ^ data;
     }
 
     void prefetch(uint64_t poskey) const {
 #if defined(__INTEL_COMPILER) || defined(_MSC_VER)
-        _mm_prefetch(reinterpret_cast<const char*>(&hash_table[poskey & bucket_mask]), _MM_HINT_T0);
+        _mm_prefetch(reinterpret_cast<const char*>(&cluster_for(poskey)), _MM_HINT_T0);
 #else
-        __builtin_prefetch(&hash_table[poskey & bucket_mask]);
+        __builtin_prefetch(&cluster_for(poskey));
 #endif
     }
 
-    std::optional<HashEntry> probe(uint64_t poskey) {
-        auto index = poskey & bucket_mask;
-        auto & entry = hash_table[index];
-        const auto data = entry.data;
+    std::optional<HashEntry> probe(uint64_t poskey) const {
+        const auto & cluster = cluster_for(poskey);
+        for (const auto & entry : cluster.entry) {
+            const auto data = entry.data;
+            if (data == 0 || (entry.key ^ data) != poskey)
+                continue;
 
-        if (data == 0 || (entry.key ^ data) != poskey) {
-            return std::nullopt;
+            auto he = unpack_entry(data);
+            if (bound_of(he.flag) == NoneBound)
+                return std::nullopt;
+            return he;
         }
-
-        auto he = unpack_entry(data);
-        if (bound_of(he.flag) == NoneBound)
-            return std::nullopt;
-        return he;
+        return std::nullopt;
     }
 
+    // Per mille of sampled entries written during the current search.
     int get_hashfull() const {
-        if (buckets == 0)
+        const size_t sample = std::min<size_t>(clusters, 1000);
+        if (sample == 0)
             return 0;
-        const int hashfull = static_cast<int>(ceil((new_write * 1000.0) / static_cast<double>(buckets)));
-        return hashfull > 1000 ? 1000 : hashfull;
+        size_t used = 0;
+        for (size_t i = 0; i < sample; ++i)
+            for (const auto & entry : hash_table[i].entry) {
+                const auto data = entry.data;
+                used += data != 0 && relative_age(data) == 0;
+            }
+        return static_cast<int>(used * 1000 / (sample * cluster_size));
     }
 
     void prepare() {
-        current_age++;
-        over_write = 0;
+        current_age = (current_age + 1) & age_mask;
         cut = 0;
         hit = 0;
     }
 
     void clear() {
-        std::fill(hash_table, hash_table + buckets, SMPentry{});
-        new_write = 0;
-        over_write = 0;
+        std::fill(hash_table, hash_table + clusters, Cluster{});
         cut = 0;
     }
 
     bool set_size(int megabytes) {
-        const auto requested_buckets = bucket_count_for(megabytes);
-        if (requested_buckets == 0)
+        const auto requested_clusters = cluster_count_for(megabytes);
+        if (requested_clusters == 0)
             return false;
-        if (requested_buckets == buckets)
+        if (requested_clusters == clusters)
             return true;
         return replace_table(megabytes);
     }
@@ -275,16 +307,13 @@ public:
         return size_megabytes;
     }
 
-    SMPentry * hash_table { nullptr };
+    Cluster * hash_table { nullptr };
 
     uint8_t current_age {};
-    int new_write {};
-    int over_write {};
     int cut {};
     int hit {};
     int size_megabytes {};
-    size_t buckets {};
-    size_t bucket_mask {};
+    size_t clusters {};
 
 private:
     Transposition() {
@@ -307,6 +336,27 @@ private:
 
         std::print("ERROR: failed to allocate hash table\n");
         std::exit(EXIT_FAILURE);
+    }
+
+    // Generations since the entry was written, modulo the 7-bit age field.
+    int relative_age(uint64_t data) const {
+        return (current_age - unpack_age(data)) & static_cast<int>(age_mask);
+    }
+
+    // Maps the key onto [0, clusters) by its high bits, so any cluster
+    // count is usable and the full hash size is honoured.
+    Cluster & cluster_for(uint64_t poskey) const {
+#if defined(__SIZEOF_INT128__)
+        const auto index = static_cast<size_t>(
+            (static_cast<unsigned __int128>(poskey) * clusters) >> 64);
+#else
+        const uint64_t a = poskey >> 32, b = poskey & 0xFFFFFFFFULL;
+        const uint64_t c = clusters >> 32, d = clusters & 0xFFFFFFFFULL;
+        const uint64_t bd = b * d, ad = a * d, bc = b * c;
+        const uint64_t mid = (bd >> 32) + (ad & 0xFFFFFFFFULL) + (bc & 0xFFFFFFFFULL);
+        const auto index = static_cast<size_t>(a * c + (ad >> 32) + (bc >> 32) + (mid >> 32));
+#endif
+        return hash_table[index];
     }
 
     [[maybe_unused]] static size_t get_page_size() {
@@ -333,8 +383,8 @@ private:
     static constexpr int fallback_sizes[] = { 4, 1 };
 
     struct TableAllocation {
-        SMPentry * table {};
-        size_t buckets {};
+        Cluster * table {};
+        size_t clusters {};
     };
 
     static size_t byte_count_for(int megabytes) {
@@ -343,16 +393,11 @@ private:
         return static_cast<size_t>(megabytes) * bytes_in_megabyte;
     }
 
-    static size_t bucket_count_for(int megabytes) {
-        const size_t n = byte_count_for(megabytes) / sizeof(SMPentry);
-        if (n == 0) return 0;
-        // Round down to a power of 2 so indexing uses a bitwise AND.
-        size_t p = 1;
-        while (p * 2 <= n) p *= 2;
-        return p;
+    static size_t cluster_count_for(int megabytes) {
+        return byte_count_for(megabytes) / sizeof(Cluster);
     }
 
-    static void release_table(SMPentry * table) {
+    static void release_table(Cluster * table) {
         #if defined(_WIN32)
             _aligned_free(table);
         #else
@@ -361,25 +406,31 @@ private:
     }
 
     static TableAllocation allocate_table(int megabytes) {
-        const auto requested_buckets = bucket_count_for(megabytes);
-        if (requested_buckets == 0)
+        const auto requested_clusters = cluster_count_for(megabytes);
+        if (requested_clusters == 0)
             return {};
 
-        size_t alloc_size = requested_buckets * sizeof(SMPentry);
-        size_t alignment = get_page_size();
+        size_t alloc_size = requested_clusters * sizeof(Cluster);
+        size_t alignment = std::max(get_page_size(), sizeof(Cluster));
+        #if defined(__linux__)
+            // Align to a 2 MiB huge page so madvise can cover the whole table.
+            constexpr size_t huge_page = size_t{2} << 20;
+            if (alloc_size >= huge_page)
+                alignment = huge_page;
+        #endif
         alloc_size = ((alloc_size + alignment - 1) / alignment) * alignment;
 
         #if defined(_WIN32)
-            auto * table = static_cast<SMPentry*>(_aligned_malloc(alloc_size, alignment));
+            auto * table = static_cast<Cluster*>(_aligned_malloc(alloc_size, alignment));
         #else
-            auto * table = static_cast<SMPentry*>(std::aligned_alloc(alignment, alloc_size));
+            auto * table = static_cast<Cluster*>(std::aligned_alloc(alignment, alloc_size));
         #endif
 
         if (!table)
             return {};
         enyo::request_huge_pages(table, alloc_size);
-        std::fill(table, table + requested_buckets, SMPentry{});
-        return { table, requested_buckets };
+        std::fill(table, table + requested_clusters, Cluster{});
+        return { table, requested_clusters };
     }
 
     bool replace_table(int megabytes) {
@@ -389,16 +440,13 @@ private:
 
         free_table();
         hash_table = allocation.table;
-        buckets = allocation.buckets;
-        bucket_mask = buckets - 1;
+        clusters = allocation.clusters;
         size_megabytes = megabytes;
         reset_stats();
         return true;
     }
 
     void reset_stats() {
-        new_write = 0;
-        over_write = 0;
         cut = 0;
         hit = 0;
         current_age = 0;
