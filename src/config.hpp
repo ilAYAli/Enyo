@@ -128,16 +128,8 @@ public:
     int razor_margin = 55;
     int razor_depth_factor = 200;
     int rfp_depth = 18;
-    // Reverse futility margin per ply: min(rfp_margin_base + rfp_margin_step
-    // * depth, rfp_margin), rfp_no_tt less without a TT entry; improving
-    // removes rfp_improving/1024 of that per-ply margin. A cutoff returns
-    // (rfp_beta_weight * beta + (1024 - rfp_beta_weight) * eval) / 1024.
-    int rfp_margin = 85;
-    int rfp_margin_base = 45;
-    int rfp_margin_step = 4;
-    int rfp_no_tt = 20;
-    int rfp_improving = 2789;
-    int rfp_beta_weight = 661;
+    int rfp_margin = 70;
+    int rfp_improving = 64;
     int nmp_base = 7;
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
@@ -269,11 +261,7 @@ public:
             concat("razor_depth_factor", "spin", razor_depth_factor, int(1), int(1000)) +
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
             concat("rfp_margin", "spin", rfp_margin, int(1), int(300)) +
-            concat("rfp_margin_base", "spin", rfp_margin_base, int(0), int(300)) +
-            concat("rfp_margin_step", "spin", rfp_margin_step, int(0), int(50)) +
-            concat("rfp_no_tt", "spin", rfp_no_tt, int(0), int(100)) +
-            concat("rfp_improving", "spin", rfp_improving, int(0), int(5000)) +
-            concat("rfp_beta_weight", "spin", rfp_beta_weight, int(0), int(1024)) +
+            concat("rfp_improving", "spin", rfp_improving, int(0), int(300)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
             concat("nmp_eval_div", "spin", nmp_eval_div, int(50), int(1000)) +
@@ -371,14 +359,6 @@ public:
             rfp_margin = std::max(1, std::stoi(value));
         else if (lc == "rfp_improving")
             rfp_improving = std::max(0, std::stoi(value));
-        else if (lc == "rfp_margin_base")
-            rfp_margin_base = std::max(0, std::stoi(value));
-        else if (lc == "rfp_margin_step")
-            rfp_margin_step = std::max(0, std::stoi(value));
-        else if (lc == "rfp_no_tt")
-            rfp_no_tt = std::max(0, std::stoi(value));
-        else if (lc == "rfp_beta_weight")
-            rfp_beta_weight = std::clamp(std::stoi(value), 0, 1024);
         else if (lc == "nmp_base")
             nmp_base = std::max(1, std::stoi(value));
         else if (lc == "nmp_depth_div")
