@@ -1083,14 +1083,27 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     //     static evaluations.
     // Fail-soft like the rest of negamax: return a value between eval and
     // beta instead of beta itself.
+    //   - Not on nodes that were or are on a PV (ttPv), and not when the TT
+    //     move is quiet: a quiet best move suggests the position is not as
+    //     static as the eval says.
+    // The margin per ply grows with depth (deeper subtrees can swing more),
+    // shrinks without a TT entry, and improving removes part of it.
     static constexpr int rfp_score_limit = static_cast<int>(Value::tb_win_in_max_ply) - MAX_PLY;
     if (!pv_node
+        && !ss->ttPv
         && ss->excluded_move == Move{}
         && depth < cfgmgr.rfp_depth
+        && (!tt_move || tt_move.dst_piece() != no_piece_type)
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
-        && ss->eval - cfgmgr.rfp_margin * depth + cfgmgr.rfp_improving * improving >= beta)
-        return static_cast<Value>((static_cast<int>(ss->eval) + static_cast<int>(beta)) / 2);
+        && ss->eval >= beta) {
+        const int per_ply = std::min(cfgmgr.rfp_margin_base + cfgmgr.rfp_margin_step * depth, cfgmgr.rfp_margin)
+                          - cfgmgr.rfp_no_tt * !ss->tthit;
+        const int margin = per_ply * depth - cfgmgr.rfp_improving * improving * per_ply / 1024;
+        if (static_cast<int>(ss->eval) - margin >= static_cast<int>(beta))
+            return static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
+                                       + (1024 - cfgmgr.rfp_beta_weight) * static_cast<int>(ss->eval)) / 1024);
+    }
 
     // todo: futility pruning
 

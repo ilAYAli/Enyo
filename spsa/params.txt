@@ -3,8 +3,12 @@
 #   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
 # Defaults must match the engine's UCI defaults in ../src/config.hpp.
 rfp_depth,               18,    1,   20,    1,   0.03
-rfp_margin,             70,    1,  300,   10,   0.03
-rfp_improving,          64,    0,  300,   10,   0.03
+rfp_margin,             85,    1,  300,    6,   0.03
+rfp_margin_base,        45,    0,  300,    4,   0.03
+rfp_margin_step,         4,    0,   50,    1,   0.03
+rfp_no_tt,              20,    0,  100,    3,   0.03
+rfp_improving,        2789,    0, 5000,  200,   0.03
+rfp_beta_weight,       661,    0, 1024,   40,   0.03
 razor_depth,             3,    1,   10,    1,   0.03
 razor_margin,           55,    1,  500,   15,   0.03
 razor_depth_factor,    200,    1, 1000,   30,   0.03
