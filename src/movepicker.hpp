@@ -16,10 +16,10 @@ namespace enyo {
 
 enum SearchType { QSEARCH, ABSEARCH };
 
-// Stockfish 19 middlegame piece values, for capture ordering.
+// Victim weight in capture ordering: Enyo's own piece values (types.hpp),
+// scaled so a pawn capture sits around one history unit (1600).
 inline static constexpr int capture_victim_value(PieceType pt) {
-    constexpr std::array<int, piece_type_nb> value = { 0, 208, 781, 825, 1276, 2538, 0 };
-    return value[static_cast<size_t>(pt)];
+    return 16 * piece_value(pt);
 }
 
 inline static constexpr int mvvlva(Move move) {
@@ -162,6 +162,27 @@ static inline void prioritize_moves(
     auto & board = worker.si.board;
     out.clear();
 
+    // Threat term for quiet moves: squares attacked by an enemy piece
+    // cheaper than the moving piece (pawns threaten minors, pawns and minors
+    // threaten rooks, up to rooks threatening queens).
+    std::array<bitboard_t, piece_type_nb> threat_by_lesser {};
+    if constexpr (ST == ABSEARCH) {
+        constexpr Color Them = ~Us;
+        const bitboard_t occ = board.color_bb[white] | board.color_bb[black];
+        bitboard_t by_pawn = 0, by_minor = 0, by_rook = 0;
+        for (auto bb = board.pt_bb[Them][pawn]; bb;)
+            by_pawn |= pawn_attack_table[Us][pop_lsb(bb)];  // a Them pawn's attacks
+        for (auto bb = board.pt_bb[Them][knight]; bb;)
+            by_minor |= knight_attack_table[pop_lsb(bb)];
+        for (auto bb = board.pt_bb[Them][bishop]; bb;)
+            by_minor |= get_bishop_attacks(pop_lsb(bb), occ);
+        for (auto bb = board.pt_bb[Them][rook]; bb;)
+            by_rook |= get_rook_attacks(pop_lsb(bb), occ);
+        threat_by_lesser[knight] = threat_by_lesser[bishop] = by_pawn;
+        threat_by_lesser[rook] = by_pawn | by_minor;
+        threat_by_lesser[queen] = by_pawn | by_minor | by_rook;
+    }
+
     for (const auto move : moves) {
         int score = DRAW_SCORE;
         // In QSEARCH, reject a quiet (non-capture, non-promotion) tt_move
@@ -191,9 +212,9 @@ static inline void prioritize_moves(
             // Losing captures (SEE < 0) go below killers, counters and
             // quiets: searching QxP-defended before good quiet moves
             // wastes nodes at every ABSEARCH node. MVV-LVA orders within
-            // Stockfish 19: 7 * victim value + capture history (moving
-            // piece, destination, victim) replaces MVV-LVA.
-            const int capture_value = 7 * capture_victim_value(move.dst_piece())
+            // Victim value + capture history (moving piece, destination,
+            // victim) replaces MVV-LVA.
+            const int capture_value = capture_victim_value(move.dst_piece())
                 + worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
                                         [move.dst_sq()][static_cast<size_t>(move.dst_piece())];
             if (ST == ABSEARCH && !see_ge<Us>(board, move))
@@ -215,6 +236,16 @@ static inline void prioritize_moves(
                 score = CASTLE_SCORE;
             } else {
                 score = worker.history[Us][move.src_sq()][move.dst_sq()];
+                // Escape an attack by a cheaper piece: bonus; step into one:
+                // penalty, weighted by the moving piece's value (a knight
+                // about half a history maximum, a queen more than one).
+                {
+                    const auto pt = move.src_piece();
+                    const bitboard_t threat = threat_by_lesser[static_cast<size_t>(pt)];
+                    const int escapes = static_cast<int>((threat >> move.src_sq()) & 1)
+                                      - static_cast<int>((threat >> move.dst_sq()) & 1);
+                    score += 24 * piece_value(pt) * escapes;
+                }
                 if (cmh_slice) {
                     score += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 }
