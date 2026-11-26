@@ -1013,6 +1013,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // depth extension
     CorrIndex corr_idx{}; // set below in the non-check path
     bool improving = true;
+    bool opponent_worsening = false;
+    int corr_adj = 0;
     if (ss->in_check) {
         improving = false;
         // No static eval exists for an in-check node. Storing draw here
@@ -1059,9 +1061,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     //   - LowerBound with tt_value > raw: tighter lower bound.
     // Other combinations would widen, not tighten, so raw wins.
     corr_idx = corr_index(b);
-    ss->eval = static_cast<Value>(
-        evaluate<Us>(b, worker)
-        + corr_history_adjustment(worker, Us, corr_idx));
+    corr_adj = corr_history_adjustment(worker, Us, corr_idx);
+    ss->eval = static_cast<Value>(evaluate<Us>(b, worker) + corr_adj);
     ss->static_eval = ss->eval;
     if (ss->tthit && tt_value != Value::none) {
         const int b_ = tt::bound_of(tte->flag);
@@ -1075,6 +1076,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // (ss-2) is none when that ancestor was in check; fall back to the
     // last frame with a real eval, (ss-4). Root padding (stack+4) makes
     // the deeper read safe at every ply.
+    // The opponent's position got worse: this static eval is better for us
+    // than the parent's was for them (Stockfish's opponentWorsening).
+    opponent_worsening = (ss - 1)->static_eval != Value::none
+        && ss->static_eval > -(ss - 1)->static_eval;
+
     improving = (ss - 2)->eval != Value::none
         ? ss->eval > (ss - 2)->eval
         : (ss - 4)->eval != Value::none && ss->eval > (ss - 4)->eval;
@@ -1133,7 +1139,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && depth < cfgmgr.rfp_depth
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
-        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving >= beta) {
+        && !(cfgmgr.rfp_skip_ttpv && ss->ttPv)
+        && !(cfgmgr.rfp_skip_tt_quiet && tt_move && tt_move.dst_piece() == no_piece_type)
+        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving
+               + cfgmgr.rfp_worsening * opponent_worsening
+               - cfgmgr.rfp_corr_mult * std::abs(corr_adj) / 1024 >= beta) {
         const auto rfp_value = static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
                                    + (1024 - cfgmgr.rfp_beta_weight) * static_cast<int>(ss->eval)) / 1024);
         // UCI tt_store_prune: leave an entry for the pruned node.

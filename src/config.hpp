@@ -139,6 +139,16 @@ public:
     int rfp_margin_step = 0;
     int rfp_no_tt = 0;
     int rfp_beta_weight = 512;
+    // Stockfish Step 9 inputs, off by default (each tested alone):
+    // rfp_worsening: margin reduction (eval units) when the opponent's static
+    // eval got worse (static eval > -parent static eval);
+    // rfp_corr_mult: margin += |correction| * mult / 1024 (unreliable eval);
+    // rfp_skip_ttpv: no RFP at ttPv nodes; rfp_skip_tt_quiet: no RFP when the
+    // TT move is quiet.
+    int rfp_worsening = 0;
+    int rfp_corr_mult = 0;
+    int rfp_skip_ttpv = 0;
+    int rfp_skip_tt_quiet = 0;
     int nmp_base = 7;
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
@@ -354,6 +364,10 @@ public:
             concat("rfp_margin_step", "spin", rfp_margin_step, int(0), int(50)) +
             concat("rfp_no_tt", "spin", rfp_no_tt, int(-40), int(100)) +
             concat("rfp_beta_weight", "spin", rfp_beta_weight, int(0), int(1024)) +
+            concat("rfp_worsening", "spin", rfp_worsening, int(0), int(200)) +
+            concat("rfp_corr_mult", "spin", rfp_corr_mult, int(0), int(4096)) +
+            concat("rfp_skip_ttpv", "spin", rfp_skip_ttpv, int(0), int(1)) +
+            concat("rfp_skip_tt_quiet", "spin", rfp_skip_tt_quiet, int(0), int(1)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
             concat("nmp_eval_div", "spin", nmp_eval_div, int(50), int(1000)) +
@@ -517,6 +531,14 @@ public:
             rfp_no_tt = std::clamp(std::stoi(value), -40, 100);
         else if (lc == "rfp_beta_weight")
             rfp_beta_weight = std::clamp(std::stoi(value), 0, 1024);
+        else if (lc == "rfp_worsening")
+            rfp_worsening = std::clamp(std::stoi(value), 0, 200);
+        else if (lc == "rfp_corr_mult")
+            rfp_corr_mult = std::clamp(std::stoi(value), 0, 4096);
+        else if (lc == "rfp_skip_ttpv")
+            rfp_skip_ttpv = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "rfp_skip_tt_quiet")
+            rfp_skip_tt_quiet = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "nmp_base")
             nmp_base = std::max(1, std::stoi(value));
         else if (lc == "nmp_depth_div")
