@@ -210,7 +210,7 @@ public:
     // Continuation history from 3, 4 and 6 plies back in quiet ordering and
     // updates (weights 0..4, 0 = off). Ply 3 shares the counter-move table,
     // plies 4 and 6 the follow-up table, keyed by that earlier move.
-    int cont_hist_ply3 = 0;
+    int cont_hist_ply3 = 1;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
@@ -346,7 +346,7 @@ public:
             concat("rfp_improving", "spin", rfp_improving, int(0), int(300)) +
             concat("rfp_margin_base", "spin", rfp_margin_base, int(0), int(300)) +
             concat("rfp_margin_step", "spin", rfp_margin_step, int(0), int(50)) +
-            concat("rfp_no_tt", "spin", rfp_no_tt, int(0), int(100)) +
+            concat("rfp_no_tt", "spin", rfp_no_tt, int(-40), int(100)) +
             concat("rfp_beta_weight", "spin", rfp_beta_weight, int(0), int(1024)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
@@ -504,7 +504,7 @@ public:
         else if (lc == "rfp_margin_step")
             rfp_margin_step = std::max(0, std::stoi(value));
         else if (lc == "rfp_no_tt")
-            rfp_no_tt = std::max(0, std::stoi(value));
+            rfp_no_tt = std::clamp(std::stoi(value), -40, 100);
         else if (lc == "rfp_beta_weight")
             rfp_beta_weight = std::clamp(std::stoi(value), 0, 1024);
         else if (lc == "nmp_base")
