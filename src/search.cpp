@@ -1133,6 +1133,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         depth--;
 
     tt::ttable.ds(tt::Transposition::DS_EV, depth);
+    if (tt_move)
+        tt::ttable.ds(tt::Transposition::DS_TTM, depth);
     if (improving)
         tt::ttable.ds(tt::Transposition::DS_IMP, depth);
     // razoring:
@@ -1771,6 +1773,8 @@ moves_loop:
                     tt::ttable.fh1 += ss->move_count == 1;
                     tt::ttable.fhidx += static_cast<uint64_t>(ss->move_count);
                     tt::ttable.ds(tt::Transposition::DS_FH, depth);
+                    if (tt_move && move == tt_move)
+                        tt::ttable.ds(tt::Transposition::DS_TTMCUT, depth);
                     if (ss->move_count == 1)
                         tt::ttable.ds(tt::Transposition::DS_FH1, depth);
                     tt::ttable.ds(tt::Transposition::DS_FHIDX, depth, static_cast<uint64_t>(ss->move_count));
@@ -2571,7 +2575,7 @@ void search_position(Worker & worker)
                 t.probes, t.hit, t.cut, t.ttmove_nodes, t.ttmove_best, t.qprobes, t.qhits, t.qcuts, t.get_hashfull(),
                 t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
             static constexpr const char * ds_names[] = {"n", "q", "rfp", "razor", "nmp", "probcut", "fut",
-                "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev", "fh", "fh1", "fhidx", "qfh", "qfhidx"};
+                "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev", "fh", "fh1", "fhidx", "qfh", "qfhidx", "ttm", "ttmcut"};
             static constexpr const char * ds_buckets[] = {"b1", "b2", "b3", "b4", "b5", "b6", "b9"};
             std::string ds = "info string depthstats";
             for (int c = 0; c < tt::Transposition::DS_NB; ++c)

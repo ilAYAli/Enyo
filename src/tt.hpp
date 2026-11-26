@@ -302,7 +302,7 @@ public:
     // Stockfish switch build: n q rfp razor nmp probcut fut cfut lmp see hist lmr, plus
     // rfpe (reached the RFP test), imp (improving), ev (nodes with a static eval).
     enum { DS_N, DS_Q, DS_RFP, DS_RAZOR, DS_NMP, DS_PROBCUT, DS_FUT, DS_CFUT, DS_LMP, DS_SEE,
-           DS_HIST, DS_LMR, DS_RFPE, DS_IMP, DS_EV, DS_FH, DS_FH1, DS_FHIDX, DS_QFH, DS_QFHIDX, DS_NB };
+           DS_HIST, DS_LMR, DS_RFPE, DS_IMP, DS_EV, DS_FH, DS_FH1, DS_FHIDX, DS_QFH, DS_QFHIDX, DS_TTM, DS_TTMCUT, DS_NB };
     static constexpr int DS_BUCKETS = 7;
     bool ds_on = false;
     uint64_t depth_stats[DS_NB][DS_BUCKETS] {};
