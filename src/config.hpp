@@ -184,6 +184,10 @@ public:
     int lmp_depth = 5;
     int lmp_base = 5;
     int lmp_improving_base = 8;
+    // lmp_sf 1: Stockfish's LMP count (lmp_sf_base + d^2) / (2 - improving), up to lmp_sf_depth.
+    int lmp_sf = 0;
+    int lmp_sf_base = 3;
+    int lmp_sf_depth = 63;
     int se_depth = 6;
     int se_margin_mult = 2;
     int se_entry_slack = 2;
@@ -447,6 +451,9 @@ public:
             concat("lmp_depth", "spin", lmp_depth, int(1), int(15)) +
             concat("lmp_base", "spin", lmp_base, int(0), int(20)) +
             concat("lmp_improving_base", "spin", lmp_improving_base, int(0), int(20)) +
+            concat("lmp_sf", "spin", lmp_sf, int(0), int(1)) +
+            concat("lmp_sf_base", "spin", lmp_sf_base, int(0), int(12)) +
+            concat("lmp_sf_depth", "spin", lmp_sf_depth, int(1), int(63)) +
             concat("se_depth", "spin", se_depth, int(4), int(16)) +
             concat("se_margin_mult", "spin", se_margin_mult, int(1), int(10)) +
             concat("se_entry_slack", "spin", se_entry_slack, int(0), int(10)) +
@@ -675,6 +682,12 @@ public:
             lmp_base = std::max(0, std::stoi(value));
         else if (lc == "lmp_improving_base")
             lmp_improving_base = std::max(0, std::stoi(value));
+        else if (lc == "lmp_sf")
+            lmp_sf = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "lmp_sf_base")
+            lmp_sf_base = std::clamp(std::stoi(value), 0, 12);
+        else if (lc == "lmp_sf_depth")
+            lmp_sf_depth = std::clamp(std::stoi(value), 1, 63);
         else if (lc == "se_depth")
             se_depth = std::max(4, std::stoi(value));
         else if (lc == "se_margin_mult")
