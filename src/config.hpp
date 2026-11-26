@@ -148,7 +148,7 @@ public:
     int rfp_worsening = 0;
     int rfp_corr_mult = 0;
     int rfp_skip_ttpv = 0;
-    int rfp_skip_tt_quiet = 0;
+    int rfp_skip_tt_quiet = 1;
     int nmp_base = 7;
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
