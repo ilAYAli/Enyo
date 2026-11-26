@@ -85,6 +85,8 @@ CorrIndex corr_index(const Board & b)
 // Combined static-eval correction in eval units.
 int corr_history_adjustment(const Worker & worker, Color us, const CorrIndex & index)
 {
+    if (!cfgmgr.feature_corrhist)
+        return 0;
     const auto stm = static_cast<size_t>(us);
     int sum = 2 * worker.pawn_corr_history[stm][index.pawn]
         + worker.nonpawn_corr_history[stm][white][index.nonpawn[white]]
@@ -1015,7 +1017,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         // non-repeating sequence of checks (queen endings) otherwise keeps
         // full depth on every evasion and the tree grows without bound
         // (bench position 15: 74M nodes at depth 11 with one tie order).
-        if (ss->ply < 2 * si.depth)
+        if (cfgmgr.feature_extensions && ss->ply < 2 * si.depth)
             depth++;
         goto moves_loop;
     }
@@ -1091,7 +1093,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // IIR: Internal Iterative Reductions. An expected cut node with no TT
     // move, or only an upper bound, has nothing to cut with; search it
     // shallower (two plies without a move, one with an upper-bound move).
-    if (cut_node
+    if (!cfgmgr.feature_iir) {
+    } else if (cut_node
         && depth >= cfgmgr.iir_cut_depth
         && (!tt_move || tt::bound_of(tte->flag) == tt::type::UpperBound))
         depth -= 1 + !tt_move;
@@ -1099,7 +1102,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         depth--;
 
     // razoring:
-    if (depth < cfgmgr.razor_depth
+    if (cfgmgr.feature_razoring && depth < cfgmgr.razor_depth
     && (ss->eval - cfgmgr.razor_margin + (cfgmgr.razor_depth_factor * depth)) < alpha) {
         return qsearch<Us, NodeType::NonPV>(b, worker, ss, depth, alpha, beta);
     }
@@ -1117,6 +1120,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     static constexpr int rfp_score_limit = static_cast<int>(Value::tb_win_in_max_ply) - MAX_PLY;
     if (!pv_node
         && ss->excluded_move == Move{}
+        && cfgmgr.feature_rfp
         && depth < cfgmgr.rfp_depth
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
@@ -1146,7 +1150,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
             && (tt::bound_of(tte->flag) & tt::type::UpperBound)
             && tt_value < beta;
 
-        if (have_big_pieces
+        if (cfgmgr.feature_nmp && have_big_pieces
             && depth >= 3
             && ss->eval >= beta
             && (ss-1)->move != Move{}
@@ -1184,6 +1188,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         const Value probcut_beta = beta + probcut_margin;
 
         if (NT == NodeType::NonPV
+            && cfgmgr.feature_probcut
             && depth >= 5
             && !ss->in_check
             // The excluded (TT) move is a tactical move candidate here,
@@ -1361,6 +1366,7 @@ moves_loop:
         if (!pv_node
             && !ss->in_check
             && is_quiet
+            && cfgmgr.feature_futility
             && depth <= cfgmgr.futility_depth
             && ss->move_count > 1
             && ss->eval != Value::none
@@ -1374,6 +1380,7 @@ moves_loop:
         if (!pv_node
             && !ss->in_check
             && is_quiet
+            && cfgmgr.feature_lmp
             && depth <= cfgmgr.lmp_depth
             && best_value > -Constexpr::mate_value + MAX_PLY
             && ss->move_count > (improving
@@ -1398,7 +1405,7 @@ moves_loop:
                 ch += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
             if (fmh_slice)
                 ch += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-            if (ch < -cfgmgr.hist_prune_mult * depth && !protect_quiet_check())
+            if (cfgmgr.feature_hist_prune && ch < -cfgmgr.hist_prune_mult * depth && !protect_quiet_check())
                 continue;
         }
 
@@ -1415,6 +1422,7 @@ moves_loop:
         if (!pv_node
             && !ss->in_check
             && is_capture
+            && cfgmgr.feature_see_prune
             && depth <= cfgmgr.see_prune_depth
             && ss->move_count > 1
             && best_value > -Constexpr::mate_value + MAX_PLY
@@ -1431,6 +1439,7 @@ moves_loop:
         // refute this node: fail high without searching further (multicut).
         int extension = 0;
         if (NT != NodeType::Root
+            && cfgmgr.feature_singular
             && depth >= cfgmgr.se_depth
             && move == tt_move
             // An extended TT move searches at new_depth == depth, so a
@@ -1531,7 +1540,8 @@ moves_loop:
             value = static_cast<Value>(-cfgmgr.root_repetition_contempt);
         } else {
             // LMR: Late Move Reductions
-            if (depth >= 3
+            if (cfgmgr.feature_lmr
+                && depth >= 3
                 && !ss->in_check
                 && !protect_quiet_check()
                 && ss->move_count > 3 + 2 * pv_node) {

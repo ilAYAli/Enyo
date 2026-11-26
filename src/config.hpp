@@ -180,6 +180,20 @@ public:
     int tt_cut_depth_slack = 0;
     // Diagnostics: tt_off disables the TT; tt_stats prints TT counters per go.
     int tt_off = 0;
+    // Feature switches for ablation studies (1 = on, the normal search).
+    int feature_singular = 1;
+    int feature_rfp = 1;
+    int feature_futility = 1;
+    int feature_nmp = 1;
+    int feature_probcut = 1;
+    int feature_razoring = 1;
+    int feature_iir = 1;
+    int feature_lmp = 1;
+    int feature_see_prune = 1;
+    int feature_hist_prune = 1;
+    int feature_lmr = 1;
+    int feature_corrhist = 1;
+    int feature_extensions = 1;
     // TT utilization switches (off by default): tt_replace_fix keeps a deeper
     // entry only against a store for the same position; qs_standpat_store
     // stores qsearch stand-pat cutoffs (lower bound, depth 0);
@@ -301,6 +315,19 @@ public:
             concat("razor_margin", "spin", razor_margin, int(1), int(500)) +
             concat("razor_depth_factor", "spin", razor_depth_factor, int(1), int(1000)) +
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
+            concat("feature_singular", "spin", feature_singular, int(0), int(1)) +
+            concat("feature_rfp", "spin", feature_rfp, int(0), int(1)) +
+            concat("feature_futility", "spin", feature_futility, int(0), int(1)) +
+            concat("feature_nmp", "spin", feature_nmp, int(0), int(1)) +
+            concat("feature_probcut", "spin", feature_probcut, int(0), int(1)) +
+            concat("feature_razoring", "spin", feature_razoring, int(0), int(1)) +
+            concat("feature_iir", "spin", feature_iir, int(0), int(1)) +
+            concat("feature_lmp", "spin", feature_lmp, int(0), int(1)) +
+            concat("feature_see_prune", "spin", feature_see_prune, int(0), int(1)) +
+            concat("feature_hist_prune", "spin", feature_hist_prune, int(0), int(1)) +
+            concat("feature_lmr", "spin", feature_lmr, int(0), int(1)) +
+            concat("feature_corrhist", "spin", feature_corrhist, int(0), int(1)) +
+            concat("feature_extensions", "spin", feature_extensions, int(0), int(1)) +
             concat("tt_replace_fix", "spin", tt_replace_fix, int(0), int(1)) +
             concat("qs_standpat_store", "spin", qs_standpat_store, int(0), int(1)) +
             concat("tt_store_prune", "spin", tt_store_prune, int(0), int(1)) +
@@ -440,6 +467,32 @@ public:
             tt_store_prune = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "iir_tt_move")
             iir_tt_move = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_singular")
+            feature_singular = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_rfp")
+            feature_rfp = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_futility")
+            feature_futility = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_nmp")
+            feature_nmp = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_probcut")
+            feature_probcut = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_razoring")
+            feature_razoring = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_iir")
+            feature_iir = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_lmp")
+            feature_lmp = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_see_prune")
+            feature_see_prune = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_hist_prune")
+            feature_hist_prune = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_lmr")
+            feature_lmr = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_corrhist")
+            feature_corrhist = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "feature_extensions")
+            feature_extensions = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "rfp_depth")
             rfp_depth = std::max(1, std::stoi(value));
         else if (lc == "rfp_margin")
