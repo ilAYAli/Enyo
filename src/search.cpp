@@ -1618,10 +1618,10 @@ moves_loop:
         } else {
             // LMR: Late Move Reductions
             if (cfgmgr.feature_lmr
-                && depth >= 3
+                && depth >= cfgmgr.lmr_min_depth
                 && !ss->in_check
                 && !protect_quiet_check()
-                && ss->move_count > 3 + 2 * pv_node) {
+                && ss->move_count > cfgmgr.lmr_min_moves + cfgmgr.lmr_pv_extra * pv_node) {
                 int R = lmr_reductions[depth][ss->move_count];
 
                 R += !improving;
@@ -1630,6 +1630,8 @@ moves_loop:
                 R += (ss + 1)->cutoffCnt > cfgmgr.lmr_cutoff_cnt;
                 R -= NT != NodeType::NonPV;
                 R -= is_capture;
+                if (cfgmgr.lmr_tt_capture && is_quiet && tt_move && tt_move.dst_piece() != no_piece_type)
+                    R += cfgmgr.lmr_tt_capture;
                 // Less reduction at positions previously identified as on
                 // a principal variation. ttPv flows: PV-node entries are
                 // stored with the was_pv bit set, the probe surfaces it
@@ -1659,7 +1661,7 @@ moves_loop:
                     if (is_quiet && (move.src_piece() == queen || advanced_pawn_push))
                         R = std::min(R, 1);
                 }
-                R = std::clamp(new_depth - R, 1, new_depth + 1);
+                R = std::clamp(new_depth - R, 1, new_depth + cfgmgr.lmr_max_ext);
 
                 if (worker.time_expired()) {
                     revert_move<Us, true, true>(b, &worker.si.nnue);
@@ -1669,6 +1671,12 @@ moves_loop:
                 value = -negamax<Them, NodeType::NonPV>(R, worker, ss + 1, -alpha -1, -alpha, true);
 
                 do_fullsearch = value > alpha && R < new_depth;
+                // Stockfish doDeeper / doShallower: how far the reduced search
+                // failed high decides the depth of the re-search.
+                if (do_fullsearch && cfgmgr.lmr_deeper && best_value > -Value::infinite) {
+                    new_depth += (value > best_value + cfgmgr.lmr_deeper_margin + 2 * new_depth)
+                               - (value < best_value + 9);
+                }
             } else {
                 do_fullsearch = !pv_node || ss->move_count > 1;
             }

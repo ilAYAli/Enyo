@@ -197,6 +197,20 @@ public:
     int lmr_cutoff_cnt = 4;
     // Extra LMR plies at expected cut nodes.
     int lmr_cut_node = 2;
+    // Stockfish Step 17 shapes; defaults keep Enyo's LMR.
+    // lmr_min_moves / lmr_pv_extra / lmr_min_depth: reduce moves after the
+    // first lmr_min_moves (+ lmr_pv_extra at PV nodes) at depth >= lmr_min_depth
+    // (Stockfish: 1, 0, 2); lmr_tt_capture: plies more for a quiet when the TT
+    // move is a capture; lmr_max_ext: reduced depth may exceed new_depth by
+    // this much; lmr_deeper: after a reduced fail-high re-search at new_depth
+    // + (value > best + lmr_deeper_margin + 2 * new_depth) - (value < best + 9).
+    int lmr_min_moves = 3;
+    int lmr_pv_extra = 2;
+    int lmr_min_depth = 3;
+    int lmr_tt_capture = 0;
+    int lmr_max_ext = 1;
+    int lmr_deeper = 0;
+    int lmr_deeper_margin = 43;
     // Minimum depth for the cut-node internal iterative reduction.
     int iir_cut_depth = 8;
     int lmr_hist_div = 6706;
@@ -438,6 +452,13 @@ public:
             concat("se_cut_node_reduction", "spin", se_cut_node_reduction, int(0), int(3)) +
             concat("lmr_cutoff_cnt", "spin", lmr_cutoff_cnt, int(1), int(10)) +
             concat("lmr_cut_node", "spin", lmr_cut_node, int(0), int(4)) +
+            concat("lmr_min_moves", "spin", lmr_min_moves, int(1), int(8)) +
+            concat("lmr_pv_extra", "spin", lmr_pv_extra, int(0), int(4)) +
+            concat("lmr_min_depth", "spin", lmr_min_depth, int(1), int(6)) +
+            concat("lmr_tt_capture", "spin", lmr_tt_capture, int(0), int(3)) +
+            concat("lmr_max_ext", "spin", lmr_max_ext, int(0), int(3)) +
+            concat("lmr_deeper", "spin", lmr_deeper, int(0), int(1)) +
+            concat("lmr_deeper_margin", "spin", lmr_deeper_margin, int(0), int(200)) +
             concat("iir_cut_depth", "spin", iir_cut_depth, int(2), int(20)) +
             concat("lmr_hist_div", "spin", lmr_hist_div, int(1024), int(65536)) +
             concat("hist_bonus_cap", "spin", hist_bonus_cap, int(256), int(8192)) +
@@ -665,6 +686,20 @@ public:
             lmr_cutoff_cnt = std::max(1, std::stoi(value));
         else if (lc == "lmr_cut_node")
             lmr_cut_node = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "lmr_min_moves")
+            lmr_min_moves = std::clamp(std::stoi(value), 1, 8);
+        else if (lc == "lmr_pv_extra")
+            lmr_pv_extra = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "lmr_min_depth")
+            lmr_min_depth = std::clamp(std::stoi(value), 1, 6);
+        else if (lc == "lmr_tt_capture")
+            lmr_tt_capture = std::clamp(std::stoi(value), 0, 3);
+        else if (lc == "lmr_max_ext")
+            lmr_max_ext = std::clamp(std::stoi(value), 0, 3);
+        else if (lc == "lmr_deeper")
+            lmr_deeper = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "lmr_deeper_margin")
+            lmr_deeper_margin = std::clamp(std::stoi(value), 0, 200);
         else if (lc == "iir_cut_depth")
             iir_cut_depth = std::clamp(std::stoi(value), 2, 20);
         else if (lc == "lmr_hist_div")
