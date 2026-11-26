@@ -254,6 +254,8 @@ public:
     int mo_killer_bonus = 8000;
     int mo_counter_bonus = 4000;
     int mo_hist_mult = 1;
+    // mo_pawn_hist > 0: pawn history in quiet ordering with this weight.
+    int mo_pawn_hist = 0;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
@@ -408,6 +410,7 @@ public:
             concat("mo_killer_bonus", "spin", mo_killer_bonus, int(0), int(40000)) +
             concat("mo_counter_bonus", "spin", mo_counter_bonus, int(0), int(40000)) +
             concat("mo_hist_mult", "spin", mo_hist_mult, int(1), int(4)) +
+            concat("mo_pawn_hist", "spin", mo_pawn_hist, int(0), int(4)) +
             concat("futility_lmr", "spin", futility_lmr, int(0), int(1)) +
             concat("futility_hist_div", "spin", futility_hist_div, int(0), int(20000)) +
             concat("futility_base", "spin", futility_base, int(-200), int(400)) +
@@ -606,6 +609,8 @@ public:
             mo_counter_bonus = std::clamp(std::stoi(value), 0, 40000);
         else if (lc == "mo_hist_mult")
             mo_hist_mult = std::clamp(std::stoi(value), 1, 4);
+        else if (lc == "mo_pawn_hist")
+            mo_pawn_hist = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "futility_lmr")
             futility_lmr = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "futility_hist_div")

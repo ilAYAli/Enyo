@@ -64,6 +64,14 @@ struct CorrIndex {
     Move prev_move;
 };
 
+// Pawn-structure key for the pawn history table.
+size_t pawn_hist_index(const Board & b)
+{
+    uint64_t key = b.pt_bb[white][pawn] * 0x9E3779B97F4A7C15ULL;
+    key = mix_corr_key(key, b.pt_bb[black][pawn], 0xD1B54A32D192ED03ULL);
+    return (key ^ (key >> 32)) & (Worker::pawn_hist_size - 1);
+}
+
 CorrIndex corr_index(const Board & b)
 {
     CorrIndex index;
@@ -1307,6 +1315,10 @@ moves_loop:
             deep.weight[i] = weights[i];
         }
     }
+    Worker::CmhPieceTable * pawn_slice = cfgmgr.mo_pawn_hist
+        ? &worker.pawn_history[Us][pawn_hist_index(b)] : nullptr;
+    deep.pawn = pawn_slice;
+    deep.pawn_weight = cfgmgr.mo_pawn_hist;
     PrioritizedMoves mp;
     prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice, &deep);
     if (tt_move)
@@ -1765,9 +1777,17 @@ moves_loop:
                             }
                         }
 
+                        if (pawn_slice)
+                            update_history_score(
+                                (*pawn_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()], bonus);
+
                         for (int i = 0; i < ss->move_count - 1; ++i) {
                             const auto prev = mp[static_cast<size_t>(i)];
                             if (prev.dst_piece() == no_piece_type && prev.flags() != Move::Flags::promote) {
+                                if (pawn_slice)
+                                    update_history_score(
+                                        (*pawn_slice)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()],
+                                        -bonus / 2);
                                 for (int k = 0; k < 3; k++) {
                                     if (deep.slice[k]) {
                                         auto & entry = const_cast<Worker::CmhPieceTable &>(*deep.slice[k])

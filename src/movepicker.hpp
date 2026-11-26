@@ -153,6 +153,8 @@ private:
 struct DeepConthist {
     const Worker::CmhPieceTable * slice[3] {};
     int weight[3] {};
+    const Worker::CmhPieceTable * pawn = nullptr;  // pawn-history slice (mo_pawn_hist)
+    int pawn_weight = 0;
 };
 
 template <Color Us, SearchType ST>
@@ -286,6 +288,9 @@ static inline void prioritize_moves(
                 if (fmh_slice) {
                     score += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 }
+                if (deep && deep->pawn)
+                    score += deep->pawn_weight
+                           * (*deep->pawn)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 if (deep) {
                     for (int k = 0; k < 3; k++)
                         if (deep->slice[k])
