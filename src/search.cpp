@@ -750,7 +750,9 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             // search result; now that the TT accepts move-less bound entries
             // storing it would go live, and doing so (even at depth 0)
             // regressed the hypersion blunder-replay gate. Re-adding this is
-            // its own SPRT candidate, not a freebie.
+            // its own SPRT candidate, not a freebie (UCI qs_standpat_store).
+            if (cfgmgr.qs_standpat_store && !thread::pool.stop.load(std::memory_order_relaxed))
+                tt::ttable.store(b.hash, Move{}, tt::value_to(best_value, ss->ply), tt::type::LowerBound, 0);
             return best_value;
         }
 
@@ -1093,7 +1095,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && depth >= cfgmgr.iir_cut_depth
         && (!tt_move || tt::bound_of(tte->flag) == tt::type::UpperBound))
         depth -= 1 + !tt_move;
-    else if (depth >= 3 && !ss->tthit)
+    else if (depth >= 3 && (cfgmgr.iir_tt_move ? !tt_move : !ss->tthit))
         depth--;
 
     // razoring:
@@ -1118,9 +1120,14 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && depth < cfgmgr.rfp_depth
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
-        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving >= beta)
-        return static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
+        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving >= beta) {
+        const auto rfp_value = static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
                                    + (1024 - cfgmgr.rfp_beta_weight) * static_cast<int>(ss->eval)) / 1024);
+        // UCI tt_store_prune: leave an entry for the pruned node.
+        if (cfgmgr.tt_store_prune && !ss->tthit && !thread::pool.stop.load(std::memory_order_relaxed))
+            tt::ttable.store(b.hash, Move{}, tt::value_to(rfp_value, ss->ply), tt::type::LowerBound, depth);
+        return rfp_value;
+    }
 
     // todo: futility pruning
 
@@ -1162,6 +1169,10 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
                 // clamped to beta; otherwise fail-soft.
                 if (nullscore >= (Constexpr::mate_value - MAX_PLY))
                     nullscore = beta;
+                // UCI tt_store_prune: leave an entry for the pruned node.
+                if (cfgmgr.tt_store_prune && ss->excluded_move == Move{}
+                    && !thread::pool.stop.load(std::memory_order_relaxed))
+                    tt::ttable.store(b.hash, Move{}, tt::value_to(nullscore, ss->ply), tt::type::LowerBound, depth);
                 return nullscore;
             }
         }

@@ -193,7 +193,8 @@ public:
         if (previous_data != 0
             && unpack_age(previous_data) == (current_age & age_mask)
             && unpack_entry(previous_data).depth > depth
-            && flag != ExactBound) {
+            && flag != ExactBound
+            && (!replace_same_key_only || (entry.key ^ previous_data) == poskey)) {
             return;
         }
 
@@ -288,6 +289,9 @@ public:
     // Diagnostics (UCI tt_off, tt_stats): with `disabled` probes always miss
     // and nothing is stored. The counters below are per `go`.
     bool disabled = false;
+    // UCI tt_replace_fix: a deeper entry is protected only against a store
+    // for the same position (otherwise any position's store was refused).
+    bool replace_same_key_only = false;
     uint64_t probes {}, ttmove_nodes {}, ttmove_best {};
     uint64_t qprobes {}, qhits {}, qcuts {};
     int size_megabytes {};

@@ -180,6 +180,16 @@ public:
     int tt_cut_depth_slack = 0;
     // Diagnostics: tt_off disables the TT; tt_stats prints TT counters per go.
     int tt_off = 0;
+    // TT utilization switches (off by default): tt_replace_fix keeps a deeper
+    // entry only against a store for the same position; qs_standpat_store
+    // stores qsearch stand-pat cutoffs (lower bound, depth 0);
+    // tt_store_prune stores the bound of reverse-futility and null-move
+    // cutoffs; iir_tt_move reduces nodes without a TT move instead of
+    // nodes without a TT entry.
+    int tt_replace_fix = 0;
+    int qs_standpat_store = 0;
+    int tt_store_prune = 0;
+    int iir_tt_move = 0;
     int tt_stats = 0;
     int tt_cut_rule50 = 0;
     int tt_cut_hist_bonus = 0;
@@ -291,6 +301,10 @@ public:
             concat("razor_margin", "spin", razor_margin, int(1), int(500)) +
             concat("razor_depth_factor", "spin", razor_depth_factor, int(1), int(1000)) +
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
+            concat("tt_replace_fix", "spin", tt_replace_fix, int(0), int(1)) +
+            concat("qs_standpat_store", "spin", qs_standpat_store, int(0), int(1)) +
+            concat("tt_store_prune", "spin", tt_store_prune, int(0), int(1)) +
+            concat("iir_tt_move", "spin", iir_tt_move, int(0), int(1)) +
             concat("tt_off", "spin", tt_off, int(0), int(1)) +
             concat("tt_stats", "spin", tt_stats, int(0), int(1)) +
             concat("se_triple_margin", "spin", se_triple_margin, int(0), int(500)) +
@@ -418,6 +432,14 @@ public:
             tt_off = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_stats")
             tt_stats = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "tt_replace_fix")
+            tt_replace_fix = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "qs_standpat_store")
+            qs_standpat_store = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "tt_store_prune")
+            tt_store_prune = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "iir_tt_move")
+            iir_tt_move = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "rfp_depth")
             rfp_depth = std::max(1, std::stoi(value));
         else if (lc == "rfp_margin")
