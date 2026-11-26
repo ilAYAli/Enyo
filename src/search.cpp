@@ -1119,6 +1119,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
             b, worker, ss, depth, alpha, beta
         );
     }
+    tt::ttable.ds(tt::Transposition::DS_N, depth);
 
     // IIR: Internal Iterative Reductions. An expected cut node with no TT
     // move, or only an upper bound, has nothing to cut with; search it
@@ -1131,9 +1132,13 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     else if (depth >= 3 && (cfgmgr.iir_tt_move ? !tt_move : !ss->tthit))
         depth--;
 
+    tt::ttable.ds(tt::Transposition::DS_EV, depth);
+    if (improving)
+        tt::ttable.ds(tt::Transposition::DS_IMP, depth);
     // razoring:
     if (cfgmgr.feature_razoring && depth < cfgmgr.razor_depth
     && (ss->eval - cfgmgr.razor_margin + (cfgmgr.razor_depth_factor * depth)) < alpha) {
+        tt::ttable.ds(tt::Transposition::DS_RAZOR, depth);
         return qsearch<Us, NodeType::NonPV>(b, worker, ss, depth, alpha, beta);
     }
 
@@ -1156,9 +1161,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
         && !(cfgmgr.rfp_skip_ttpv && ss->ttPv)
         && !(cfgmgr.rfp_skip_tt_quiet && tt_move && tt_move.dst_piece() == no_piece_type)
+        && ((ss->eval >= beta ? tt::ttable.ds(tt::Transposition::DS_RFPE, depth) : void()), true)
         && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving
                + cfgmgr.rfp_worsening * opponent_worsening
                - cfgmgr.rfp_corr_mult * std::abs(corr_adj) / 1024 >= beta) {
+        tt::ttable.ds(tt::Transposition::DS_RFP, depth);
         const auto rfp_value = static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
                                    + (1024 - cfgmgr.rfp_beta_weight) * static_cast<int>(ss->eval)) / 1024);
         // UCI tt_store_prune: leave an entry for the pruned node.
@@ -1195,6 +1202,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
             int R = cfgmgr.nmp_base
                   + std::min(4, depth / cfgmgr.nmp_depth_div)
                   + std::min(Value(3), (ss->eval - beta) / cfgmgr.nmp_eval_div);
+            if (depth - R <= 0)
+                tt::ttable.ds(tt::Transposition::DS_Q, depth);
             worker.si.nnue.push(b);
             apply_null_move<Us>(b);
             auto nullscore = -negamax<Them, NodeType::NonPV>(depth -R, worker, ss + 1, -beta, -beta + 1, !cut_node);
@@ -1211,6 +1220,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
                 if (cfgmgr.tt_store_prune && ss->excluded_move == Move{}
                     && !thread::pool.stop.load(std::memory_order_relaxed))
                     tt::ttable.store(b.hash, Move{}, tt::value_to(nullscore, ss->ply), tt::type::LowerBound, depth);
+                tt::ttable.ds(tt::Transposition::DS_NMP, depth);
                 return nullscore;
             }
         }
@@ -1273,6 +1283,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
                         tt::type::LowerBound,
                         depth - probcut_reduction + 1
                     );
+                    tt::ttable.ds(tt::Transposition::DS_PROBCUT, depth);
                     return probcut_value;
                 }
             }
@@ -1434,6 +1445,7 @@ moves_loop:
                 if (cfgmgr.futility_best_value && fut_value > best_value
                     && std::abs(fut_value) < Constexpr::mate_value - MAX_PLY)
                     best_value = static_cast<Value>(fut_value);
+                tt::ttable.ds(tt::Transposition::DS_FUT, depth);
                 continue;
             }
         }
@@ -1456,8 +1468,10 @@ moves_loop:
                 + cfgmgr.cap_fut_mult * lmr_depth
                 + piece_value(move.dst_piece()) * cfgmgr.cap_fut_pv / 100
                 + cfgmgr.cap_fut_hist * capt_hist / 1024;
-            if (fut_value <= alpha && !move_gives_check<Us>(b, &worker.si.nnue, move))
+            if (fut_value <= alpha && !move_gives_check<Us>(b, &worker.si.nnue, move)) {
+                tt::ttable.ds(tt::Transposition::DS_CFUT, depth);
                 continue;
+            }
         }
 
         // LMP: Late Move Pruning
@@ -1471,6 +1485,7 @@ moves_loop:
                 ? cfgmgr.lmp_improving_base + depth * depth
                 : cfgmgr.lmp_base + depth * depth)
             && !protect_quiet_check()) {
+            tt::ttable.ds(tt::Transposition::DS_LMP, depth);
             continue;
         }
 
@@ -1489,8 +1504,10 @@ moves_loop:
                 ch += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
             if (fmh_slice)
                 ch += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-            if (cfgmgr.feature_hist_prune && ch < -cfgmgr.hist_prune_mult * depth && !protect_quiet_check())
+            if (cfgmgr.feature_hist_prune && ch < -cfgmgr.hist_prune_mult * depth && !protect_quiet_check()) {
+                tt::ttable.ds(tt::Transposition::DS_HIST, depth);
                 continue;
+            }
         }
 
         // SEE pruning: at shallow depth, skip captures that lose more
@@ -1512,6 +1529,7 @@ moves_loop:
             && best_value > -Constexpr::mate_value + MAX_PLY
             && !see_ge<Us>(b, move, -cfgmgr.see_prune_margin * depth)
             && !move_gives_check<Us>(b, &worker.si.nnue, move)) {
+            tt::ttable.ds(tt::Transposition::DS_SEE, depth);
             continue;
         }
 
@@ -1629,6 +1647,7 @@ moves_loop:
                 && !ss->in_check
                 && !protect_quiet_check()
                 && ss->move_count > cfgmgr.lmr_min_moves + cfgmgr.lmr_pv_extra * pv_node) {
+                tt::ttable.ds(tt::Transposition::DS_LMR, depth);
                 int R = lmr_reductions[depth][ss->move_count];
 
                 R += !improving;
@@ -2540,6 +2559,14 @@ void search_position(Worker & worker)
                        " nodes={} qnodes={} fh={} fh1={} fhidx={} qfh={} qfh1={}\n",
                 t.probes, t.hit, t.cut, t.ttmove_nodes, t.ttmove_best, t.qprobes, t.qhits, t.qcuts, t.get_hashfull(),
                 t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
+            static constexpr const char * ds_names[] = {"n", "q", "rfp", "razor", "nmp", "probcut", "fut",
+                "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev"};
+            static constexpr const char * ds_buckets[] = {"b1", "b2", "b3", "b4", "b5", "b6", "b9"};
+            std::string ds = "info string depthstats";
+            for (int c = 0; c < tt::Transposition::DS_NB; ++c)
+                for (int k = 0; k < tt::Transposition::DS_BUCKETS; ++k)
+                    ds += std::format(" {}.{}={}", ds_names[c], ds_buckets[k], t.depth_stats[c][k]);
+            std::print("{}\n", ds);
             fflush(stdout);
         }
         ucilog("bestmove {}\n", out);

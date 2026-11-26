@@ -141,6 +141,7 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
 
     tt::ttable.disabled = cfgmgr.tt_off != 0;
     tt::ttable.replace_same_key_only = cfgmgr.tt_replace_fix != 0;
+    tt::ttable.ds_on = cfgmgr.tt_stats != 0;
     tt::ttable.prepare();
 
     pool_.reserve(num_threads);

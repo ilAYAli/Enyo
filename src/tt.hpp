@@ -258,6 +258,7 @@ public:
         hit = 0;
         probes = ttmove_nodes = ttmove_best = qprobes = qhits = qcuts = 0;
         nodes = qnodes = fh = fh1 = fhidx = qfh = qfh1 = 0;
+        for (auto & row : depth_stats) for (auto & v : row) v = 0;
     }
 
     void clear() {
@@ -297,6 +298,18 @@ public:
     uint64_t qprobes {}, qhits {}, qcuts {};
     // Search-shape counters (tt_stats): node calls and move-loop beta cutoffs.
     uint64_t nodes {}, qnodes {}, fh {}, fh1 {}, fhidx {}, qfh {}, qfh1 {};
+    // Per-depth counters (tt_stats), the same set and buckets (1,2,3,4,5,6-8,9+) as the
+    // Stockfish switch build: n q rfp razor nmp probcut fut cfut lmp see hist lmr, plus
+    // rfpe (reached the RFP test), imp (improving), ev (nodes with a static eval).
+    enum { DS_N, DS_Q, DS_RFP, DS_RAZOR, DS_NMP, DS_PROBCUT, DS_FUT, DS_CFUT, DS_LMP, DS_SEE,
+           DS_HIST, DS_LMR, DS_RFPE, DS_IMP, DS_EV, DS_NB };
+    static constexpr int DS_BUCKETS = 7;
+    bool ds_on = false;
+    uint64_t depth_stats[DS_NB][DS_BUCKETS] {};
+    void ds(int c, int depth, uint64_t k = 1) {
+        if (ds_on)
+            depth_stats[c][depth >= 9 ? 6 : depth >= 6 ? 5 : (depth < 1 ? 1 : depth) - 1] += k;
+    }
     int size_megabytes {};
     size_t buckets {};
     size_t bucket_mask {};
