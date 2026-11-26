@@ -1380,19 +1380,65 @@ moves_loop:
             return pqc_value;
         };
 
+        // Depth the move would get after LMR (Stockfish's lmrDepth), for the
+        // futility_lmr and cap_futility shapes.
+        const int lmr_depth = depth - 1
+            - lmr_reductions[std::min(depth, MAX_PLY - 1)][std::min(ss->move_count, MAX_MOVES - 1)];
+
         // Futility pruning: skip quiet moves at shallow depth when static
         // eval plus a depth-scaled margin is still below alpha.
         if (!pv_node
             && !ss->in_check
             && is_quiet
             && cfgmgr.feature_futility
-            && depth <= cfgmgr.futility_depth
             && ss->move_count > 1
             && ss->eval != Value::none
-            && ss->eval + cfgmgr.futility_margin * depth <= alpha
-            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY
-            && !protect_quiet_check()) {
-            continue;
+            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY) {
+            int fut_depth = depth;
+            bool in_range = depth <= cfgmgr.futility_depth;
+            if (cfgmgr.futility_lmr) {
+                fut_depth = lmr_depth;
+                if (cfgmgr.futility_hist_div > 0) {
+                    int h = worker.history[Us][move.src_sq()][move.dst_sq()];
+                    if (cmh_slice)
+                        h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                    if (fmh_slice)
+                        h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                    fut_depth += h / cfgmgr.futility_hist_div;
+                }
+                in_range = fut_depth < cfgmgr.futility_depth;
+            }
+            const int fut_value = static_cast<int>(ss->eval) + cfgmgr.futility_base
+                + cfgmgr.futility_above_alpha * (ss->eval > alpha)
+                + cfgmgr.futility_margin * fut_depth;
+            if (in_range && fut_value <= alpha && !protect_quiet_check()) {
+                if (cfgmgr.futility_best_value && fut_value > best_value
+                    && std::abs(fut_value) < Constexpr::mate_value - MAX_PLY)
+                    best_value = static_cast<Value>(fut_value);
+                continue;
+            }
+        }
+
+        // Capture futility (Stockfish Step 15): a capture whose static eval
+        // gain, a depth margin and its capture history still leave alpha
+        // out of reach. Checking captures are exempt (probe last).
+        if (cfgmgr.cap_futility
+            && !pv_node
+            && !ss->in_check
+            && is_capture
+            && ss->move_count > 1
+            && ss->static_eval != Value::none
+            && lmr_depth < cfgmgr.cap_fut_depth
+            && best_value > -Constexpr::mate_value + MAX_PLY
+            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY) {
+            const int capt_hist = worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
+                                                       [move.dst_sq()][static_cast<size_t>(move.dst_piece())];
+            const int fut_value = static_cast<int>(ss->static_eval) + cfgmgr.cap_fut_base
+                + cfgmgr.cap_fut_mult * lmr_depth
+                + piece_value(move.dst_piece()) * cfgmgr.cap_fut_pv / 100
+                + cfgmgr.cap_fut_hist * capt_hist / 1024;
+            if (fut_value <= alpha && !move_gives_check<Us>(b, &worker.si.nnue, move))
+                continue;
         }
 
         // LMP: Late Move Pruning

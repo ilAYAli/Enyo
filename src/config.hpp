@@ -155,6 +155,25 @@ public:
     int probcut_margin = 138;
     int futility_depth = 6;
     int futility_margin = 129;
+    // Stockfish Step 14/15 futility shapes, off by default (each tested alone):
+    // futility_lmr: margin and depth limit on the LMR depth (depth - 1 -
+    // reduction, + history / futility_hist_div when that is > 0) instead of depth;
+    // futility_base / futility_above_alpha: margin += base + above_alpha * (eval > alpha);
+    // futility_best_value: a pruned quiet raises best_value to its futility value;
+    // cap_futility: prune non-checking captures when static eval + cap_fut_base +
+    // cap_fut_mult * lmr_depth + captured value * cap_fut_pv / 100 + capture
+    // history * cap_fut_hist / 1024 <= alpha, lmr_depth < cap_fut_depth.
+    int futility_lmr = 0;
+    int futility_hist_div = 0;
+    int futility_base = 0;
+    int futility_above_alpha = 0;
+    int futility_best_value = 0;
+    int cap_futility = 0;
+    int cap_fut_base = 234;
+    int cap_fut_mult = 247;
+    int cap_fut_pv = 208;
+    int cap_fut_hist = 134;
+    int cap_fut_depth = 8;
     int corr_bonus_div = 7;
     int hist_prune_mult = 4111;
     int probcut_reduction = 4;
@@ -374,6 +393,17 @@ public:
             concat("probcut_margin", "spin", probcut_margin, int(50), int(500)) +
             concat("futility_depth", "spin", futility_depth, int(1), int(15)) +
             concat("futility_margin", "spin", futility_margin, int(20), int(500)) +
+            concat("futility_lmr", "spin", futility_lmr, int(0), int(1)) +
+            concat("futility_hist_div", "spin", futility_hist_div, int(0), int(20000)) +
+            concat("futility_base", "spin", futility_base, int(-200), int(400)) +
+            concat("futility_above_alpha", "spin", futility_above_alpha, int(0), int(300)) +
+            concat("futility_best_value", "spin", futility_best_value, int(0), int(1)) +
+            concat("cap_futility", "spin", cap_futility, int(0), int(1)) +
+            concat("cap_fut_base", "spin", cap_fut_base, int(0), int(600)) +
+            concat("cap_fut_mult", "spin", cap_fut_mult, int(0), int(600)) +
+            concat("cap_fut_pv", "spin", cap_fut_pv, int(0), int(400)) +
+            concat("cap_fut_hist", "spin", cap_fut_hist, int(0), int(600)) +
+            concat("cap_fut_depth", "spin", cap_fut_depth, int(1), int(16)) +
             concat("corr_bonus_div", "spin", corr_bonus_div, int(1), int(64)) +
             concat("hist_prune_mult", "spin", hist_prune_mult, int(500), int(12000)) +
             concat("probcut_reduction", "spin", probcut_reduction, int(1), int(8)) +
@@ -551,6 +581,28 @@ public:
             futility_depth = std::max(1, std::stoi(value));
         else if (lc == "futility_margin")
             futility_margin = std::max(20, std::stoi(value));
+        else if (lc == "futility_lmr")
+            futility_lmr = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "futility_hist_div")
+            futility_hist_div = std::clamp(std::stoi(value), 0, 20000);
+        else if (lc == "futility_base")
+            futility_base = std::clamp(std::stoi(value), -200, 400);
+        else if (lc == "futility_above_alpha")
+            futility_above_alpha = std::clamp(std::stoi(value), 0, 300);
+        else if (lc == "futility_best_value")
+            futility_best_value = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "cap_futility")
+            cap_futility = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "cap_fut_base")
+            cap_fut_base = std::clamp(std::stoi(value), 0, 600);
+        else if (lc == "cap_fut_mult")
+            cap_fut_mult = std::clamp(std::stoi(value), 0, 600);
+        else if (lc == "cap_fut_pv")
+            cap_fut_pv = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "cap_fut_hist")
+            cap_fut_hist = std::clamp(std::stoi(value), 0, 600);
+        else if (lc == "cap_fut_depth")
+            cap_fut_depth = std::clamp(std::stoi(value), 1, 16);
         else if (lc == "corr_bonus_div")
             corr_bonus_div = std::clamp(std::stoi(value), 1, 64);
         else if (lc == "hist_prune_mult")
