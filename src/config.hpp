@@ -167,7 +167,7 @@ public:
     int futility_hist_div = 0;
     int futility_base = 0;
     int futility_above_alpha = 0;
-    int futility_best_value = 0;
+    int futility_best_value = 1;
     int cap_futility = 0;
     int cap_fut_base = 234;
     int cap_fut_mult = 247;
