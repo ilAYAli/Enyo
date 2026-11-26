@@ -149,6 +149,8 @@ public:
     int rfp_corr_mult = 0;
     int rfp_skip_ttpv = 0;
     int rfp_skip_tt_quiet = 1;
+    // improving_static 1: `improving` from static evals (Stockfish) instead of TT-adjusted evals.
+    int improving_static = 0;
     int nmp_base = 7;
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
@@ -413,6 +415,7 @@ public:
             concat("rfp_corr_mult", "spin", rfp_corr_mult, int(0), int(4096)) +
             concat("rfp_skip_ttpv", "spin", rfp_skip_ttpv, int(0), int(1)) +
             concat("rfp_skip_tt_quiet", "spin", rfp_skip_tt_quiet, int(0), int(1)) +
+            concat("improving_static", "spin", improving_static, int(0), int(1)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
             concat("nmp_eval_div", "spin", nmp_eval_div, int(50), int(1000)) +
@@ -608,6 +611,8 @@ public:
             rfp_skip_ttpv = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "rfp_skip_tt_quiet")
             rfp_skip_tt_quiet = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "improving_static")
+            improving_static = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "nmp_base")
             nmp_base = std::max(1, std::stoi(value));
         else if (lc == "nmp_depth_div")

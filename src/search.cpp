@@ -1089,9 +1089,16 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     opponent_worsening = (ss - 1)->static_eval != Value::none
         && ss->static_eval > -(ss - 1)->static_eval;
 
-    improving = (ss - 2)->eval != Value::none
-        ? ss->eval > (ss - 2)->eval
-        : (ss - 4)->eval != Value::none && ss->eval > (ss - 4)->eval;
+    // UCI improving_static 1: compare static evals, as Stockfish does; 0 (old
+    // default) compares ss->eval, which already holds a tightening TT bound.
+    if (cfgmgr.improving_static)
+        improving = (ss - 2)->static_eval != Value::none
+            ? ss->static_eval > (ss - 2)->static_eval
+            : (ss - 4)->static_eval != Value::none && ss->static_eval > (ss - 4)->static_eval;
+    else
+        improving = (ss - 2)->eval != Value::none
+            ? ss->eval > (ss - 2)->eval
+            : (ss - 4)->eval != Value::none && ss->eval > (ss - 4)->eval;
 
     // NonPV + TT-miss unconditional depth reduction. Looks like a
     // "shortcut to qsearch at depth 1/2" hack but is load-bearing:
