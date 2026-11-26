@@ -204,10 +204,10 @@ public:
     // tt_store_prune stores the bound of reverse-futility and null-move
     // cutoffs; iir_tt_move reduces nodes without a TT move instead of
     // nodes without a TT entry.
-    int tt_replace_fix = 0;
+    int tt_replace_fix = 1;
     int qs_standpat_store = 0;
-    int tt_store_prune = 0;
-    int iir_tt_move = 0;
+    int tt_store_prune = 1;
+    int iir_tt_move = 1;
     int tt_stats = 0;
     int tt_cut_rule50 = 0;
     int tt_cut_hist_bonus = 0;
