@@ -182,7 +182,7 @@ public:
     int tt_off = 0;
     // The NonPV TT-miss depth reduction (search.cpp, since 0.1.0): on/off and
     // the lowest depth it applies at (1 = every depth, as always).
-    int tt_miss_reduce = 1;
+    int tt_miss_reduce = 0;
     int tt_miss_reduce_min_depth = 1;
     // Feature switches for ablation studies (1 = on, the normal search).
     int feature_singular = 1;
