@@ -675,6 +675,8 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
 {
     constexpr Color Them = ~Us;
     constexpr bool pv_node = Node != NodeType::NonPV;
+    tt::ttable.qnodes++;
+    int q_move_count = 0;
 
     auto & si = worker.si;
     if constexpr (pv_node) {
@@ -775,6 +777,7 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             return Value::draw;
 
         si.nodes++;
+        q_move_count++;
 
         apply_move<Us, true, true>(b, move, &si.nnue);
         tt::ttable.prefetch(b.hash);
@@ -790,8 +793,11 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
 
                 if (score < beta)
                     alpha = score;
-                else
+                else {
+                    tt::ttable.qfh++;
+                    tt::ttable.qfh1 += q_move_count == 1;
                     break;
+                }
             }
         }
     }
@@ -828,6 +834,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // searches, null move and probcut flip the flag, singular verification
     // keeps it, PV searches clear it.
     assert(!(NT != NodeType::NonPV && cut_node));
+    tt::ttable.nodes++;
 
     if (ss->ply < MAX_PLY)
         worker.pvline.setlen(ss->ply);
@@ -1653,6 +1660,9 @@ moves_loop:
                 }
 
                 if (value >= beta) {
+                    tt::ttable.fh++;
+                    tt::ttable.fh1 += ss->move_count == 1;
+                    tt::ttable.fhidx += static_cast<uint64_t>(ss->move_count);
                     ss->cutoffCnt++;
                     if (tt_move && move == tt_move)
                         tt::ttable.ttmove_best++;
@@ -2433,8 +2443,10 @@ void search_position(Worker & worker)
             const auto & t = tt::ttable;
             // Printed directly: ucilog hides info strings without debug logging,
             // and this line is only produced when asked for.
-            std::print("info string ttstats probes={} hits={} cuts={} ttmove={} ttmove_best={} qprobes={} qhits={} qcuts={} hashfull={}\n",
-                t.probes, t.hit, t.cut, t.ttmove_nodes, t.ttmove_best, t.qprobes, t.qhits, t.qcuts, t.get_hashfull());
+            std::print("info string ttstats probes={} hits={} cuts={} ttmove={} ttmove_best={} qprobes={} qhits={} qcuts={} hashfull={}"
+                       " nodes={} qnodes={} fh={} fh1={} fhidx={} qfh={} qfh1={}\n",
+                t.probes, t.hit, t.cut, t.ttmove_nodes, t.ttmove_best, t.qprobes, t.qhits, t.qcuts, t.get_hashfull(),
+                t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
             fflush(stdout);
         }
         ucilog("bestmove {}\n", out);

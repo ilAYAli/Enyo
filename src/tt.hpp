@@ -257,6 +257,7 @@ public:
         cut = 0;
         hit = 0;
         probes = ttmove_nodes = ttmove_best = qprobes = qhits = qcuts = 0;
+        nodes = qnodes = fh = fh1 = fhidx = qfh = qfh1 = 0;
     }
 
     void clear() {
@@ -294,6 +295,8 @@ public:
     bool replace_same_key_only = false;
     uint64_t probes {}, ttmove_nodes {}, ttmove_best {};
     uint64_t qprobes {}, qhits {}, qcuts {};
+    // Search-shape counters (tt_stats): node calls and move-loop beta cutoffs.
+    uint64_t nodes {}, qnodes {}, fh {}, fh1 {}, fhidx {}, qfh {}, qfh1 {};
     int size_megabytes {};
     size_t buckets {};
     size_t bucket_mask {};
