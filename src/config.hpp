@@ -244,6 +244,16 @@ public:
     // updates (weights 0..4, 0 = off). Ply 3 shares the counter-move table,
     // plies 4 and 6 the follow-up table, keyed by that earlier move.
     int cont_hist_ply3 = 1;
+    // Quiet move ordering shapes (Stockfish has no castle band, no killer or
+    // counter-move bands, and weights main history x2). Defaults keep Enyo's.
+    // mo_castle 0: castling ordered as a plain quiet; mo_killer_band 0:
+    // killers / counter scored as quiets plus mo_killer_bonus / mo_counter_bonus;
+    // mo_hist_mult: main-history weight.
+    int mo_castle = 1;
+    int mo_killer_band = 1;
+    int mo_killer_bonus = 8000;
+    int mo_counter_bonus = 4000;
+    int mo_hist_mult = 1;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
@@ -393,6 +403,11 @@ public:
             concat("probcut_margin", "spin", probcut_margin, int(50), int(500)) +
             concat("futility_depth", "spin", futility_depth, int(1), int(15)) +
             concat("futility_margin", "spin", futility_margin, int(20), int(500)) +
+            concat("mo_castle", "spin", mo_castle, int(0), int(1)) +
+            concat("mo_killer_band", "spin", mo_killer_band, int(0), int(1)) +
+            concat("mo_killer_bonus", "spin", mo_killer_bonus, int(0), int(40000)) +
+            concat("mo_counter_bonus", "spin", mo_counter_bonus, int(0), int(40000)) +
+            concat("mo_hist_mult", "spin", mo_hist_mult, int(1), int(4)) +
             concat("futility_lmr", "spin", futility_lmr, int(0), int(1)) +
             concat("futility_hist_div", "spin", futility_hist_div, int(0), int(20000)) +
             concat("futility_base", "spin", futility_base, int(-200), int(400)) +
@@ -581,6 +596,16 @@ public:
             futility_depth = std::max(1, std::stoi(value));
         else if (lc == "futility_margin")
             futility_margin = std::max(20, std::stoi(value));
+        else if (lc == "mo_castle")
+            mo_castle = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "mo_killer_band")
+            mo_killer_band = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "mo_killer_bonus")
+            mo_killer_bonus = std::clamp(std::stoi(value), 0, 40000);
+        else if (lc == "mo_counter_bonus")
+            mo_counter_bonus = std::clamp(std::stoi(value), 0, 40000);
+        else if (lc == "mo_hist_mult")
+            mo_hist_mult = std::clamp(std::stoi(value), 1, 4);
         else if (lc == "futility_lmr")
             futility_lmr = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "futility_hist_div")
