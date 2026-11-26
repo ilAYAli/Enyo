@@ -180,6 +180,10 @@ public:
     int tt_cut_depth_slack = 0;
     // Diagnostics: tt_off disables the TT; tt_stats prints TT counters per go.
     int tt_off = 0;
+    // The NonPV TT-miss depth reduction (search.cpp, since 0.1.0): on/off and
+    // the lowest depth it applies at (1 = every depth, as always).
+    int tt_miss_reduce = 1;
+    int tt_miss_reduce_min_depth = 1;
     // Feature switches for ablation studies (1 = on, the normal search).
     int feature_singular = 1;
     int feature_rfp = 1;
@@ -315,6 +319,8 @@ public:
             concat("razor_margin", "spin", razor_margin, int(1), int(500)) +
             concat("razor_depth_factor", "spin", razor_depth_factor, int(1), int(1000)) +
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
+            concat("tt_miss_reduce", "spin", tt_miss_reduce, int(0), int(1)) +
+            concat("tt_miss_reduce_min_depth", "spin", tt_miss_reduce_min_depth, int(1), int(20)) +
             concat("feature_singular", "spin", feature_singular, int(0), int(1)) +
             concat("feature_rfp", "spin", feature_rfp, int(0), int(1)) +
             concat("feature_futility", "spin", feature_futility, int(0), int(1)) +
@@ -493,6 +499,10 @@ public:
             feature_corrhist = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "feature_extensions")
             feature_extensions = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "tt_miss_reduce")
+            tt_miss_reduce = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "tt_miss_reduce_min_depth")
+            tt_miss_reduce_min_depth = std::clamp(std::stoi(value), 1, 20);
         else if (lc == "rfp_depth")
             rfp_depth = std::max(1, std::stoi(value));
         else if (lc == "rfp_margin")

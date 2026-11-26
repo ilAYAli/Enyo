@@ -1088,7 +1088,9 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // B confirms the shallow fires are providing real selectivity; the
     // deeper fires on their own are harmful. Don't "simplify" this
     // without fresh instrumentation finding a concrete bug.
-    if (NT == NodeType::NonPV && !ss->tthit)
+    // UCI tt_miss_reduce / tt_miss_reduce_min_depth (default on, every depth).
+    if (NT == NodeType::NonPV && !ss->tthit
+        && cfgmgr.tt_miss_reduce && depth >= cfgmgr.tt_miss_reduce_min_depth)
         depth--;
 
     if (depth <= 0) {
