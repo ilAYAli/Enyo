@@ -178,6 +178,9 @@ public:
     // reaches it (0 = off); tt_cut_hist_bonus: a quiet TT move that cuts gets
     // that percentage of the normal cutoff history bonus (0 = off).
     int tt_cut_depth_slack = 0;
+    // Diagnostics: tt_off disables the TT; tt_stats prints TT counters per go.
+    int tt_off = 0;
+    int tt_stats = 0;
     int tt_cut_rule50 = 0;
     int tt_cut_hist_bonus = 0;
     // Continuation history from 3, 4 and 6 plies back in quiet ordering and
@@ -288,6 +291,8 @@ public:
             concat("razor_margin", "spin", razor_margin, int(1), int(500)) +
             concat("razor_depth_factor", "spin", razor_depth_factor, int(1), int(1000)) +
             concat("rfp_depth", "spin", rfp_depth, int(1), int(20)) +
+            concat("tt_off", "spin", tt_off, int(0), int(1)) +
+            concat("tt_stats", "spin", tt_stats, int(0), int(1)) +
             concat("se_triple_margin", "spin", se_triple_margin, int(0), int(500)) +
             concat("se_margin_ttpv", "spin", se_margin_ttpv, int(0), int(10)) +
             concat("tt_cut_depth_slack", "spin", tt_cut_depth_slack, int(0), int(2)) +
@@ -409,6 +414,10 @@ public:
             cont_hist_ply4 = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "cont_hist_ply6")
             cont_hist_ply6 = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "tt_off")
+            tt_off = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "tt_stats")
+            tt_stats = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "rfp_depth")
             rfp_depth = std::max(1, std::stoi(value));
         else if (lc == "rfp_margin")

@@ -181,7 +181,7 @@ public:
     void store(uint64_t poskey, enyo::Move move, enyo::Value value, type flag,
                int depth, bool was_pv = false)
     {
-        if (flag == NoneBound)
+        if (flag == NoneBound || disabled)
             return;
 
         auto index = poskey & bucket_mask;
@@ -227,6 +227,8 @@ public:
     }
 
     std::optional<HashEntry> probe(uint64_t poskey) {
+        if (disabled)
+            return std::nullopt;
         auto index = poskey & bucket_mask;
         auto & entry = hash_table[index];
         const auto data = entry.data;
@@ -253,6 +255,7 @@ public:
         over_write = 0;
         cut = 0;
         hit = 0;
+        probes = ttmove_nodes = ttmove_best = qprobes = qhits = qcuts = 0;
     }
 
     void clear() {
@@ -282,6 +285,11 @@ public:
     int over_write {};
     int cut {};
     int hit {};
+    // Diagnostics (UCI tt_off, tt_stats): with `disabled` probes always miss
+    // and nothing is stored. The counters below are per `go`.
+    bool disabled = false;
+    uint64_t probes {}, ttmove_nodes {}, ttmove_best {};
+    uint64_t qprobes {}, qhits {}, qcuts {};
     int size_megabytes {};
     size_t buckets {};
     size_t bucket_mask {};

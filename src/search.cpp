@@ -705,7 +705,9 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
     auto tt_value = Value::none;
     auto tthit = tt::ttable.probe(b.hash);
     ss->tthit = tthit.has_value();
+    tt::ttable.qprobes++;
     if (ss->tthit) {
+        tt::ttable.qhits++;
         tt_value = tt::value_from(tthit->value, ss->ply);
         tt_move = tthit->move;
 
@@ -717,8 +719,10 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
             const int tthit_bound = tt::bound_of(tthit->flag);
             if (tthit_bound == tt::type::ExactBound
             || (tthit_bound == tt::type::UpperBound && (tt_value <= alpha))
-            || (tthit_bound == tt::type::LowerBound && (tt_value >= beta)))
+            || (tthit_bound == tt::type::LowerBound && (tt_value >= beta))) {
+                tt::ttable.qcuts++;
                 return tt_value;
+            }
         }
     }
 
@@ -876,6 +880,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     auto tt_value = -Value::none;
     auto tte = tt::ttable.probe(b.hash);
     ss->tthit = tte.has_value();
+    tt::ttable.probes++;
     ss->ttPv = NT != NodeType::NonPV;
     if (ss->tthit) {
         tt::ttable.hit++;
@@ -1269,6 +1274,8 @@ moves_loop:
     }
     PrioritizedMoves mp;
     prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice, &deep);
+    if (tt_move)
+        tt::ttable.ttmove_nodes++;
 
     bool do_fullsearch = false;
     ss->move_count = 0;
@@ -1626,6 +1633,8 @@ moves_loop:
 
                 if (value >= beta) {
                     ss->cutoffCnt++;
+                    if (tt_move && move == tt_move)
+                        tt::ttable.ttmove_best++;
                     const int bonus = std::min(
                         cfgmgr.hist_bonus_cap,
                         depth * depth * cfgmgr.hist_bonus_scale);
@@ -1739,6 +1748,8 @@ moves_loop:
     // subset), so store it. The TT keeps any previous move hint for the
     // same position when the stored move is empty. Singular verification
     // results (excluded_move set) stay out of the table entirely.
+    if (tt_move && best_move == tt_move)
+        tt::ttable.ttmove_best++;
     if (!thread::pool.stop.load(std::memory_order_relaxed)
         && ss->excluded_move == Move{}) {
         tt::ttable.store(
@@ -2396,6 +2407,14 @@ void search_position(Worker & worker)
                 std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
                 tt::ttable.get_hashfull(),
                 out);
+        }
+        if (cfgmgr.tt_stats) {
+            const auto & t = tt::ttable;
+            // Printed directly: ucilog hides info strings without debug logging,
+            // and this line is only produced when asked for.
+            std::print("info string ttstats probes={} hits={} cuts={} ttmove={} ttmove_best={} qprobes={} qhits={} qcuts={} hashfull={}\n",
+                t.probes, t.hit, t.cut, t.ttmove_nodes, t.ttmove_best, t.qprobes, t.qhits, t.qcuts, t.get_hashfull());
+            fflush(stdout);
         }
         ucilog("bestmove {}\n", out);
     }

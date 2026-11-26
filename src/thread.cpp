@@ -138,6 +138,7 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
     pool_.clear();
     threads_.clear();
 
+    tt::ttable.disabled = cfgmgr.tt_off != 0;
     tt::ttable.prepare();
 
     pool_.reserve(num_threads);
