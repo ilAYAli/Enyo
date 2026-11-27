@@ -188,6 +188,7 @@ public:
     int lmp_sf = 0;
     int lmp_sf_base = 3;
     int lmp_sf_depth = 63;
+    int lmp_sf_min_depth = 1;
     int se_depth = 6;
     int se_margin_mult = 2;
     int se_entry_slack = 2;
@@ -461,6 +462,7 @@ public:
             concat("lmp_sf", "spin", lmp_sf, int(0), int(1)) +
             concat("lmp_sf_base", "spin", lmp_sf_base, int(0), int(12)) +
             concat("lmp_sf_depth", "spin", lmp_sf_depth, int(1), int(63)) +
+            concat("lmp_sf_min_depth", "spin", lmp_sf_min_depth, int(1), int(63)) +
             concat("se_depth", "spin", se_depth, int(4), int(16)) +
             concat("se_margin_mult", "spin", se_margin_mult, int(1), int(10)) +
             concat("se_entry_slack", "spin", se_entry_slack, int(0), int(10)) +
@@ -699,6 +701,8 @@ public:
             lmp_sf_base = std::clamp(std::stoi(value), 0, 12);
         else if (lc == "lmp_sf_depth")
             lmp_sf_depth = std::clamp(std::stoi(value), 1, 63);
+        else if (lc == "lmp_sf_min_depth")
+            lmp_sf_min_depth = std::clamp(std::stoi(value), 1, 63);
         else if (lc == "se_depth")
             se_depth = std::max(4, std::stoi(value));
         else if (lc == "se_margin_mult")

@@ -1496,14 +1496,16 @@ moves_loop:
         }
 
         // LMP: Late Move Pruning
+        const bool lmp_sf_here = cfgmgr.lmp_sf && depth >= cfgmgr.lmp_sf_min_depth;
         if (!pv_node
             && !ss->in_check
             && is_quiet
             && cfgmgr.feature_lmp
-            && depth <= (cfgmgr.lmp_sf ? cfgmgr.lmp_sf_depth : cfgmgr.lmp_depth)
+            && depth <= (lmp_sf_here ? cfgmgr.lmp_sf_depth : cfgmgr.lmp_depth)
             && best_value > -Constexpr::mate_value + MAX_PLY
-            // UCI lmp_sf: Stockfish's count, move_count >= (lmp_sf_base + d^2) / (2 - improving).
-            && (cfgmgr.lmp_sf
+            // UCI lmp_sf: Stockfish's count, move_count >= (lmp_sf_base + d^2) / (2 - improving),
+            // from lmp_sf_min_depth on (Enyo's count below it).
+            && (lmp_sf_here
                 ? ss->move_count >= (cfgmgr.lmp_sf_base + depth * depth) / (2 - improving)
                 : ss->move_count > (improving
                     ? cfgmgr.lmp_improving_base + depth * depth
