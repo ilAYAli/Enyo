@@ -773,9 +773,38 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
     else
         prioritize_moves<Us, QSEARCH>(mp, worker, lm, tt_move);
     Move best_move {};
+    // UCI qs_movecount / qs_futility / qs_see_gap: Stockfish's qsearch pruning (off by default;
+    // margins in Enyo units = Stockfish internal / 2.08). Not in check, not for checks, recaptures
+    // on the last move's square or promotions.
+    const int qs_fut_base = ss->in_check || !cfgmgr.qs_futility ? 0 : static_cast<int>(ss->eval) + cfgmgr.qs_futility;
+    const Move qs_prev = (ss - 1)->move;
+    int qs_tried = 0;
     while (const auto move = mp.next()) {
         if ((si.nodes & 1023U) == 0 && worker.time_expired())
             return Value::draw;
+
+        if ((cfgmgr.qs_movecount || cfgmgr.qs_futility) && !ss->in_check
+            && best_value > -Constexpr::mate_value + MAX_PLY
+            && !(qs_prev && move.dst_sq() == qs_prev.dst_sq())
+            && !(move.flags() & Move::Flags::promote)
+            && !move_gives_check<Us>(b, &si.nnue, move)) {
+            ++qs_tried;
+            if (cfgmgr.qs_movecount && qs_tried > cfgmgr.qs_movecount)
+                continue;
+            if (cfgmgr.qs_futility) {
+                // Stockfish's PieceValue in Enyo units.
+                static constexpr int sf_value[] = {0, 100, 375, 397, 613, 1220, 0};
+                const int fut_value = qs_fut_base + sf_value[static_cast<size_t>(move.dst_piece())];
+                if (fut_value <= alpha) {
+                    best_value = std::max(best_value, static_cast<Value>(fut_value));
+                    continue;
+                }
+                if (cfgmgr.qs_see_gap && !see_ge<Us>(b, move, alpha - qs_fut_base)) {
+                    best_value = std::max(best_value, static_cast<Value>(std::min(alpha, qs_fut_base)));
+                    continue;
+                }
+            }
+        }
 
         si.nodes++;
         q_move_count++;

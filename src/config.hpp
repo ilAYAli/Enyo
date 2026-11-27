@@ -254,6 +254,12 @@ public:
     // nodes without a TT entry.
     int tt_replace_fix = 1;
     int qs_standpat_store = 0;
+    // Stockfish's qsearch pruning (Enyo units), off by default: qs_movecount N skips plain
+    // captures after N; qs_futility M skips captures with eval + M + victim <= alpha;
+    // qs_see_gap 1 (with qs_futility) skips captures that cannot win alpha - (eval + M).
+    int qs_movecount = 0;
+    int qs_futility = 0;
+    int qs_see_gap = 0;
     int tt_store_prune = 1;
     int iir_tt_move = 1;
     int tt_stats = 0;
@@ -403,6 +409,9 @@ public:
             concat("feature_extensions", "spin", feature_extensions, int(0), int(1)) +
             concat("tt_replace_fix", "spin", tt_replace_fix, int(0), int(1)) +
             concat("qs_standpat_store", "spin", qs_standpat_store, int(0), int(1)) +
+            concat("qs_movecount", "spin", qs_movecount, int(0), int(16)) +
+            concat("qs_futility", "spin", qs_futility, int(0), int(1000)) +
+            concat("qs_see_gap", "spin", qs_see_gap, int(0), int(1)) +
             concat("tt_store_prune", "spin", tt_store_prune, int(0), int(1)) +
             concat("iir_tt_move", "spin", iir_tt_move, int(0), int(1)) +
             concat("tt_off", "spin", tt_off, int(0), int(1)) +
@@ -596,6 +605,12 @@ public:
             tt_replace_fix = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "qs_standpat_store")
             qs_standpat_store = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "qs_movecount")
+            qs_movecount = std::clamp(std::stoi(value), 0, 16);
+        else if (lc == "qs_futility")
+            qs_futility = std::clamp(std::stoi(value), 0, 1000);
+        else if (lc == "qs_see_gap")
+            qs_see_gap = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_store_prune")
             tt_store_prune = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "iir_tt_move")
