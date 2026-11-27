@@ -1745,6 +1745,11 @@ moves_loop:
                     if (tt::ttable.ds_on && is_quiet && !ss->in_check
                         && ss->move_count >= (3 + depth * depth) / (2 - improving)) {
                         tt::ttable.ds(tt::Transposition::DS_LATE, depth);
+                        for (int i = 0; i < ss->move_count - 1; ++i) {
+                            const auto pm = mp[static_cast<size_t>(i)];
+                            tt::ttable.ds(pm.dst_piece() != no_piece_type ? tt::Transposition::DS_LATE_PRECAP
+                                                                         : tt::Transposition::DS_LATE_PREQ, depth);
+                        }
                         int h = worker.history[Us][move.src_sq()][move.dst_sq()];
                         if (cmh_slice)
                             h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
@@ -2598,7 +2603,7 @@ void search_position(Worker & worker)
                 t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
             static constexpr const char * ds_names[] = {"n", "q", "rfp", "razor", "nmp", "probcut", "fut",
                 "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev", "fh", "fh1", "fhidx", "qfh", "qfhidx", "ttm", "ttmcut",
-                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm", "rsum", "ext", "searched", "late", "latekc", "latecheck", "latehpos", "latehneg"};
+                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm", "rsum", "ext", "searched", "late", "latekc", "latecheck", "latehpos", "latehneg", "lateprecap", "latepreq"};
             static constexpr const char * ds_buckets[] = {"b1", "b2", "b3", "b4", "b5", "b6", "b9"};
             std::string ds = "info string depthstats";
             for (int c = 0; c < tt::Transposition::DS_NB; ++c)
