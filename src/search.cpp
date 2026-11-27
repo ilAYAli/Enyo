@@ -1046,8 +1046,10 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         // non-repeating sequence of checks (queen endings) otherwise keeps
         // full depth on every evasion and the tree grows without bound
         // (bench position 15: 74M nodes at depth 11 with one tie order).
-        if (cfgmgr.feature_extensions && ss->ply < 2 * si.depth)
+        if (cfgmgr.feature_extensions && ss->ply < 2 * si.depth) {
+            tt::ttable.ds(tt::Transposition::DS_EXT, depth);
             depth++;
+        }
         goto moves_loop;
     }
 
@@ -1631,6 +1633,9 @@ moves_loop:
         }
         ss->doubleExtensions = (ss - 1)->doubleExtensions + (extension >= 2);
         int new_depth = depth -1 + extension;
+        tt::ttable.ds(tt::Transposition::DS_SEARCHED, depth);
+        if (extension > 0)
+            tt::ttable.ds(tt::Transposition::DS_EXT, depth, static_cast<uint64_t>(extension));
 
         // Snapshot for node-fraction time management: nodes spent in this
         // root move's whole subtree (LMR + any re-search) get attributed to
@@ -1669,7 +1674,6 @@ moves_loop:
                 && !ss->in_check
                 && !protect_quiet_check()
                 && ss->move_count > cfgmgr.lmr_min_moves + cfgmgr.lmr_pv_extra * pv_node) {
-                tt::ttable.ds(tt::Transposition::DS_LMR, depth);
                 int R = lmr_reductions[depth][ss->move_count];
 
                 R += !improving;
@@ -1710,6 +1714,11 @@ moves_loop:
                         R = std::min(R, 1);
                 }
                 R = std::clamp(new_depth - R, 1, new_depth + cfgmgr.lmr_max_ext);
+                // tt_stats: count real reductions only, as the Stockfish build does.
+                if (R < new_depth) {
+                    tt::ttable.ds(tt::Transposition::DS_LMR, depth);
+                    tt::ttable.ds(tt::Transposition::DS_RSUM, depth, static_cast<uint64_t>(new_depth - R));
+                }
 
                 if (worker.time_expired()) {
                     revert_move<Us, true, true>(b, &worker.si.nnue);
@@ -2599,7 +2608,7 @@ void search_position(Worker & worker)
                 t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
             static constexpr const char * ds_names[] = {"n", "q", "rfp", "razor", "nmp", "probcut", "fut",
                 "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev", "fh", "fh1", "fhidx", "qfh", "qfhidx", "ttm", "ttmcut",
-                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm"};
+                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm", "rsum", "ext", "searched"};
             static constexpr const char * ds_buckets[] = {"b1", "b2", "b3", "b4", "b5", "b6", "b9"};
             std::string ds = "info string depthstats";
             for (int c = 0; c < tt::Transposition::DS_NB; ++c)

@@ -333,7 +333,8 @@ public:
     enum { DS_N, DS_Q, DS_RFP, DS_RAZOR, DS_NMP, DS_PROBCUT, DS_FUT, DS_CFUT, DS_LMP, DS_SEE,
            DS_HIST, DS_LMR, DS_RFPE, DS_IMP, DS_EV, DS_FH, DS_FH1, DS_FHIDX, DS_QFH, DS_QFHIDX, DS_TTM, DS_TTMCUT,
            DS_F_TT, DS_F_CAP, DS_F_Q, DS_FC_TT, DS_FC_CAP, DS_FC_Q, DS_LC_TT, DS_LC_CAP, DS_LC_Q,
-           DS_LOOP, DS_LOOP_HIT, DS_LOOP_TTM, DS_NB };
+           DS_LOOP, DS_LOOP_HIT, DS_LOOP_TTM,
+           DS_RSUM, DS_EXT, DS_SEARCHED, DS_NB };
     static constexpr int DS_BUCKETS = 7;
     bool ds_on = false;
     uint64_t depth_stats[DS_NB][DS_BUCKETS] {};
