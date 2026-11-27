@@ -1819,7 +1819,7 @@ moves_loop:
                         int malus = cfgmgr.hist_malus_lin
                             ? std::min(cfgmgr.hist_malus_mult * depth - cfgmgr.hist_malus_sub, cfgmgr.hist_malus_cap)
                                   * 1159 / 1024
-                            : bonus / 2;
+                            : bonus * cfgmgr.hist_malus_pct / 100;
                         for (int i = 0; i < ss->move_count - 1; ++i) {
                             const auto prev = mp[static_cast<size_t>(i)];
                             if (prev.dst_piece() == no_piece_type && prev.flags() != Move::Flags::promote) {

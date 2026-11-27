@@ -235,7 +235,7 @@ static inline void prioritize_moves(
             // wastes nodes at every ABSEARCH node. MVV-LVA orders within
             // Victim value + capture history (moving piece, destination,
             // victim) replaces MVV-LVA.
-            const int capture_value = capture_victim_value(move.dst_piece())
+            const int capture_value = cfgmgr.ord_cap_victim * piece_value(move.dst_piece())
                 + worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
                                         [move.dst_sq()][static_cast<size_t>(move.dst_piece())];
             if (ST == ABSEARCH && !see_ge<Us>(board, move))
@@ -256,7 +256,8 @@ static inline void prioritize_moves(
             } else if (is_castle(move)) {
                 score = CASTLE_SCORE;
             } else {
-                score = worker.history[Us][move.src_sq()][move.dst_sq()];
+                // UCI ord_*: ordering weights (percent; defaults reproduce the fixed weights).
+                score = cfgmgr.ord_w_main * worker.history[Us][move.src_sq()][move.dst_sq()] / 100;
                 // Escape an attack by a cheaper piece: bonus; step into one:
                 // penalty, weighted by the moving piece's value (a knight
                 // about half a history maximum, a queen more than one).
@@ -265,19 +266,19 @@ static inline void prioritize_moves(
                     const bitboard_t threat = threat_by_lesser[static_cast<size_t>(pt)];
                     const int escapes = static_cast<int>((threat >> move.src_sq()) & 1)
                                       - static_cast<int>((threat >> move.dst_sq()) & 1);
-                    score += 24 * piece_value(pt) * escapes;
+                    score += cfgmgr.ord_threat * piece_value(pt) * escapes;
                 }
                 // A quiet move that gives direct check and does not simply
                 // lose the piece: about one full main-history value.
                 if (((check_squares[static_cast<size_t>(move.src_piece())] >> move.dst_sq()) & 1)
                     && see_ge<Us>(board, move, -40)) {
-                    score += 16000;
+                    score += cfgmgr.ord_check;
                 }
                 if (cmh_slice) {
-                    score += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                    score += cfgmgr.ord_w_cmh * (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()] / 100;
                 }
                 if (fmh_slice) {
-                    score += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                    score += cfgmgr.ord_w_fmh * (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()] / 100;
                 }
                 if (deep) {
                     for (int k = 0; k < 3; k++)
@@ -285,6 +286,9 @@ static inline void prioritize_moves(
                             score += deep->weight[k]
                                    * (*deep->slice[k])[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 }
+                // UCI ord_bad_quiet N > 0: quiets scoring below -N go after the losing captures.
+                if (cfgmgr.ord_bad_quiet > 0 && score < -cfgmgr.ord_bad_quiet)
+                    score += 2 * NEGATIVE_SCORE;
             }
         }
 

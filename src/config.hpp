@@ -212,6 +212,8 @@ public:
     // continuation entry when its first quiet move is refuted. 0 = off.
     int hist_prior_fl = 100;
     int hist_prior_refute = 100;
+    // hist_malus_pct: malus for earlier quiets as % of the cutoff bonus (default 50).
+    int hist_malus_pct = 50;
     int hist_malus_lin = 0;
     int hist_malus_mult = 2207;
     int hist_malus_sub = 536;
@@ -259,6 +261,18 @@ public:
     // updates (weights 0..4, 0 = off). Ply 3 shares the counter-move table,
     // plies 4 and 6 the follow-up table, keyed by that earlier move.
     int cont_hist_ply3 = 1;
+    // Move-ordering weights (defaults reproduce the fixed values): quiet score =
+    // ord_w_main% main history + ord_w_cmh% / ord_w_fmh% continuation histories +
+    // ord_threat * piece value * escapes + ord_check for a safe check; capture victim
+    // weight ord_cap_victim * piece value; ord_bad_quiet N > 0 puts quiets below -N
+    // after the losing captures.
+    int ord_w_main = 100;
+    int ord_w_cmh = 100;
+    int ord_w_fmh = 100;
+    int ord_threat = 24;
+    int ord_check = 16000;
+    int ord_cap_victim = 16;
+    int ord_bad_quiet = 0;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
@@ -390,6 +404,13 @@ public:
             concat("tt_cut_rule50", "spin", tt_cut_rule50, int(0), int(100)) +
             concat("tt_cut_hist_bonus", "spin", tt_cut_hist_bonus, int(0), int(200)) +
             concat("cont_hist_ply3", "spin", cont_hist_ply3, int(0), int(4)) +
+            concat("ord_w_main", "spin", ord_w_main, int(0), int(400)) +
+            concat("ord_w_cmh", "spin", ord_w_cmh, int(0), int(400)) +
+            concat("ord_w_fmh", "spin", ord_w_fmh, int(0), int(400)) +
+            concat("ord_threat", "spin", ord_threat, int(0), int(100)) +
+            concat("ord_check", "spin", ord_check, int(0), int(64000)) +
+            concat("ord_cap_victim", "spin", ord_cap_victim, int(0), int(64)) +
+            concat("ord_bad_quiet", "spin", ord_bad_quiet, int(0), int(64000)) +
             concat("cont_hist_ply4", "spin", cont_hist_ply4, int(0), int(4)) +
             concat("cont_hist_ply6", "spin", cont_hist_ply6, int(0), int(4)) +
             concat("rfp_margin", "spin", rfp_margin, int(1), int(300)) +
@@ -444,6 +465,7 @@ public:
             concat("hist_bonus_tt", "spin", hist_bonus_tt, int(0), int(4000)) +
             concat("hist_prior_fl", "spin", hist_prior_fl, int(0), int(400)) +
             concat("hist_prior_refute", "spin", hist_prior_refute, int(0), int(400)) +
+            concat("hist_malus_pct", "spin", hist_malus_pct, int(0), int(400)) +
             concat("hist_malus_lin", "spin", hist_malus_lin, int(0), int(1)) +
             concat("hist_malus_mult", "spin", hist_malus_mult, int(0), int(8000)) +
             concat("hist_malus_sub", "spin", hist_malus_sub, int(0), int(4000)) +
@@ -526,6 +548,20 @@ public:
             tt_cut_hist_bonus = std::clamp(std::stoi(value), 0, 200);
         else if (lc == "cont_hist_ply3")
             cont_hist_ply3 = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "ord_w_main")
+            ord_w_main = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "ord_w_cmh")
+            ord_w_cmh = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "ord_w_fmh")
+            ord_w_fmh = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "ord_threat")
+            ord_threat = std::clamp(std::stoi(value), 0, 100);
+        else if (lc == "ord_check")
+            ord_check = std::clamp(std::stoi(value), 0, 64000);
+        else if (lc == "ord_cap_victim")
+            ord_cap_victim = std::clamp(std::stoi(value), 0, 64);
+        else if (lc == "ord_bad_quiet")
+            ord_bad_quiet = std::clamp(std::stoi(value), 0, 64000);
         else if (lc == "cont_hist_ply4")
             cont_hist_ply4 = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "cont_hist_ply6")
@@ -678,6 +714,8 @@ public:
             hist_prior_fl = std::clamp(std::stoi(value), 0, 400);
         else if (lc == "hist_prior_refute")
             hist_prior_refute = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "hist_malus_pct")
+            hist_malus_pct = std::clamp(std::stoi(value), 0, 400);
         else if (lc == "hist_malus_lin")
             hist_malus_lin = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "hist_malus_mult")
