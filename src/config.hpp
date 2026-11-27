@@ -150,7 +150,7 @@ public:
     int rfp_skip_ttpv = 0;
     int rfp_skip_tt_quiet = 1;
     // improving_static 1: `improving` from static evals (Stockfish) instead of TT-adjusted evals.
-    int improving_static = 0;
+    int improving_static = 1;
     int nmp_base = 7;
     int nmp_depth_div = 4;
     int nmp_eval_div = 184;
