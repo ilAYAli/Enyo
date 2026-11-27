@@ -1740,6 +1740,23 @@ moves_loop:
                     tt::ttable.fh1 += ss->move_count == 1;
                     tt::ttable.fhidx += static_cast<uint64_t>(ss->move_count);
                     tt::ttable.ds(tt::Transposition::DS_FH, depth);
+                    // tt_stats: a quiet cutoff so late that Stockfish's LMP count would have
+                    // skipped it, by kind: killer/counter, quiet check, history >= 0, history < 0.
+                    if (tt::ttable.ds_on && is_quiet && !ss->in_check
+                        && ss->move_count >= (3 + depth * depth) / (2 - improving)) {
+                        tt::ttable.ds(tt::Transposition::DS_LATE, depth);
+                        int h = worker.history[Us][move.src_sq()][move.dst_sq()];
+                        if (cmh_slice)
+                            h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                        if (fmh_slice)
+                            h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                        if (move == ss->killers[0] || move == ss->killers[1] || (cm && move == cm))
+                            tt::ttable.ds(tt::Transposition::DS_LATE_KC, depth);
+                        else if (move_gives_check<Us>(b, &worker.si.nnue, move))
+                            tt::ttable.ds(tt::Transposition::DS_LATE_CHECK, depth);
+                        else
+                            tt::ttable.ds(h >= 0 ? tt::Transposition::DS_LATE_HPOS : tt::Transposition::DS_LATE_HNEG, depth);
+                    }
                     // UCI hist_prior_refute: the opponent's early quiet move (tried first,
                     // or right after its TT move) was refuted: malus to its continuation entry.
                     if (cfgmgr.hist_prior_refute && prev_move
@@ -2581,7 +2598,7 @@ void search_position(Worker & worker)
                 t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
             static constexpr const char * ds_names[] = {"n", "q", "rfp", "razor", "nmp", "probcut", "fut",
                 "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev", "fh", "fh1", "fhidx", "qfh", "qfhidx", "ttm", "ttmcut",
-                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm", "rsum", "ext", "searched"};
+                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm", "rsum", "ext", "searched", "late", "latekc", "latecheck", "latehpos", "latehneg"};
             static constexpr const char * ds_buckets[] = {"b1", "b2", "b3", "b4", "b5", "b6", "b9"};
             std::string ds = "info string depthstats";
             for (int c = 0; c < tt::Transposition::DS_NB; ++c)
