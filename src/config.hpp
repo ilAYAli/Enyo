@@ -210,8 +210,8 @@ public:
     // hist_prior_fl: on a fail-low, bonus (this % of the cutoff bonus) to the opponent's
     // quiet move that led here; hist_prior_refute: malus (this %) to the opponent's
     // continuation entry when its first quiet move is refuted. 0 = off.
-    int hist_prior_fl = 0;
-    int hist_prior_refute = 0;
+    int hist_prior_fl = 100;
+    int hist_prior_refute = 100;
     int hist_malus_lin = 0;
     int hist_malus_mult = 2207;
     int hist_malus_sub = 536;
