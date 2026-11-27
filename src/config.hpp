@@ -139,15 +139,7 @@ public:
     int rfp_margin_step = 0;
     int rfp_no_tt = 0;
     int rfp_beta_weight = 512;
-    // Stockfish Step 9 inputs, off by default (each tested alone):
-    // rfp_worsening: margin reduction (eval units) when the opponent's static
-    // eval got worse (static eval > -parent static eval);
-    // rfp_corr_mult: margin += |correction| * mult / 1024 (unreliable eval);
-    // rfp_skip_ttpv: no RFP at ttPv nodes; rfp_skip_tt_quiet: no RFP when the
-    // TT move is quiet.
-    int rfp_worsening = 0;
-    int rfp_corr_mult = 0;
-    int rfp_skip_ttpv = 0;
+    // rfp_skip_tt_quiet: no RFP when the TT move is quiet (Stockfish Step 9).
     int rfp_skip_tt_quiet = 1;
     // improving_static 1: `improving` from static evals (Stockfish) instead of TT-adjusted evals.
     int improving_static = 1;
@@ -161,21 +153,12 @@ public:
     // futility_lmr: margin and depth limit on the LMR depth (depth - 1 -
     // reduction, + history / futility_hist_div when that is > 0) instead of depth;
     // futility_base / futility_above_alpha: margin += base + above_alpha * (eval > alpha);
-    // futility_best_value: a pruned quiet raises best_value to its futility value;
-    // cap_futility: prune non-checking captures when static eval + cap_fut_base +
-    // cap_fut_mult * lmr_depth + captured value * cap_fut_pv / 100 + capture
-    // history * cap_fut_hist / 1024 <= alpha, lmr_depth < cap_fut_depth.
+    // futility_best_value: a pruned quiet raises best_value to its futility value.
     int futility_lmr = 0;
     int futility_hist_div = 0;
     int futility_base = 0;
     int futility_above_alpha = 0;
     int futility_best_value = 1;
-    int cap_futility = 0;
-    int cap_fut_base = 234;
-    int cap_fut_mult = 247;
-    int cap_fut_pv = 208;
-    int cap_fut_hist = 134;
-    int cap_fut_depth = 8;
     int corr_bonus_div = 7;
     int hist_prune_mult = 4111;
     int probcut_reduction = 4;
@@ -207,17 +190,10 @@ public:
     // Stockfish Step 17 shapes; defaults keep Enyo's LMR.
     // lmr_min_moves / lmr_pv_extra / lmr_min_depth: reduce moves after the
     // first lmr_min_moves (+ lmr_pv_extra at PV nodes) at depth >= lmr_min_depth
-    // (Stockfish: 1, 0, 2); lmr_tt_capture: plies more for a quiet when the TT
-    // move is a capture; lmr_max_ext: reduced depth may exceed new_depth by
-    // this much; lmr_deeper: after a reduced fail-high re-search at new_depth
-    // + (value > best + lmr_deeper_margin + 2 * new_depth) - (value < best + 9).
+    // (Stockfish: 1, 0, 2).
     int lmr_min_moves = 3;
     int lmr_pv_extra = 2;
     int lmr_min_depth = 3;
-    int lmr_tt_capture = 0;
-    int lmr_max_ext = 1;
-    int lmr_deeper = 0;
-    int lmr_deeper_margin = 43;
     // Minimum depth for the cut-node internal iterative reduction.
     int iir_cut_depth = 8;
     int lmr_hist_div = 6706;
@@ -256,11 +232,6 @@ public:
     // nodes without a TT entry.
     int tt_replace_fix = 1;
     int qs_standpat_store = 0;
-    // tt_cluster 1: 2-entry TT buckets (slots i, i^1); qs_store_upper 1: qsearch
-    // also stores fail-lows as depth-0 upper bounds (Stockfish stores every
-    // qsearch result). Both off by default.
-    int tt_cluster = 0;
-    int qs_store_upper = 0;
     int tt_store_prune = 1;
     int iir_tt_move = 1;
     int tt_stats = 0;
@@ -270,18 +241,6 @@ public:
     // updates (weights 0..4, 0 = off). Ply 3 shares the counter-move table,
     // plies 4 and 6 the follow-up table, keyed by that earlier move.
     int cont_hist_ply3 = 1;
-    // Quiet move ordering shapes (Stockfish has no castle band, no killer or
-    // counter-move bands, and weights main history x2). Defaults keep Enyo's.
-    // mo_castle 0: castling ordered as a plain quiet; mo_killer_band 0:
-    // killers / counter scored as quiets plus mo_killer_bonus / mo_counter_bonus;
-    // mo_hist_mult: main-history weight.
-    int mo_castle = 1;
-    int mo_killer_band = 1;
-    int mo_killer_bonus = 8000;
-    int mo_counter_bonus = 4000;
-    int mo_hist_mult = 1;
-    // mo_pawn_hist > 0: pawn history in quiet ordering with this weight.
-    int mo_pawn_hist = 0;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
@@ -403,8 +362,6 @@ public:
             concat("feature_extensions", "spin", feature_extensions, int(0), int(1)) +
             concat("tt_replace_fix", "spin", tt_replace_fix, int(0), int(1)) +
             concat("qs_standpat_store", "spin", qs_standpat_store, int(0), int(1)) +
-            concat("tt_cluster", "spin", tt_cluster, int(0), int(1)) +
-            concat("qs_store_upper", "spin", qs_store_upper, int(0), int(1)) +
             concat("tt_store_prune", "spin", tt_store_prune, int(0), int(1)) +
             concat("iir_tt_move", "spin", iir_tt_move, int(0), int(1)) +
             concat("tt_off", "spin", tt_off, int(0), int(1)) +
@@ -423,9 +380,6 @@ public:
             concat("rfp_margin_step", "spin", rfp_margin_step, int(0), int(50)) +
             concat("rfp_no_tt", "spin", rfp_no_tt, int(-40), int(100)) +
             concat("rfp_beta_weight", "spin", rfp_beta_weight, int(0), int(1024)) +
-            concat("rfp_worsening", "spin", rfp_worsening, int(0), int(200)) +
-            concat("rfp_corr_mult", "spin", rfp_corr_mult, int(0), int(4096)) +
-            concat("rfp_skip_ttpv", "spin", rfp_skip_ttpv, int(0), int(1)) +
             concat("rfp_skip_tt_quiet", "spin", rfp_skip_tt_quiet, int(0), int(1)) +
             concat("improving_static", "spin", improving_static, int(0), int(1)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
@@ -434,23 +388,11 @@ public:
             concat("probcut_margin", "spin", probcut_margin, int(50), int(500)) +
             concat("futility_depth", "spin", futility_depth, int(1), int(15)) +
             concat("futility_margin", "spin", futility_margin, int(20), int(500)) +
-            concat("mo_castle", "spin", mo_castle, int(0), int(1)) +
-            concat("mo_killer_band", "spin", mo_killer_band, int(0), int(1)) +
-            concat("mo_killer_bonus", "spin", mo_killer_bonus, int(0), int(40000)) +
-            concat("mo_counter_bonus", "spin", mo_counter_bonus, int(0), int(40000)) +
-            concat("mo_hist_mult", "spin", mo_hist_mult, int(1), int(4)) +
-            concat("mo_pawn_hist", "spin", mo_pawn_hist, int(0), int(4)) +
             concat("futility_lmr", "spin", futility_lmr, int(0), int(1)) +
             concat("futility_hist_div", "spin", futility_hist_div, int(0), int(20000)) +
             concat("futility_base", "spin", futility_base, int(-200), int(400)) +
             concat("futility_above_alpha", "spin", futility_above_alpha, int(0), int(300)) +
             concat("futility_best_value", "spin", futility_best_value, int(0), int(1)) +
-            concat("cap_futility", "spin", cap_futility, int(0), int(1)) +
-            concat("cap_fut_base", "spin", cap_fut_base, int(0), int(600)) +
-            concat("cap_fut_mult", "spin", cap_fut_mult, int(0), int(600)) +
-            concat("cap_fut_pv", "spin", cap_fut_pv, int(0), int(400)) +
-            concat("cap_fut_hist", "spin", cap_fut_hist, int(0), int(600)) +
-            concat("cap_fut_depth", "spin", cap_fut_depth, int(1), int(16)) +
             concat("corr_bonus_div", "spin", corr_bonus_div, int(1), int(64)) +
             concat("hist_prune_mult", "spin", hist_prune_mult, int(500), int(12000)) +
             concat("probcut_reduction", "spin", probcut_reduction, int(1), int(8)) +
@@ -474,10 +416,6 @@ public:
             concat("lmr_min_moves", "spin", lmr_min_moves, int(1), int(8)) +
             concat("lmr_pv_extra", "spin", lmr_pv_extra, int(0), int(4)) +
             concat("lmr_min_depth", "spin", lmr_min_depth, int(1), int(6)) +
-            concat("lmr_tt_capture", "spin", lmr_tt_capture, int(0), int(3)) +
-            concat("lmr_max_ext", "spin", lmr_max_ext, int(0), int(3)) +
-            concat("lmr_deeper", "spin", lmr_deeper, int(0), int(1)) +
-            concat("lmr_deeper_margin", "spin", lmr_deeper_margin, int(0), int(200)) +
             concat("iir_cut_depth", "spin", iir_cut_depth, int(2), int(20)) +
             concat("lmr_hist_div", "spin", lmr_hist_div, int(1024), int(65536)) +
             concat("hist_bonus_cap", "spin", hist_bonus_cap, int(256), int(8192)) +
@@ -571,10 +509,6 @@ public:
             tt_replace_fix = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "qs_standpat_store")
             qs_standpat_store = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "tt_cluster")
-            tt_cluster = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "qs_store_upper")
-            qs_store_upper = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_store_prune")
             tt_store_prune = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "iir_tt_move")
@@ -623,12 +557,6 @@ public:
             rfp_no_tt = std::clamp(std::stoi(value), -40, 100);
         else if (lc == "rfp_beta_weight")
             rfp_beta_weight = std::clamp(std::stoi(value), 0, 1024);
-        else if (lc == "rfp_worsening")
-            rfp_worsening = std::clamp(std::stoi(value), 0, 200);
-        else if (lc == "rfp_corr_mult")
-            rfp_corr_mult = std::clamp(std::stoi(value), 0, 4096);
-        else if (lc == "rfp_skip_ttpv")
-            rfp_skip_ttpv = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "rfp_skip_tt_quiet")
             rfp_skip_tt_quiet = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "improving_static")
@@ -645,18 +573,6 @@ public:
             futility_depth = std::max(1, std::stoi(value));
         else if (lc == "futility_margin")
             futility_margin = std::max(20, std::stoi(value));
-        else if (lc == "mo_castle")
-            mo_castle = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "mo_killer_band")
-            mo_killer_band = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "mo_killer_bonus")
-            mo_killer_bonus = std::clamp(std::stoi(value), 0, 40000);
-        else if (lc == "mo_counter_bonus")
-            mo_counter_bonus = std::clamp(std::stoi(value), 0, 40000);
-        else if (lc == "mo_hist_mult")
-            mo_hist_mult = std::clamp(std::stoi(value), 1, 4);
-        else if (lc == "mo_pawn_hist")
-            mo_pawn_hist = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "futility_lmr")
             futility_lmr = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "futility_hist_div")
@@ -667,18 +583,6 @@ public:
             futility_above_alpha = std::clamp(std::stoi(value), 0, 300);
         else if (lc == "futility_best_value")
             futility_best_value = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "cap_futility")
-            cap_futility = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "cap_fut_base")
-            cap_fut_base = std::clamp(std::stoi(value), 0, 600);
-        else if (lc == "cap_fut_mult")
-            cap_fut_mult = std::clamp(std::stoi(value), 0, 600);
-        else if (lc == "cap_fut_pv")
-            cap_fut_pv = std::clamp(std::stoi(value), 0, 400);
-        else if (lc == "cap_fut_hist")
-            cap_fut_hist = std::clamp(std::stoi(value), 0, 600);
-        else if (lc == "cap_fut_depth")
-            cap_fut_depth = std::clamp(std::stoi(value), 1, 16);
         else if (lc == "corr_bonus_div")
             corr_bonus_div = std::clamp(std::stoi(value), 1, 64);
         else if (lc == "hist_prune_mult")
@@ -725,14 +629,6 @@ public:
             lmr_pv_extra = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "lmr_min_depth")
             lmr_min_depth = std::clamp(std::stoi(value), 1, 6);
-        else if (lc == "lmr_tt_capture")
-            lmr_tt_capture = std::clamp(std::stoi(value), 0, 3);
-        else if (lc == "lmr_max_ext")
-            lmr_max_ext = std::clamp(std::stoi(value), 0, 3);
-        else if (lc == "lmr_deeper")
-            lmr_deeper = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "lmr_deeper_margin")
-            lmr_deeper_margin = std::clamp(std::stoi(value), 0, 200);
         else if (lc == "iir_cut_depth")
             iir_cut_depth = std::clamp(std::stoi(value), 2, 20);
         else if (lc == "lmr_hist_div")

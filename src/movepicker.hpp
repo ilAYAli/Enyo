@@ -153,8 +153,6 @@ private:
 struct DeepConthist {
     const Worker::CmhPieceTable * slice[3] {};
     int weight[3] {};
-    const Worker::CmhPieceTable * pawn = nullptr;  // pawn-history slice (mo_pawn_hist)
-    int pawn_weight = 0;
 };
 
 template <Color Us, SearchType ST>
@@ -249,23 +247,16 @@ static inline void prioritize_moves(
         } else if constexpr (ST == QSEARCH) {
             continue;
         } else {
-            const bool band = cfgmgr.mo_killer_band;
-            if (band && killers && move == killers[0]) {
+            if (killers && move == killers[0]) {
                 score = KILLER1_SCORE;
-            } else if (band && killers && move == killers[1]) {
+            } else if (killers && move == killers[1]) {
                 score = KILLER2_SCORE;
-            } else if (band && countermove && move == countermove) {
+            } else if (countermove && move == countermove) {
                 score = COUNTER_SCORE;
-            } else if (cfgmgr.mo_castle && is_castle(move)) {
+            } else if (is_castle(move)) {
                 score = CASTLE_SCORE;
             } else {
-                score = cfgmgr.mo_hist_mult * worker.history[Us][move.src_sq()][move.dst_sq()];
-                if (!band) {
-                    if (killers && (move == killers[0] || move == killers[1]))
-                        score += cfgmgr.mo_killer_bonus;
-                    else if (countermove && move == countermove)
-                        score += cfgmgr.mo_counter_bonus;
-                }
+                score = worker.history[Us][move.src_sq()][move.dst_sq()];
                 // Escape an attack by a cheaper piece: bonus; step into one:
                 // penalty, weighted by the moving piece's value (a knight
                 // about half a history maximum, a queen more than one).
@@ -288,9 +279,6 @@ static inline void prioritize_moves(
                 if (fmh_slice) {
                     score += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 }
-                if (deep && deep->pawn)
-                    score += deep->pawn_weight
-                           * (*deep->pawn)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 if (deep) {
                     for (int k = 0; k < 3; k++)
                         if (deep->slice[k])

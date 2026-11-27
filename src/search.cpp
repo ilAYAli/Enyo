@@ -64,14 +64,6 @@ struct CorrIndex {
     Move prev_move;
 };
 
-// Pawn-structure key for the pawn history table.
-size_t pawn_hist_index(const Board & b)
-{
-    uint64_t key = b.pt_bb[white][pawn] * 0x9E3779B97F4A7C15ULL;
-    key = mix_corr_key(key, b.pt_bb[black][pawn], 0xD1B54A32D192ED03ULL);
-    return (key ^ (key >> 32)) & (Worker::pawn_hist_size - 1);
-}
-
 CorrIndex corr_index(const Board & b)
 {
     CorrIndex index;
@@ -829,18 +821,6 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
                 0
             );
         }
-        // UCI qs_store_upper: also store the fail-low result (Stockfish
-        // stores every qsearch result at DEPTH_QS).
-        else if (cfgmgr.qs_store_upper && best_value < beta
-                 && best_value > -Value::infinite && best_value != Value::none) {
-            tt::ttable.store(
-                b.hash,
-                best_move,
-                tt::value_to(best_value, ss->ply),
-                tt::type::UpperBound,
-                0
-            );
-        }
     }
 
     return best_value;
@@ -1033,8 +1013,6 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // depth extension
     CorrIndex corr_idx{}; // set below in the non-check path
     bool improving = true;
-    bool opponent_worsening = false;
-    int corr_adj = 0;
     if (ss->in_check) {
         improving = false;
         // No static eval exists for an in-check node. Storing draw here
@@ -1083,8 +1061,9 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     //   - LowerBound with tt_value > raw: tighter lower bound.
     // Other combinations would widen, not tighten, so raw wins.
     corr_idx = corr_index(b);
-    corr_adj = corr_history_adjustment(worker, Us, corr_idx);
-    ss->eval = static_cast<Value>(evaluate<Us>(b, worker) + corr_adj);
+    ss->eval = static_cast<Value>(
+        evaluate<Us>(b, worker)
+        + corr_history_adjustment(worker, Us, corr_idx));
     ss->static_eval = ss->eval;
     if (ss->tthit && tt_value != Value::none) {
         const int b_ = tt::bound_of(tte->flag);
@@ -1098,11 +1077,6 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     // (ss-2) is none when that ancestor was in check; fall back to the
     // last frame with a real eval, (ss-4). Root padding (stack+4) makes
     // the deeper read safe at every ply.
-    // The opponent's position got worse: this static eval is better for us
-    // than the parent's was for them (Stockfish's opponentWorsening).
-    opponent_worsening = (ss - 1)->static_eval != Value::none
-        && ss->static_eval > -(ss - 1)->static_eval;
-
     // UCI improving_static 1: compare static evals, as Stockfish does; 0 (old
     // default) compares ss->eval, which already holds a tightening TT bound.
     if (cfgmgr.improving_static)
@@ -1175,12 +1149,9 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && depth < cfgmgr.rfp_depth
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
-        && !(cfgmgr.rfp_skip_ttpv && ss->ttPv)
         && !(cfgmgr.rfp_skip_tt_quiet && tt_move && tt_move.dst_piece() == no_piece_type)
         && ((ss->eval >= beta ? tt::ttable.ds(tt::Transposition::DS_RFPE, depth) : void()), true)
-        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving
-               + cfgmgr.rfp_worsening * opponent_worsening
-               - cfgmgr.rfp_corr_mult * std::abs(corr_adj) / 1024 >= beta) {
+        && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving >= beta) {
         tt::ttable.ds(tt::Transposition::DS_RFP, depth);
         const auto rfp_value = static_cast<Value>((cfgmgr.rfp_beta_weight * static_cast<int>(beta)
                                    + (1024 - cfgmgr.rfp_beta_weight) * static_cast<int>(ss->eval)) / 1024);
@@ -1354,10 +1325,6 @@ moves_loop:
             deep.weight[i] = weights[i];
         }
     }
-    Worker::CmhPieceTable * pawn_slice = cfgmgr.mo_pawn_hist
-        ? &worker.pawn_history[Us][pawn_hist_index(b)] : nullptr;
-    deep.pawn = pawn_slice;
-    deep.pawn_weight = cfgmgr.mo_pawn_hist;
     PrioritizedMoves mp;
     prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice, &deep);
     if (tt_move)
@@ -1432,7 +1399,7 @@ moves_loop:
         };
 
         // Depth the move would get after LMR (Stockfish's lmrDepth), for the
-        // futility_lmr and cap_futility shapes.
+        // futility_lmr shape.
         const int lmr_depth = depth - 1
             - lmr_reductions[std::min(depth, MAX_PLY - 1)][std::min(ss->move_count, MAX_MOVES - 1)];
 
@@ -1467,30 +1434,6 @@ moves_loop:
                     && std::abs(fut_value) < Constexpr::mate_value - MAX_PLY)
                     best_value = static_cast<Value>(fut_value);
                 tt::ttable.ds(tt::Transposition::DS_FUT, depth);
-                continue;
-            }
-        }
-
-        // Capture futility (Stockfish Step 15): a capture whose static eval
-        // gain, a depth margin and its capture history still leave alpha
-        // out of reach. Checking captures are exempt (probe last).
-        if (cfgmgr.cap_futility
-            && !pv_node
-            && !ss->in_check
-            && is_capture
-            && ss->move_count > 1
-            && ss->static_eval != Value::none
-            && lmr_depth < cfgmgr.cap_fut_depth
-            && best_value > -Constexpr::mate_value + MAX_PLY
-            && std::abs(alpha) < Constexpr::mate_value - MAX_PLY) {
-            const int capt_hist = worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
-                                                       [move.dst_sq()][static_cast<size_t>(move.dst_piece())];
-            const int fut_value = static_cast<int>(ss->static_eval) + cfgmgr.cap_fut_base
-                + cfgmgr.cap_fut_mult * lmr_depth
-                + piece_value(move.dst_piece()) * cfgmgr.cap_fut_pv / 100
-                + cfgmgr.cap_fut_hist * capt_hist / 1024;
-            if (fut_value <= alpha && !move_gives_check<Us>(b, &worker.si.nnue, move)) {
-                tt::ttable.ds(tt::Transposition::DS_CFUT, depth);
                 continue;
             }
         }
@@ -1684,8 +1627,6 @@ moves_loop:
                 R += (ss + 1)->cutoffCnt > cfgmgr.lmr_cutoff_cnt;
                 R -= NT != NodeType::NonPV;
                 R -= is_capture;
-                if (cfgmgr.lmr_tt_capture && is_quiet && tt_move && tt_move.dst_piece() != no_piece_type)
-                    R += cfgmgr.lmr_tt_capture;
                 // Less reduction at positions previously identified as on
                 // a principal variation. ttPv flows: PV-node entries are
                 // stored with the was_pv bit set, the probe surfaces it
@@ -1715,7 +1656,7 @@ moves_loop:
                     if (is_quiet && (move.src_piece() == queen || advanced_pawn_push))
                         R = std::min(R, 1);
                 }
-                R = std::clamp(new_depth - R, 1, new_depth + cfgmgr.lmr_max_ext);
+                R = std::clamp(new_depth - R, 1, new_depth + 1);
                 // tt_stats: count real reductions only, as the Stockfish build does.
                 if (R < new_depth) {
                     tt::ttable.ds(tt::Transposition::DS_LMR, depth);
@@ -1730,12 +1671,6 @@ moves_loop:
                 value = -negamax<Them, NodeType::NonPV>(R, worker, ss + 1, -alpha -1, -alpha, true);
 
                 do_fullsearch = value > alpha && R < new_depth;
-                // Stockfish doDeeper / doShallower: how far the reduced search
-                // failed high decides the depth of the re-search.
-                if (do_fullsearch && cfgmgr.lmr_deeper && best_value > -Value::infinite) {
-                    new_depth += (value > best_value + cfgmgr.lmr_deeper_margin + 2 * new_depth)
-                               - (value < best_value + 9);
-                }
             } else {
                 do_fullsearch = !pv_node || ss->move_count > 1;
             }
@@ -1860,17 +1795,9 @@ moves_loop:
                             }
                         }
 
-                        if (pawn_slice)
-                            update_history_score(
-                                (*pawn_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()], bonus);
-
                         for (int i = 0; i < ss->move_count - 1; ++i) {
                             const auto prev = mp[static_cast<size_t>(i)];
                             if (prev.dst_piece() == no_piece_type && prev.flags() != Move::Flags::promote) {
-                                if (pawn_slice)
-                                    update_history_score(
-                                        (*pawn_slice)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()],
-                                        -bonus / 2);
                                 for (int k = 0; k < 3; k++) {
                                     if (deep.slice[k]) {
                                         auto & entry = const_cast<Worker::CmhPieceTable &>(*deep.slice[k])

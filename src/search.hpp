@@ -201,10 +201,6 @@ struct Worker {
     // plies back ((ss-2)->move) instead of the opponent's reply.
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> fmh{};
     // Static-eval correction history, all indexed by side to move first.
-    // Pawn history (Stockfish's pawnHistory): quiet-move scores keyed by the
-    // pawn structure, [stm][pawn key][piece][to]. Used only when mo_pawn_hist > 0.
-    static constexpr size_t pawn_hist_size = 1024;
-    std::array<std::array<CmhPieceTable, pawn_hist_size>, color_nb> pawn_history{};
     static constexpr size_t corr_size = 16384;
     // Keyed by the pawn structure of both sides.
     std::array<std::array<int16_t, corr_size>, color_nb> pawn_corr_history{};

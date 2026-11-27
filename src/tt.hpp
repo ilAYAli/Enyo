@@ -185,28 +185,6 @@ public:
             return;
 
         auto index = poskey & bucket_mask;
-        // UCI tt_cluster: slots i and i^1 form a 2-entry bucket (one cache
-        // line). Write the slot that holds this position, else an empty one,
-        // else the older and then shallower of the two.
-        if (cluster2) {
-            const size_t base = index & ~static_cast<size_t>(1);
-            const auto holds = [&](size_t i) {
-                return hash_table[i].data != 0 && (hash_table[i].key ^ hash_table[i].data) == poskey;
-            };
-            const auto worth = [&](size_t i) {
-                const auto d = hash_table[i].data;
-                if (d == 0)
-                    return -1000;
-                const bool stale = unpack_age(d) != (current_age & age_mask);
-                return unpack_entry(d).depth + 128 - (stale ? 256 : 0);
-            };
-            if (holds(base))
-                index = base;
-            else if (holds(base + 1))
-                index = base + 1;
-            else
-                index = worth(base) <= worth(base + 1) ? base : base + 1;
-        }
         auto & entry = hash_table[index];
         const auto previous_data = entry.data;
 
@@ -253,11 +231,6 @@ public:
         if (disabled)
             return std::nullopt;
         auto index = poskey & bucket_mask;
-        if (cluster2) {
-            const size_t base = index & ~static_cast<size_t>(1);
-            index = (hash_table[base].data != 0 && (hash_table[base].key ^ hash_table[base].data) == poskey)
-                ? base : base + 1;
-        }
         auto & entry = hash_table[index];
         const auto data = entry.data;
 
@@ -321,8 +294,6 @@ public:
     // UCI tt_replace_fix: a deeper entry is protected only against a store
     // for the same position (otherwise any position's store was refused).
     bool replace_same_key_only = false;
-    // UCI tt_cluster: 2-entry buckets (see store()).
-    bool cluster2 = false;
     uint64_t probes {}, ttmove_nodes {}, ttmove_best {};
     uint64_t qprobes {}, qhits {}, qcuts {};
     // Search-shape counters (tt_stats): node calls and move-loop beta cutoffs.
