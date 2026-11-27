@@ -255,6 +255,11 @@ public:
     // nodes without a TT entry.
     int tt_replace_fix = 1;
     int qs_standpat_store = 0;
+    // tt_cluster 1: 2-entry TT buckets (slots i, i^1); qs_store_upper 1: qsearch
+    // also stores fail-lows as depth-0 upper bounds (Stockfish stores every
+    // qsearch result). Both off by default.
+    int tt_cluster = 0;
+    int qs_store_upper = 0;
     int tt_store_prune = 1;
     int iir_tt_move = 1;
     int tt_stats = 0;
@@ -397,6 +402,8 @@ public:
             concat("feature_extensions", "spin", feature_extensions, int(0), int(1)) +
             concat("tt_replace_fix", "spin", tt_replace_fix, int(0), int(1)) +
             concat("qs_standpat_store", "spin", qs_standpat_store, int(0), int(1)) +
+            concat("tt_cluster", "spin", tt_cluster, int(0), int(1)) +
+            concat("qs_store_upper", "spin", qs_store_upper, int(0), int(1)) +
             concat("tt_store_prune", "spin", tt_store_prune, int(0), int(1)) +
             concat("iir_tt_move", "spin", iir_tt_move, int(0), int(1)) +
             concat("tt_off", "spin", tt_off, int(0), int(1)) +
@@ -562,6 +569,10 @@ public:
             tt_replace_fix = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "qs_standpat_store")
             qs_standpat_store = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "tt_cluster")
+            tt_cluster = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "qs_store_upper")
+            qs_store_upper = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_store_prune")
             tt_store_prune = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "iir_tt_move")

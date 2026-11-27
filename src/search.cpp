@@ -829,6 +829,18 @@ Value qsearch(Board & b, Worker & worker, Stack * ss, int depth, int alpha, int 
                 0
             );
         }
+        // UCI qs_store_upper: also store the fail-low result (Stockfish
+        // stores every qsearch result at DEPTH_QS).
+        else if (cfgmgr.qs_store_upper && best_value < beta
+                 && best_value > -Value::infinite && best_value != Value::none) {
+            tt::ttable.store(
+                b.hash,
+                best_move,
+                tt::value_to(best_value, ss->ply),
+                tt::type::UpperBound,
+                0
+            );
+        }
     }
 
     return best_value;
