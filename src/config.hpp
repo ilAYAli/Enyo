@@ -255,6 +255,8 @@ public:
     int tt_store_prune = 1;
     int iir_tt_move = 1;
     int tt_stats = 0;
+    // late_dump N > 0 (with tt_stats): print every Nth depth-1 late quiet cutoff.
+    int late_dump = 0;
     int tt_cut_rule50 = 0;
     int tt_cut_hist_bonus = 0;
     // Continuation history from 3, 4 and 6 plies back in quiet ordering and
@@ -403,6 +405,7 @@ public:
             concat("iir_tt_move", "spin", iir_tt_move, int(0), int(1)) +
             concat("tt_off", "spin", tt_off, int(0), int(1)) +
             concat("tt_stats", "spin", tt_stats, int(0), int(1)) +
+            concat("late_dump", "spin", late_dump, int(0), int(100000)) +
             concat("se_triple_margin", "spin", se_triple_margin, int(0), int(500)) +
             concat("se_margin_ttpv", "spin", se_margin_ttpv, int(0), int(10)) +
             concat("tt_cut_depth_slack", "spin", tt_cut_depth_slack, int(0), int(2)) +
@@ -584,6 +587,8 @@ public:
             tt_off = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_stats")
             tt_stats = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "late_dump")
+            late_dump = std::clamp(std::stoi(value), 0, 100000);
         else if (lc == "tt_replace_fix")
             tt_replace_fix = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "qs_standpat_store")

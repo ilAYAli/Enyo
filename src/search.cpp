@@ -1,6 +1,7 @@
 #include <format>
 #include <print>
 #include "search.hpp"
+#include "fen.hpp"
 #include <chrono>
 #include <algorithm>
 #include <cassert>
@@ -1745,6 +1746,18 @@ moves_loop:
                     if (tt::ttable.ds_on && is_quiet && !ss->in_check
                         && ss->move_count >= (3 + depth * depth) / (2 - improving)) {
                         tt::ttable.ds(tt::Transposition::DS_LATE, depth);
+                        // UCI late_dump N: print every Nth depth-1 late quiet cutoff (diagnostic).
+                        if (cfgmgr.late_dump > 0 && depth == 1) {
+                            static uint64_t late_seen = 0;
+                            if (late_seen++ % static_cast<uint64_t>(cfgmgr.late_dump) == 0) {
+                                std::string before;
+                                for (int i = 0; i < ss->move_count - 1; ++i)
+                                    before += std::format("{} ", mp[static_cast<size_t>(i)]);
+                                std::print("info string latecut fen {} | prev {} | cut {} | before {}| beta {} eval {} static {}\n",
+                                           get_fen(b), prev_move, move, before, static_cast<int>(beta),
+                                           static_cast<int>(ss->eval), static_cast<int>(ss->static_eval));
+                            }
+                        }
                         for (int i = 0; i < ss->move_count - 1; ++i) {
                             const auto pm = mp[static_cast<size_t>(i)];
                             tt::ttable.ds(pm.dst_piece() != no_piece_type ? tt::Transposition::DS_LATE_PRECAP
