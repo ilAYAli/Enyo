@@ -198,6 +198,19 @@ public:
     int iir_cut_depth = 8;
     int lmr_hist_div = 6706;
     int hist_bonus_cap = 1762;
+    // hist_malus_lin 1: quiet malus min(mult * depth - sub, cap) * 1159/1024, decaying by
+    // 921/1024 per earlier quiet (Stockfish's values x 2.28 for Enyo's 16384 range).
+    // hist_bonus_lin 1: quiet bonus min(mult * depth - sub, cap) + tt * (best move = TT move)
+    // (Stockfish's values x 2.28).
+    int hist_bonus_lin = 0;
+    int hist_bonus_mult = 303;
+    int hist_bonus_sub = 185;
+    int hist_bonus_lin_cap = 3390;
+    int hist_bonus_tt = 830;
+    int hist_malus_lin = 0;
+    int hist_malus_mult = 2207;
+    int hist_malus_sub = 536;
+    int hist_malus_cap = 5117;
     // Optional non-PV TT cutoff refinements, off by default:
     // tt_cut_depth_slack: an upper bound at or below beta may be that many
     // plies shallower; tt_cut_rule50: no TT cutoff once the halfmove clock
@@ -419,6 +432,15 @@ public:
             concat("iir_cut_depth", "spin", iir_cut_depth, int(2), int(20)) +
             concat("lmr_hist_div", "spin", lmr_hist_div, int(1024), int(65536)) +
             concat("hist_bonus_cap", "spin", hist_bonus_cap, int(256), int(8192)) +
+            concat("hist_bonus_lin", "spin", hist_bonus_lin, int(0), int(1)) +
+            concat("hist_bonus_mult", "spin", hist_bonus_mult, int(0), int(4000)) +
+            concat("hist_bonus_sub", "spin", hist_bonus_sub, int(0), int(4000)) +
+            concat("hist_bonus_lin_cap", "spin", hist_bonus_lin_cap, int(0), int(16384)) +
+            concat("hist_bonus_tt", "spin", hist_bonus_tt, int(0), int(4000)) +
+            concat("hist_malus_lin", "spin", hist_malus_lin, int(0), int(1)) +
+            concat("hist_malus_mult", "spin", hist_malus_mult, int(0), int(8000)) +
+            concat("hist_malus_sub", "spin", hist_malus_sub, int(0), int(4000)) +
+            concat("hist_malus_cap", "spin", hist_malus_cap, int(0), int(16384)) +
             concat("hist_bonus_scale", "spin", hist_bonus_scale, int(4), int(128)) +
             concat("asp_delta", "spin", asp_delta, int(4), int(100)) +
             concat("asp_depth", "spin", asp_depth, int(1), int(12)) +
@@ -635,6 +657,24 @@ public:
             lmr_hist_div = std::max(1024, std::stoi(value));
         else if (lc == "hist_bonus_cap")
             hist_bonus_cap = std::max(256, std::stoi(value));
+        else if (lc == "hist_bonus_lin")
+            hist_bonus_lin = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "hist_bonus_mult")
+            hist_bonus_mult = std::clamp(std::stoi(value), 0, 4000);
+        else if (lc == "hist_bonus_sub")
+            hist_bonus_sub = std::clamp(std::stoi(value), 0, 4000);
+        else if (lc == "hist_bonus_lin_cap")
+            hist_bonus_lin_cap = std::clamp(std::stoi(value), 0, 16384);
+        else if (lc == "hist_bonus_tt")
+            hist_bonus_tt = std::clamp(std::stoi(value), 0, 4000);
+        else if (lc == "hist_malus_lin")
+            hist_malus_lin = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "hist_malus_mult")
+            hist_malus_mult = std::clamp(std::stoi(value), 0, 8000);
+        else if (lc == "hist_malus_sub")
+            hist_malus_sub = std::clamp(std::stoi(value), 0, 4000);
+        else if (lc == "hist_malus_cap")
+            hist_malus_cap = std::clamp(std::stoi(value), 0, 16384);
         else if (lc == "hist_bonus_scale")
             hist_bonus_scale = std::max(4, std::stoi(value));
         else if (lc == "asp_delta")

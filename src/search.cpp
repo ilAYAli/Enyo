@@ -1757,6 +1757,12 @@ moves_loop:
                     const int bonus = std::min(
                         cfgmgr.hist_bonus_cap,
                         depth * depth * cfgmgr.hist_bonus_scale);
+                    // UCI hist_bonus_lin: quiet bonus in Stockfish's shape, linear in depth
+                    // plus a TT-move term (Stockfish's values x 2.28); default the d^2 bonus.
+                    const int qbonus = cfgmgr.hist_bonus_lin
+                        ? std::min(cfgmgr.hist_bonus_mult * depth - cfgmgr.hist_bonus_sub, cfgmgr.hist_bonus_lin_cap)
+                              + cfgmgr.hist_bonus_tt * (tt_move && move == tt_move)
+                        : bonus;
                     if (is_quiet) {
                         if (move != ss->killers[0]) {
                             ss->killers[1] = ss->killers[0];
@@ -1767,7 +1773,7 @@ moves_loop:
                             worker.countermove[Us][prev_move.src_sq()][prev_move.dst_sq()] = move;
                         }
 
-                        update_history_score(worker.history[Us][move.src_sq()][move.dst_sq()], bonus);
+                        update_history_score(worker.history[Us][move.src_sq()][move.dst_sq()], qbonus);
 
                         Worker::CmhPieceTable * cmh_update = prev_move
                             ? &worker.cmh[Us][static_cast<size_t>(prev_move.src_piece())][prev_move.dst_sq()]
@@ -1775,7 +1781,7 @@ moves_loop:
                         if (cmh_update) {
                             update_history_score(
                                 (*cmh_update)[static_cast<size_t>(move.src_piece())][move.dst_sq()],
-                                bonus);
+                                qbonus);
                         }
 
                         Worker::CmhPieceTable * fmh_update = followup_move
@@ -1784,37 +1790,46 @@ moves_loop:
                         if (fmh_update) {
                             update_history_score(
                                 (*fmh_update)[static_cast<size_t>(move.src_piece())][move.dst_sq()],
-                                bonus);
+                                qbonus);
                         }
 
                         for (int k = 0; k < 3; k++) {
                             if (deep.slice[k]) {
                                 auto & entry = const_cast<Worker::CmhPieceTable &>(*deep.slice[k])
                                     [static_cast<size_t>(move.src_piece())][move.dst_sq()];
-                                update_history_score(entry, bonus);
+                                update_history_score(entry, qbonus);
                             }
                         }
 
+                        // Malus for the quiets tried before the cutoff move. Default: half the
+                        // bonus. UCI hist_malus_lin: Stockfish's shape, linear in depth and much
+                        // larger than the bonus, decaying by 921/1024 per earlier quiet.
+                        int malus = cfgmgr.hist_malus_lin
+                            ? std::min(cfgmgr.hist_malus_mult * depth - cfgmgr.hist_malus_sub, cfgmgr.hist_malus_cap)
+                                  * 1159 / 1024
+                            : bonus / 2;
                         for (int i = 0; i < ss->move_count - 1; ++i) {
                             const auto prev = mp[static_cast<size_t>(i)];
                             if (prev.dst_piece() == no_piece_type && prev.flags() != Move::Flags::promote) {
+                                if (cfgmgr.hist_malus_lin)
+                                    malus = malus * 921 / 1024;
                                 for (int k = 0; k < 3; k++) {
                                     if (deep.slice[k]) {
                                         auto & entry = const_cast<Worker::CmhPieceTable &>(*deep.slice[k])
                                             [static_cast<size_t>(prev.src_piece())][prev.dst_sq()];
-                                        update_history_score(entry, -bonus / 2);
+                                        update_history_score(entry, -malus);
                                     }
                                 }
-                                update_history_score(worker.history[Us][prev.src_sq()][prev.dst_sq()], -bonus / 2);
+                                update_history_score(worker.history[Us][prev.src_sq()][prev.dst_sq()], -malus);
                                 if (cmh_update) {
                                     update_history_score(
                                         (*cmh_update)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()],
-                                        -bonus / 2);
+                                        -malus);
                                 }
                                 if (fmh_update) {
                                     update_history_score(
                                         (*fmh_update)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()],
-                                        -bonus / 2);
+                                        -malus);
                                 }
                             }
                         }
