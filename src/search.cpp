@@ -1150,6 +1150,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         && depth < cfgmgr.rfp_depth
         && std::abs(static_cast<int>(beta)) < rfp_score_limit
         && std::abs(static_cast<int>(ss->eval)) < rfp_score_limit
+        && !(cfgmgr.rfp_skip_ttpv && ss->ttPv)
         && !(cfgmgr.rfp_skip_tt_quiet && tt_move && tt_move.dst_piece() == no_piece_type)
         && ((ss->eval >= beta ? tt::ttable.ds(tt::Transposition::DS_RFPE, depth) : void()), true)
         && ss->eval - rfp_margin(depth, ss->tthit) + cfgmgr.rfp_improving * improving >= beta) {

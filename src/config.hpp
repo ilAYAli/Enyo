@@ -141,6 +141,8 @@ public:
     int rfp_beta_weight = 512;
     // rfp_skip_tt_quiet: no RFP when the TT move is quiet (Stockfish Step 9).
     int rfp_skip_tt_quiet = 1;
+    // rfp_skip_ttpv 1: no RFP at ttPv nodes (Stockfish Step 9).
+    int rfp_skip_ttpv = 0;
     // improving_static 1: `improving` from static evals (Stockfish) instead of TT-adjusted evals.
     int improving_static = 1;
     int nmp_base = 7;
@@ -431,6 +433,7 @@ public:
             concat("rfp_no_tt", "spin", rfp_no_tt, int(-40), int(100)) +
             concat("rfp_beta_weight", "spin", rfp_beta_weight, int(0), int(1024)) +
             concat("rfp_skip_tt_quiet", "spin", rfp_skip_tt_quiet, int(0), int(1)) +
+            concat("rfp_skip_ttpv", "spin", rfp_skip_ttpv, int(0), int(1)) +
             concat("improving_static", "spin", improving_static, int(0), int(1)) +
             concat("nmp_base", "spin", nmp_base, int(1), int(10)) +
             concat("nmp_depth_div", "spin", nmp_depth_div, int(1), int(20)) +
@@ -643,6 +646,8 @@ public:
             rfp_beta_weight = std::clamp(std::stoi(value), 0, 1024);
         else if (lc == "rfp_skip_tt_quiet")
             rfp_skip_tt_quiet = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "rfp_skip_ttpv")
+            rfp_skip_ttpv = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "improving_static")
             improving_static = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "nmp_base")
