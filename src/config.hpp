@@ -273,6 +273,11 @@ public:
     int ord_check = 16000;
     int ord_cap_victim = 16;
     int ord_bad_quiet = 0;
+    // ord_killer_band 0: killers / counter move as quiets plus ord_killer_bonus /
+    // ord_counter_bonus instead of fixed bands (1, default).
+    int ord_killer_band = 1;
+    int ord_killer_bonus = 8000;
+    int ord_counter_bonus = 4000;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
     int hist_bonus_scale = 33;
@@ -411,6 +416,9 @@ public:
             concat("ord_check", "spin", ord_check, int(0), int(64000)) +
             concat("ord_cap_victim", "spin", ord_cap_victim, int(0), int(64)) +
             concat("ord_bad_quiet", "spin", ord_bad_quiet, int(0), int(64000)) +
+            concat("ord_killer_band", "spin", ord_killer_band, int(0), int(1)) +
+            concat("ord_killer_bonus", "spin", ord_killer_bonus, int(0), int(64000)) +
+            concat("ord_counter_bonus", "spin", ord_counter_bonus, int(0), int(64000)) +
             concat("cont_hist_ply4", "spin", cont_hist_ply4, int(0), int(4)) +
             concat("cont_hist_ply6", "spin", cont_hist_ply6, int(0), int(4)) +
             concat("rfp_margin", "spin", rfp_margin, int(1), int(300)) +
@@ -562,6 +570,12 @@ public:
             ord_cap_victim = std::clamp(std::stoi(value), 0, 64);
         else if (lc == "ord_bad_quiet")
             ord_bad_quiet = std::clamp(std::stoi(value), 0, 64000);
+        else if (lc == "ord_killer_band")
+            ord_killer_band = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "ord_killer_bonus")
+            ord_killer_bonus = std::clamp(std::stoi(value), 0, 64000);
+        else if (lc == "ord_counter_bonus")
+            ord_counter_bonus = std::clamp(std::stoi(value), 0, 64000);
         else if (lc == "cont_hist_ply4")
             cont_hist_ply4 = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "cont_hist_ply6")
