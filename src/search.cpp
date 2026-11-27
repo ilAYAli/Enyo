@@ -1740,6 +1740,18 @@ moves_loop:
                     tt::ttable.fh1 += ss->move_count == 1;
                     tt::ttable.fhidx += static_cast<uint64_t>(ss->move_count);
                     tt::ttable.ds(tt::Transposition::DS_FH, depth);
+                    // UCI hist_prior_refute: the opponent's early quiet move (tried first,
+                    // or right after its TT move) was refuted: malus to its continuation entry.
+                    if (cfgmgr.hist_prior_refute && prev_move
+                        && prev_move.dst_piece() == no_piece_type && prev_move.flags() != Move::Flags::promote
+                        && (ss - 1)->move_count == 1 + static_cast<int>((ss - 1)->tthit)) {
+                        if (const Move m2 = (ss - 2)->move)
+                            update_history_score(
+                                worker.cmh[Them][static_cast<size_t>(m2.src_piece())][m2.dst_sq()]
+                                    [static_cast<size_t>(prev_move.src_piece())][prev_move.dst_sq()],
+                                -std::min(cfgmgr.hist_bonus_cap, depth * depth * cfgmgr.hist_bonus_scale)
+                                    * cfgmgr.hist_prior_refute / 100);
+                    }
                     tt::ttable.ds((ss->move_count == 1 ? tt::Transposition::DS_FC_TT : tt::Transposition::DS_LC_TT)
                                   + move_kind, depth);
                     if (tt_move && move == tt_move)
@@ -1884,6 +1896,23 @@ moves_loop:
     // results (excluded_move set) stay out of the table entirely.
     if (tt_move && best_move == tt_move)
         tt::ttable.ttmove_best++;
+    // UCI hist_prior_fl: this node failed low, so the opponent's quiet move that led
+    // here was good for them: bonus to it in their main and continuation histories
+    // (Stockfish's "prior quiet countermove that caused the fail low").
+    if (cfgmgr.hist_prior_fl && !best_move && ss->excluded_move == Move{}
+        && !thread::pool.stop.load(std::memory_order_relaxed)
+        && prev_move && prev_move.dst_piece() == no_piece_type && prev_move.flags() != Move::Flags::promote) {
+        const int fl_bonus = std::min(cfgmgr.hist_bonus_cap, depth * depth * cfgmgr.hist_bonus_scale)
+            * cfgmgr.hist_prior_fl / 100;
+        const auto pp = static_cast<size_t>(prev_move.src_piece());
+        update_history_score(worker.history[Them][prev_move.src_sq()][prev_move.dst_sq()], fl_bonus);
+        if (const Move m2 = (ss - 2)->move)
+            update_history_score(worker.cmh[Them][static_cast<size_t>(m2.src_piece())][m2.dst_sq()]
+                                 [pp][prev_move.dst_sq()], fl_bonus);
+        if (const Move m3 = (ss - 3)->move)
+            update_history_score(worker.fmh[Them][static_cast<size_t>(m3.src_piece())][m3.dst_sq()]
+                                 [pp][prev_move.dst_sq()], fl_bonus);
+    }
     if (!thread::pool.stop.load(std::memory_order_relaxed)
         && ss->excluded_move == Move{}) {
         tt::ttable.store(

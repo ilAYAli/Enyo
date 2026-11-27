@@ -207,6 +207,11 @@ public:
     int hist_bonus_sub = 185;
     int hist_bonus_lin_cap = 3390;
     int hist_bonus_tt = 830;
+    // hist_prior_fl: on a fail-low, bonus (this % of the cutoff bonus) to the opponent's
+    // quiet move that led here; hist_prior_refute: malus (this %) to the opponent's
+    // continuation entry when its first quiet move is refuted. 0 = off.
+    int hist_prior_fl = 0;
+    int hist_prior_refute = 0;
     int hist_malus_lin = 0;
     int hist_malus_mult = 2207;
     int hist_malus_sub = 536;
@@ -437,6 +442,8 @@ public:
             concat("hist_bonus_sub", "spin", hist_bonus_sub, int(0), int(4000)) +
             concat("hist_bonus_lin_cap", "spin", hist_bonus_lin_cap, int(0), int(16384)) +
             concat("hist_bonus_tt", "spin", hist_bonus_tt, int(0), int(4000)) +
+            concat("hist_prior_fl", "spin", hist_prior_fl, int(0), int(400)) +
+            concat("hist_prior_refute", "spin", hist_prior_refute, int(0), int(400)) +
             concat("hist_malus_lin", "spin", hist_malus_lin, int(0), int(1)) +
             concat("hist_malus_mult", "spin", hist_malus_mult, int(0), int(8000)) +
             concat("hist_malus_sub", "spin", hist_malus_sub, int(0), int(4000)) +
@@ -667,6 +674,10 @@ public:
             hist_bonus_lin_cap = std::clamp(std::stoi(value), 0, 16384);
         else if (lc == "hist_bonus_tt")
             hist_bonus_tt = std::clamp(std::stoi(value), 0, 4000);
+        else if (lc == "hist_prior_fl")
+            hist_prior_fl = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "hist_prior_refute")
+            hist_prior_refute = std::clamp(std::stoi(value), 0, 400);
         else if (lc == "hist_malus_lin")
             hist_malus_lin = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "hist_malus_mult")
