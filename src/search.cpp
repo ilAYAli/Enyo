@@ -1305,6 +1305,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     }
 
 moves_loop:
+    tt::ttable.ds(tt::Transposition::DS_LOOP, depth);
+    if (ss->tthit)
+        tt::ttable.ds(tt::Transposition::DS_LOOP_HIT, depth);
+    if (tt_move)
+        tt::ttable.ds(tt::Transposition::DS_LOOP_TTM, depth);
     Movelist lm;
     if constexpr (NT == NodeType::Root) {
         if (!si.searchmoves.empty())
@@ -2594,7 +2599,7 @@ void search_position(Worker & worker)
                 t.nodes, t.qnodes, t.fh, t.fh1, t.fhidx, t.qfh, t.qfh1);
             static constexpr const char * ds_names[] = {"n", "q", "rfp", "razor", "nmp", "probcut", "fut",
                 "cfut", "lmp", "see", "hist", "lmr", "rfpe", "imp", "ev", "fh", "fh1", "fhidx", "qfh", "qfhidx", "ttm", "ttmcut",
-                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq"};
+                "ftt", "fcap", "fq", "fctt", "fccap", "fcq", "lctt", "lccap", "lcq", "loop", "loophit", "loopttm"};
             static constexpr const char * ds_buckets[] = {"b1", "b2", "b3", "b4", "b5", "b6", "b9"};
             std::string ds = "info string depthstats";
             for (int c = 0; c < tt::Transposition::DS_NB; ++c)
