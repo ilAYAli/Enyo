@@ -1,0 +1,52 @@
+# SPSA parameter list: name, default, min, max, c_end, r_end
+#   c_end: final perturbation size (knob units)
+#   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
+# Defaults must match src/search_params.hpp.
+qs_futility_base,        306,     0,   1000,   18,   0.03
+qs_see_margin,            74,     0,    400,    4,   0.03
+razor_mult,              482,   100,   1500,   29,   0.03
+rfp_mult_base,            45,    10,    100,    3,   0.03
+rfp_mult_cap,             85,    30,    200,    5,   0.03
+rfp_tt_miss,              20,     0,     60,    1,   0.03
+rfp_improving,          2789,     0,   6000,  167,   0.03
+rfp_worsening,           335,     0,   1500,   20,   0.03
+rfp_beta_weight,         661,   256,    900,   40,   0.03
+nmp_depth_mult,           13,     0,     50,    1,   0.03
+nmp_improving,            47,     0,    200,    3,   0.03
+nmp_base,                365,     0,   1000,   22,   0.03
+nmp_r_base,                7,     3,     12,    1,   0.03
+nmp_r_div,                 3,     1,      8,    1,   0.03
+probcut_margin,          241,    50,    600,   14,   0.03
+probcut_improving,        64,     0,    200,    4,   0.03
+probcut_tt_margin,       428,   100,   1000,   26,   0.03
+fut_cap_base,            234,     0,    800,   14,   0.03
+fut_cap_mult,            247,    50,    600,   15,   0.03
+fut_cap_hist,            134,     0,    400,    8,   0.03
+see_cap_mult,            177,    50,    400,   11,   0.03
+see_cap_hist,             34,     0,    100,    2,   0.03
+hist_prune,             4136,  1000,  10000,  248,   0.03
+hist_main_mult,           69,    16,    128,    4,   0.03
+fut_mult,                119,    30,    300,    7,   0.03
+fut_above_alpha,          90,     0,    300,    5,   0.03
+fut_base,                164,     0,    500,   10,   0.03
+see_quiet_mult,           23,     5,     60,    1,   0.03
+se_margin_base,           59,    20,    150,    4,   0.03
+se_margin_ttpv,           66,     0,    200,    4,   0.03
+se_double_pv,            204,     0,    500,   12,   0.03
+se_double_quiet,         152,     0,    400,    9,   0.03
+se_triple_base,           70,     0,    300,    4,   0.03
+se_triple_pv,            279,     0,    600,   17,   0.03
+se_triple_quiet,         188,     0,    500,   11,   0.03
+lmr_ttpv,               3023,     0,   6000,  181,   0.03
+lmr_ttpv_pv,            1004,     0,   3000,   60,   0.03
+lmr_base,                697,     0,   2000,   42,   0.03
+lmr_move_count,           65,     0,    200,    4,   0.03
+lmr_cut,                4026,     0,   8000,  242,   0.03
+lmr_cut_no_tt,           933,     0,   3000,   56,   0.03
+lmr_tt_capture,         1079,     0,   3000,   65,   0.03
+lmr_cutoff,              264,     0,   1500,   16,   0.03
+lmr_cutoff_cnt,         1095,     0,   3000,   66,   0.03
+lmr_all_node,           1138,     0,   3000,   68,   0.03
+lmr_tt_move,            2179,     0,   5000,  131,   0.03
+lmr_stat_div,            439,   100,   1000,   26,   0.03
+lmr_deeper_margin,        53,     0,    200,    3,   0.03
