@@ -116,7 +116,21 @@ verify_nodes() {
     fi
 }
 
-build_pgo
+# PGO trains on bench, which does not represent game searches well enough on
+# Linux: there the plain build was 5-15% faster on 5 of 6 hosts (2026-11-28),
+# while on macOS PGO still gained 2-9%.
+build_plain() {
+    rm -rf build
+    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=off "${CMAKE_COMPILER_ARGS[@]}"
+    cmake --build build -j "$JOBS" --target enyo
+    TRAIN_NODES=$(bench_nodes ./build/enyo)
+}
+
+if [[ "$(uname)" == "Darwin" ]]; then
+    build_pgo
+else
+    build_plain
+fi
 verify_nodes
 
 mkdir -p "$ENGINES_DIR"
