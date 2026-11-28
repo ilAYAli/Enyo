@@ -660,6 +660,65 @@ inline HV make_hv(const Ctx & c, const Stack * ss, Color us, const NodeInfo & ni
     return hv;
 }
 
+// Most nodes are decided by the TT move or a capture, so a quiet TT move is
+// checked on its own instead of generating every quiet to look it up. It
+// accepts exactly the moves the generator produces: same encoding, reachable,
+// and not leaving the king attacked. Only for positions not in check.
+template <Color Us>
+bool quiet_move_legal(const Board & b, Move m)
+{
+    constexpr Color Them = ~Us;
+    const square_t from = m.src_sq(), to = m.dst_sq();
+    const PieceType pt = m.src_piece();
+    if (pt < pawn || pt > king || !((b.pt_bb[Us][pt] >> from) & 1) || m != Move{from, Us, pt, to})
+        return false;
+    const bitboard_t occ = b.color_bb[white] | b.color_bb[black];
+    const bitboard_t to_bb = bitboard_t{1} << to;
+    if (occ & to_bb)
+        return false;
+    bitboard_t reach = 0;
+    switch (pt) {
+        case pawn: {
+            constexpr int up = Us == white ? 8 : -8;
+            constexpr int last_rank = Us == white ? 7 : 0;
+            constexpr int start_rank = Us == white ? 1 : 6;
+            if (to / 8 == last_rank)
+                return false;
+            const int one = from + up;
+            if (one >= 0 && one < 64 && !((occ >> one) & 1)) {
+                reach |= bitboard_t{1} << one;
+                if (from / 8 == start_rank && !((occ >> (one + up)) & 1))
+                    reach |= bitboard_t{1} << (one + up);
+            }
+            break;
+        }
+        case knight: reach = knight_attack_table[from]; break;
+        case bishop: reach = get_bishop_attacks(from, occ); break;
+        case rook:   reach = get_rook_attacks(from, occ); break;
+        case queen:  reach = get_bishop_attacks(from, occ) | get_rook_attacks(from, occ); break;
+        default:     reach = king_attack_table[from]; break;
+    }
+    if (!(reach & to_bb))
+        return false;
+    const bitboard_t after = (occ & ~(bitboard_t{1} << from)) | to_bb;
+    const square_t ksq = pt == king ? to : static_cast<square_t>(lsb(b.pt_bb[Us][king]));
+    const bitboard_t attackers =
+          (pawn_attack_table[Them][ksq] & b.pt_bb[Them][pawn])
+        | (knight_attack_table[ksq] & b.pt_bb[Them][knight])
+        | (king_attack_table[ksq] & b.pt_bb[Them][king])
+        | (get_bishop_attacks(ksq, after) & (b.pt_bb[Them][bishop] | b.pt_bb[Them][queen]))
+        | (get_rook_attacks(ksq, after) & (b.pt_bb[Them][rook] | b.pt_bb[Them][queen]));
+    return !attackers;
+}
+
+template <Color Us>
+bool listed(Board & b, Move m)
+{
+    Movelist all;
+    generate_legal_moves<Us>(b, all);
+    return std::ranges::find(all, m) != all.end();
+}
+
 // ------------------------------------------------------------ MovePicker --
 // Move buffers come from a LIFO arena in SearchState (search frames stay small:
 // Enyo's search threads run on the default 512 KB stack).
@@ -679,16 +738,18 @@ public:
     {
         acquire();
         Movelist legal;
-        if (in_check || depth > 0)
+        if (in_check)
             generate_legal_moves<Us>(c.b, legal);
         else
             generate_legal_tactical_moves<Us>(c.b, legal);
-        bool tt_ok = ttm && std::ranges::find(legal, ttm) != legal.end();
-        if (ttm && !tt_ok && !in_check && depth <= 0 && !capture_stage(ttm) && !is_promotion(ttm)) {
-            // A quiet TT move in qsearch: pseudo_legal() needs the full list.
-            Movelist all;
-            generate_legal_moves<Us>(c.b, all);
-            tt_ok = std::ranges::find(all, ttm) != all.end();
+        bool tt_ok = false;
+        if (ttm) {
+            if (in_check || capture_stage(ttm) || is_promotion(ttm))
+                tt_ok = std::ranges::find(legal, ttm) != legal.end();
+            else if (ttm.flags() == Move::Flags::castle)
+                tt_ok = listed<Us>(c.b, ttm);
+            else
+                tt_ok = quiet_move_legal<Us>(c.b, ttm);
         }
         if (in_check) {
             for (const Move m : legal)
@@ -700,10 +761,6 @@ public:
                 if (capture_stage(m))
                     moves[n_all++] = {m, 0};
             n_capt = n_all;
-            if (depth > 0)
-                for (const Move m : legal)
-                    if (!capture_stage(m))
-                        moves[n_all++] = {m, 0};
             stage = (depth > 0 ? main_tt : qsearch_tt) + !tt_ok;
         }
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
@@ -766,6 +823,11 @@ public:
 
             case quiet_init:
                 if (!skip_quiets) {
+                    Movelist all;
+                    generate_legal_moves<Us>(c.b, all);
+                    for (const Move m : all)
+                        if (!capture_stage(m))
+                            moves[n_all++] = {m, 0};
                     canonical_order<Us>(moves + n_capt, moves + n_all);
                     end_cur = end_generated = score_quiets();
                     partial_insertion_sort(cur, end_cur, -3560 * depth);
