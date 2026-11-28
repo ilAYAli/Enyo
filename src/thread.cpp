@@ -39,23 +39,6 @@ void Worker::start()
 namespace thread {
 Pool pool;
 
-namespace {
-
-// Persisted statistics carry over between moves at half strength so a
-// fresh search outweighs scores saturated many moves ago; the gravity
-// in update_history_score only corrects entries the new search touches.
-template <typename T>
-void halve_scores(T & value)
-{
-    if constexpr (std::is_same_v<T, int16_t>)
-        value = static_cast<int16_t>(value / 2);
-    else
-        for (auto & element : value)
-            halve_scores(element);
-}
-
-}
-
 uint64_t Pool::get_nps() const
 {
     using namespace std::chrono;
@@ -91,36 +74,14 @@ uint64_t Pool::wait_and_get_nodes()
         }
     });
     const uint64_t nodes = pool_.empty() ? 0 : get_nodes();
-    save_stats();
     pool_.clear();
     threads_.clear();
     return nodes;
 }
 
-void Pool::save_stats()
-{
-    for (const auto & worker : pool_) {
-        const auto id = static_cast<size_t>(worker->id);
-        if (saved_stats_.size() <= id)
-            saved_stats_.resize(id + 1);
-        if (!saved_stats_[id])
-            saved_stats_[id] = std::make_unique<WorkerStats>();
-        saved_stats_[id]->history = worker->history;
-        saved_stats_[id]->capture_history = worker->capture_history;
-        saved_stats_[id]->countermove = worker->countermove;
-        saved_stats_[id]->cmh = worker->cmh;
-        saved_stats_[id]->fmh = worker->fmh;
-        saved_stats_[id]->pawn_corr_history = worker->pawn_corr_history;
-        saved_stats_[id]->nonpawn_corr_history = worker->nonpawn_corr_history;
-        saved_stats_[id]->cont_corr_history = worker->cont_corr_history;
-        if (worker->pawn_history)
-            saved_stats_[id]->pawn_history = std::move(worker->pawn_history);
-    }
-}
-
 void Pool::reset_saved_stats()
 {
-    saved_stats_.clear();
+    enyo::clear_search_states();
 }
 
 void Pool::kill()
@@ -133,16 +94,12 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
 {
     assert(threads_.empty());
 
-    if (cfgmgr.lmr_dirty)
-        init_search();
-
     stop = false;
     pool_.clear();
     threads_.clear();
 
     tt::ttable.disabled = cfgmgr.tt_off != 0;
     tt::ttable.replace_same_key_only = cfgmgr.tt_replace_fix != 0;
-    tt::ttable.ds_on = cfgmgr.tt_stats != 0;
     tt::ttable.prepare();
 
     pool_.reserve(num_threads);
@@ -151,33 +108,6 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
     // init pool:
     for (int i = 0; i < num_threads; ++i) {
         auto worker = std::make_unique<enyo::Worker>(si, i);
-        if (static_cast<size_t>(i) < saved_stats_.size() && saved_stats_[static_cast<size_t>(i)]) {
-            const auto & saved = *saved_stats_[static_cast<size_t>(i)];
-            worker->history = saved.history;
-            worker->capture_history = saved.capture_history;
-            worker->countermove = saved.countermove;
-            worker->cmh = saved.cmh;
-            worker->fmh = saved.fmh;
-            worker->pawn_corr_history = saved.pawn_corr_history;
-            worker->nonpawn_corr_history = saved.nonpawn_corr_history;
-            worker->cont_corr_history = saved.cont_corr_history;
-            halve_scores(worker->history);
-            halve_scores(worker->capture_history);
-            halve_scores(worker->cmh);
-            halve_scores(worker->fmh);
-            halve_scores(worker->pawn_corr_history);
-            halve_scores(worker->nonpawn_corr_history);
-            halve_scores(worker->cont_corr_history);
-        }
-        if (cfgmgr.hist_pawn) {
-            auto * saved = static_cast<size_t>(i) < saved_stats_.size() ? saved_stats_[static_cast<size_t>(i)].get() : nullptr;
-            if (saved && saved->pawn_history) {
-                worker->pawn_history = std::move(saved->pawn_history);
-                halve_scores(*worker->pawn_history);
-            } else {
-                worker->pawn_history = std::make_unique<Worker::PawnHistoryTable>();
-            }
-        }
         pool_.emplace_back(std::move(worker));
     }
 

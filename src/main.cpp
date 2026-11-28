@@ -322,7 +322,6 @@ int main(int argc, char **argv)
             return 1;
         }
 
-        init_search();
         const int benchmark_depth = depth > 0 ? depth : default_benchmark_depth;
         const auto result = run_search_benchmark(uci, benchmark_depth);
         std::print("Benchmark depth: {}\n", benchmark_depth);
@@ -354,7 +353,6 @@ int main(int argc, char **argv)
     if (!net_file.empty())
         uci(std::format("setoption name nnue_file value {}", net_file));
 
-    init_search();
 
     read_input_from_stdin(uci);
 

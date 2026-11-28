@@ -219,6 +219,86 @@ public:
         entry.key = poskey ^ data;
     }
 
+    // ---- Search interface ----
+    // Depth -3 marks an unused slot. The static eval is not stored (no room in
+    // the entry); the search recomputes it.
+    struct Probe {
+        enyo::Move move {};
+        int value = enyo::Value::none;
+        int depth = -3;
+        int bound = 0;
+        bool is_pv = false;
+    };
+    static constexpr int bound_from_flag(int enyo_bound) {
+        return enyo_bound == LowerBound ? 2 : enyo_bound == UpperBound ? 1 : enyo_bound;
+    }
+    static constexpr int flag_from_bound(int bound_code) {
+        return bound_code == 2 ? LowerBound : bound_code == 1 ? UpperBound : bound_code;
+    }
+
+    bool read(uint64_t poskey, Probe & out) const {
+        out = Probe{};
+        if (disabled)
+            return false;
+        const auto & entry = hash_table[poskey & bucket_mask];
+        const auto data = entry.data;
+        if (data == 0 || (entry.key ^ data) != poskey)
+            return false;
+        const auto he = unpack_entry(data);
+        if (he.depth <= -3)
+            return false;
+        out.move = he.move;
+        out.value = static_cast<int>(he.value);
+        out.depth = he.depth;
+        out.bound = bound_from_flag(bound_of(he.flag));
+        out.is_pv = was_pv_of(he.flag);
+        return true;
+    }
+
+    void write(uint64_t poskey, int value, bool pv, int bound_code, int depth, enyo::Move move) {
+        if (disabled)
+            return;
+        auto & entry = hash_table[poskey & bucket_mask];
+        const auto previous_data = entry.data;
+        const bool same_key = previous_data != 0 && (entry.key ^ previous_data) == poskey;
+        const HashEntry old = previous_data ? unpack_entry(previous_data) : HashEntry{Move{}, Value::none, 0, -3};
+        const int old_depth = same_key ? old.depth : -3;
+        // Preserve the old move if we don't have a new one.
+        Move new_move = (move || !same_key) ? move : old.move;
+        const bool old_age = previous_data == 0 || unpack_age(previous_data) != (current_age & age_mask);
+        uint64_t data;
+        if (bound_code == 3 || !same_key || depth + 3 + 2 * pv > old_depth + 3 - 4 || old_age) {
+            const int packed_flag = flag_from_bound(bound_code) | (pv ? was_pv_bit : 0);
+            data = pack_entry(new_move, static_cast<Value>(value), packed_flag, depth, current_age);
+        } else {
+            int d = old.depth;
+            const int ov = static_cast<int>(old.value);
+            if (d >= 5 && bound_of(old.flag) != ExactBound
+                && std::abs(ov) < Value::infinite && std::abs(ov) >= Value::mate_in_max_ply - 1 - MAX_PLY)
+                d = std::max(d - 1, -3);
+            data = pack_entry(new_move, old.value, old.flag, d, unpack_age(previous_data));
+        }
+        if (previous_data == 0)
+            new_write++;
+        else
+            over_write++;
+        entry.data = data;
+        entry.key = poskey ^ data;
+    }
+
+    void penalize(uint64_t poskey) {
+        if (disabled)
+            return;
+        auto & entry = hash_table[poskey & bucket_mask];
+        const auto data = entry.data;
+        if (data == 0 || (entry.key ^ data) != poskey)
+            return;
+        const auto he = unpack_entry(data);
+        const auto nd = pack_entry(he.move, he.value, he.flag, std::max(he.depth - 1, -3), unpack_age(data));
+        entry.data = nd;
+        entry.key = poskey ^ nd;
+    }
+
     void prefetch(uint64_t poskey) const {
 #if defined(__INTEL_COMPILER) || defined(_MSC_VER)
         _mm_prefetch(reinterpret_cast<const char*>(&hash_table[poskey & bucket_mask]), _MM_HINT_T0);
@@ -299,7 +379,7 @@ public:
     // Search-shape counters (tt_stats): node calls and move-loop beta cutoffs.
     uint64_t nodes {}, qnodes {}, fh {}, fh1 {}, fhidx {}, qfh {}, qfh1 {};
     // Per-depth counters (tt_stats), the same set and buckets (1,2,3,4,5,6-8,9+) as the
-    // Stockfish switch build: n q rfp razor nmp probcut fut cfut lmp see hist lmr, plus
+    // Switch build: n q rfp razor nmp probcut fut cfut lmp see hist lmr, plus
     // rfpe (reached the RFP test), imp (improving), ev (nodes with a static eval).
     enum { DS_N, DS_Q, DS_RFP, DS_RAZOR, DS_NMP, DS_PROBCUT, DS_FUT, DS_CFUT, DS_LMP, DS_SEE,
            DS_HIST, DS_LMR, DS_RFPE, DS_IMP, DS_EV, DS_FH, DS_FH1, DS_FHIDX, DS_QFH, DS_QFHIDX, DS_TTM, DS_TTMCUT,

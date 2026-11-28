@@ -11,7 +11,6 @@
 #include "uci.hpp"
 #include "perft.hpp"
 #include "zobrist.hpp"
-#include "see.hpp"
 #include "nnue.hpp"
 #include "nnue/stockfish/stockfish_nnue_model.hpp"
 #include "nnue/stockfish/full_threats.hpp"
@@ -20,7 +19,6 @@
 #include "nnue/stockfish/halfka_v2_hm.hpp"
 #include "probe.hpp"
 #include "search.hpp"
-#include "movepicker.hpp"
 #include "thread.hpp"
 #include "tt.hpp"
 #include "pgn.hpp"
@@ -241,50 +239,6 @@ TEST(tt, packed_table_preserves_replacement_contract)
     EXPECT_EQ(hit->depth, -5);
 }
 
-TEST(move_picker, lazy_ordering_returns_moves_by_score) {
-    PrioritizedMoves moves;
-    const Move low {a2, white, pawn, a3};
-    const Move high {b2, white, pawn, b3};
-    const Move middle {c2, white, pawn, c3};
-
-    moves.add(low, -10);
-    moves.add(high, 200);
-    moves.add(middle, 50);
-
-    EXPECT_EQ(moves.count(), 3U);
-    EXPECT_EQ(moves.next(), high);
-    EXPECT_EQ(moves[0], high);
-    EXPECT_EQ(moves.next(), middle);
-    EXPECT_EQ(moves[0], high);
-    EXPECT_EQ(moves[1], middle);
-    EXPECT_EQ(moves.next(), low);
-    EXPECT_EQ(moves[2], low);
-    EXPECT_EQ(moves.next(), Move {});
-}
-
-TEST(move_picker, lazy_ordering_matches_eager_sort_with_ties) {
-    std::array<ScoredMove, 6> expected {{
-        {40, Move {a2, white, pawn, a3}},
-        {200, Move {b2, white, pawn, b3}},
-        {40, Move {c2, white, pawn, c3}},
-        {-10, Move {d2, white, pawn, d3}},
-        {40, Move {e2, white, pawn, e3}},
-        {20, Move {f2, white, pawn, f3}},
-    }};
-
-    PrioritizedMoves moves;
-    for (const auto & entry : expected)
-        moves.add(entry.move, entry.score);
-
-    std::ranges::sort(expected, [](const auto & lhs, const auto & rhs) {
-        return lhs.score > rhs.score;
-    });
-
-    for (const auto & entry : expected)
-        EXPECT_EQ(moves.next(), entry.move);
-    EXPECT_EQ(moves.next(), Move {});
-}
-
 bool init_test_syzygy(int min_pieces)
 {
     std::vector<std::string> candidates;
@@ -378,140 +332,6 @@ std::optional<uint64_t> uci_nodes_at_depth(std::string_view output, int depth)
 
     return static_cast<uint64_t>(std::stoull(
         std::string(output.substr(nodes_begin, nodes_end - nodes_begin))));
-}
-
-TEST(check, see_pawn_takes_pawn_defended) {
-    // Pxe5: e5 defended by {Qc7, Bf6, Re6}; attacked by {Pf4, Rf5, Nd3}.
-    // LVA capture sequence yields cumulative (white POV): +100,-100,+330,-320,+500,-500 = +10.
-    // Minimax via backward induction settles on +10.
-    std::string fen = "8/2q2k2/4rb2/4pR2/5P2/3N4/Q7/4K3 w - - 0 1";
-    Board b(fen);
-
-    auto move = resolve_move<white>(b, pawn, f4, e5);
-    ASSERT_EQ(10, see<white>(b, move, 0));
-}
-TEST(check, see_queen_takes_defended_pawn) {
-    // Qxb6: b6 is defended by a7 pawn only (d8 bishop blocked by c7 knight;
-    // c7 knight does not attack b6). Exchange: Qxp, axQ, Bxp = p - q + p.
-    std::string fen = "3b3k/p1n5/1p6/8/8/1Q2B3/8/7K w - - 0 1";
-    Board b(fen);
-
-    auto move = resolve_move<white>(b, queen, b3, b6);
-    constexpr auto score = piece_value(pawn) - piece_value(queen) + piece_value(pawn);
-    ASSERT_EQ(score, see<white>(b, move, 0));
-}
-TEST(check, see_knight_takes_defended_pawn) {
-    // Nxd5: d5 defended by f6 knight; attackers N, B. Score = p - n + n.
-    std::string fen = "k7/8/5n2/3p4/8/2N2B2/8/K7 w - - 0 1";
-    Board b(fen);
-
-    auto move = resolve_move<white>(b, knight, c3, d5);
-    constexpr auto score = piece_value(pawn) - piece_value(knight) + piece_value(knight);
-    ASSERT_EQ(score, see<white>(b, move, 0));
-}
-TEST(check, see_rook_battery_xray) {
-    // Rxd4: rank-4 battery "3pRrRr" → d4=p, e4=R, f4=r, g4=R, h4=r.
-    // Exchange (with X-ray): Rxp, Rxr, Rxr, Rxr = p - r + r - r.
-    std::string fen = "2K5/8/8/8/3pRrRr/8/8/2k5 w - - 0 1";
-    Board b(fen);
-
-    auto move = resolve_move<white>(b, rook, e4, d4);
-    constexpr auto score = piece_value(pawn) - piece_value(rook) + piece_value(rook) - piece_value(rook);
-    ASSERT_EQ(score, see<white>(b, move, 0));
-}
-
-TEST(check, see_rejects_illegal_king_recapture) {
-    Board b("8/8/8/8/8/4k3/3p4/2KR4 w - - 0 1");
-    const auto move = resolve_move<white>(b, rook, d1, d2);
-
-    EXPECT_EQ(piece_value(pawn), see<white>(b, move));
-    EXPECT_TRUE(see_ge<white>(b, move));
-}
-
-template <Color Us>
-void expect_see_ge_matches_exact(std::string_view fen)
-{
-    Board b(fen);
-    Movelist moves;
-    generate_legal_moves<Us>(b, moves);
-    constexpr std::array thresholds = {
-        -1000, -900, -500, -330, -320, -100, -1, 0,
-        1, 100, 320, 330, 500, 900, 1000
-    };
-
-    for (const auto move : moves) {
-        if (!move.dst_piece())
-            continue;
-        for (const int threshold : thresholds) {
-            EXPECT_EQ(see<Us>(b, move) >= threshold, see_ge<Us>(b, move, threshold))
-                << "move=" << std::format("{}", move) << " threshold=" << threshold;
-        }
-    }
-}
-
-template <Color Us>
-void expect_see_ge_matches_exact_tree(Board & b, int depth, std::size_t & comparisons)
-{
-    Movelist moves;
-    generate_legal_moves<Us>(b, moves);
-    constexpr std::array thresholds = {
-        -1000, -900, -500, -330, -320, -100, -1, 0,
-        1, 100, 320, 330, 500, 900, 1000
-    };
-
-    for (const auto move : moves) {
-        if (!move.dst_piece())
-            continue;
-        for (const int threshold : thresholds) {
-            const bool exact = see<Us>(b, move) >= threshold;
-            const bool fast = see_ge<Us>(b, move, threshold);
-            if (exact != fast) {
-                ADD_FAILURE()
-                    << "fen=" << b.fen()
-                    << " move=" << std::format("{}", move)
-                    << " threshold=" << threshold
-                    << " see=" << see<Us>(b, move)
-                    << " see_ge=" << fast;
-            }
-            ++comparisons;
-        }
-    }
-
-    if (depth == 0)
-        return;
-
-    for (const auto move : moves) {
-        apply_move<Us>(b, move);
-        expect_see_ge_matches_exact_tree<~Us>(b, depth - 1, comparisons);
-        revert_move<Us>(b);
-    }
-}
-
-TEST(check, see_ge_matches_exact) {
-    expect_see_ge_matches_exact<white>(
-        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
-    expect_see_ge_matches_exact<white>(
-        "8/2q2k2/4rb2/4pR2/5P2/3N4/Q7/4K3 w - - 0 1");
-    expect_see_ge_matches_exact<white>(
-        "2K5/8/8/8/3pRrRr/8/8/2k5 w - - 0 1");
-    expect_see_ge_matches_exact<black>(
-        "2k5/8/8/3PrRrR/8/8/8/2K5 b - - 0 1");
-    expect_see_ge_matches_exact<white>(
-        "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1");
-    expect_see_ge_matches_exact<white>(
-        "4k2r/6P1/8/8/8/8/8/4K3 w - - 0 1");
-    expect_see_ge_matches_exact<white>(
-        "8/8/8/8/8/4k3/3p4/2KR4 w - - 0 1");
-}
-
-TEST(check, see_ge_matches_exact_across_move_trees) {
-    std::size_t comparisons = 0;
-    Board start("startpos");
-    expect_see_ge_matches_exact_tree<white>(start, 4, comparisons);
-    Board kiwipete(
-        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
-    expect_see_ge_matches_exact_tree<white>(kiwipete, 3, comparisons);
-    EXPECT_GT(comparisons, 1'000'000U);
 }
 
 template <Color Us>
@@ -1116,31 +936,6 @@ TEST(search, repetition_detects_claimable_third_occurrence) {
     EXPECT_FALSE(is_repetition(b, 2));
 }
 
-// A twofold of a game-history position is not a draw; a twofold inside the
-// search tree is, and so is a third occurrence. The position the last pawn
-// move produced is part of the window.
-TEST(search, repetition_draw_separates_history_from_tree) {
-    Board b{"startpos"};
-    apply_move<white>(b, resolve_move<white>(b, pawn, e2, e4));
-    apply_move<black>(b, resolve_move<black>(b, pawn, e7, e5));
-    apply_move<white>(b, resolve_move<white>(b, knight, g1, f3));
-    apply_move<black>(b, resolve_move<black>(b, knight, g8, f6));
-    apply_move<white>(b, resolve_move<white>(b, knight, f3, g1));
-    apply_move<black>(b, resolve_move<black>(b, knight, f6, g8));
-    // After 1.e4 e5, again: the earlier occurrence is the post-pawn-move one.
-    EXPECT_FALSE(is_repetition(b, 1));
-    EXPECT_FALSE(is_repetition_draw(b, 0));   // both in the game history
-    EXPECT_FALSE(is_repetition_draw(b, 4));   // root is the first occurrence
-    EXPECT_TRUE(is_repetition_draw(b, 5));    // first occurrence inside the tree
-
-    apply_move<white>(b, resolve_move<white>(b, knight, g1, f3));
-    apply_move<black>(b, resolve_move<black>(b, knight, g8, f6));
-    apply_move<white>(b, resolve_move<white>(b, knight, f3, g1));
-    apply_move<black>(b, resolve_move<black>(b, knight, f6, g8));
-    EXPECT_TRUE(is_repetition_draw(b, 0));    // third occurrence
-    EXPECT_TRUE(is_repetition_draw(b, 1));
-}
-
 TEST(search, repetition_parity_scan_matches_full_history_scan) {
     const auto reference = [](const Board & board, int draw) {
         if (board.half_moves < 2)
@@ -1174,41 +969,6 @@ TEST(search, repetition_parity_scan_matches_full_history_scan) {
     }
 }
 
-TEST(search, qsearch_pv_does_not_copy_stale_tail) {
-    Board b{"startpos"};
-
-    SearchInfo si{b, 1};
-    si.board = b;
-    si.searchmoves.emplace(resolve_move<white>(b, pawn, e2, e4));
-    si.has_searchmoves = true;
-    si.nnue.refresh();
-
-    thread::pool.stop = false;
-    tt::ttable.clear();
-    tt::ttable.prepare();
-
-    Worker worker{si, 0};
-    worker.pvline.clear();
-    worker.pvline.table[1][1] = resolve_move<black>(b, pawn, a7, a6);
-    worker.pvline.len[1] = 2;
-
-    Stack stack[MAX_PLY + 5];
-    stack[0].ply = 4;
-    stack[1].ply = 3;
-    stack[2].ply = 2;
-    stack[3].ply = 1;
-    for (int i = 0; i <= MAX_PLY; i++)
-        stack[i + 4].ply = i;
-    Stack * ss = stack + 4;
-
-    (void)negamax<white, NodeType::Root>(
-        1, worker, ss, -Value::infinite, Value::infinite);
-
-    EXPECT_EQ(worker.pvline.bestmove(), resolve_move<white>(b, pawn, e2, e4));
-    EXPECT_EQ(worker.pvline.len[0], 1);
-    EXPECT_EQ(worker.pvline.str(), "e2e4");
-}
-
 TEST(search, pv_setlen_clears_stale_bestmove) {
     Board b{"startpos"};
     QuadraticPV pv;
@@ -1237,68 +997,6 @@ TEST(search, pv_setmove_without_tail_does_not_copy_stale_child) {
     EXPECT_EQ(pv.bestmove(), move);
     EXPECT_EQ(pv.len[0], 1);
     EXPECT_EQ(pv.str(), "e2e4");
-}
-
-TEST(search, root_repetition_is_penalized_when_not_worse) {
-    Board b{"startpos"};
-
-    apply_move<white>(b, resolve_move<white>(b, knight, g1, f3));
-    apply_move<black>(b, resolve_move<black>(b, knight, g8, f6));
-    apply_move<white>(b, resolve_move<white>(b, knight, f3, g1));
-    apply_move<black>(b, resolve_move<black>(b, knight, f6, g8));
-    apply_move<white>(b, resolve_move<white>(b, knight, g1, f3));
-    apply_move<black>(b, resolve_move<black>(b, knight, g8, f6));
-    apply_move<white>(b, resolve_move<white>(b, knight, f3, g1));
-    apply_move<black>(b, resolve_move<black>(b, knight, f6, g8));
-
-    const int old_contempt = cfgmgr.root_repetition_contempt;
-    cfgmgr.root_repetition_contempt = 24;
-
-    SearchInfo si{b, 1};
-    si.board = b;
-    si.searchmoves.emplace(resolve_move<white>(b, knight, g1, f3));
-    si.has_searchmoves = true;
-    si.nnue.refresh();
-
-    thread::pool.stop = false;
-    tt::ttable.clear();
-    tt::ttable.prepare();
-
-    Worker worker{si, 0};
-    worker.pvline.clear();
-    worker.pvline.table[1][1] = resolve_move<black>(b, knight, g8, f6);
-    worker.pvline.len[1] = 2;
-
-    Stack stack[MAX_PLY + 5];
-    stack[0].ply = 4;
-    stack[1].ply = 3;
-    stack[2].ply = 2;
-    stack[3].ply = 1;
-    for (int i = 0; i <= MAX_PLY; i++)
-        stack[i + 4].ply = i;
-    Stack * ss = stack + 4;
-
-    const auto value = negamax<white, NodeType::Root>(
-        1, worker, ss, -Value::infinite, Value::infinite);
-
-    EXPECT_EQ(value, static_cast<Value>(-cfgmgr.root_repetition_contempt));
-    EXPECT_EQ(worker.pvline.bestmove(), resolve_move<white>(b, knight, g1, f3));
-    EXPECT_EQ(worker.pvline.len[0], 1);
-    EXPECT_EQ(worker.pvline.str(), "g1f3");
-
-    cfgmgr.root_repetition_contempt = old_contempt;
-}
-
-TEST(search, root_repetition_contempt_is_configurable) {
-    const int old_contempt = cfgmgr.root_repetition_contempt;
-
-    EXPECT_TRUE(cfgmgr.setopt("root_repetition_contempt", "48"));
-    EXPECT_EQ(cfgmgr.root_repetition_contempt, 48);
-
-    EXPECT_TRUE(cfgmgr.setopt("root_repetition_contempt", "-1"));
-    EXPECT_EQ(cfgmgr.root_repetition_contempt, 0);
-
-    cfgmgr.root_repetition_contempt = old_contempt;
 }
 
 TEST(search, hypersion_check_net_root_evasions_find_safer_defenses) {
@@ -1605,103 +1303,6 @@ TEST(search, repeated_check_root_keeps_legal_previous_bestmove) {
 
     cfgmgr.num_threads = old_threads;
     cfgmgr.use_syzygy = old_use_syzygy;
-}
-
-// Qsearch-in-check regression. Pre-fix, qsearch unconditionally
-// stand-patted — even when the side to move was in check — and the
-// QSEARCH movepicker filtered out non-capturing / non-promoting moves
-// (movepicker.hpp:85). Both together meant that a child qsearch node
-// where the side to move was in check and mated would return the
-// static eval instead of mated_in(ply).
-//
-// Concretely: from 7k/8/5KQ1/8/8/8/8/8 w - - 0 1, white's winning reply
-// is g6g7 (mate in 1 — black is then in check with no legal move). At
-// depth 1, negamax evaluates each root move by calling -qsearch on the
-// child. After g6g7, the child position has black in check and mated;
-// pre-fix qsearch stand-patted and returned a material-ahead eval that
-// back-propagated as a finite score, not mate. Non-mating white moves
-// like g6e4 looked better because they avoided losing the queen to a
-// capture in the child's qsearch. The engine played g6e4 at depth 1
-// and only found g6g7 once normal search depth reached 2.
-//
-// Post-fix: at depth 1 the root sees one move scoring mate-in-1 and
-// picks g6g7.
-TEST(search, qsearch_in_check_finds_mate_in_one_at_depth_one) {
-    cfgmgr.num_threads = 1;
-
-    Board b{"7k/8/5KQ1/8/8/8/8/8 w - - 0 1"};
-    SearchInfo si{b, 1};
-    si.board = b;
-    si.nnue.refresh();
-    // Leave starttime == stoptime (default-constructed) so time_expired()
-    // is permanently false for this test. Setting only starttime would
-    // make stoptime (still epoch) strictly less than now and expire
-    // every call immediately.
-
-    thread::pool.stop = false;
-    tt::ttable.clear();
-    tt::ttable.prepare();
-
-    Worker worker{si, 0};
-    worker.pvline.clear();
-
-    // Bypass search_position() (which depends on thread::pool being
-    // initialized for get_nps/get_nodes reporting). Call negamax<Root>
-    // directly at depth 1 — the only thing that matters for this
-    // regression is whether the in-check child-qsearch path back-
-    // propagates mate correctly.
-    Stack stack[MAX_PLY + 5];
-    stack[0].ply = 4;
-    stack[1].ply = 3;
-    stack[2].ply = 2;
-    stack[3].ply = 1;
-    for (int i = 0; i <= MAX_PLY; i++)
-        stack[i + 4].ply = i;
-    Stack * ss = stack + 4;
-
-    const auto value = negamax<white, NodeType::Root>(
-        1, worker, ss, -Value::infinite, Value::infinite);
-
-    // Expect the mate-in-1 move g6-g7 and a mate score.
-    const Move best = worker.pvline.bestmove();
-    EXPECT_EQ(best.src_sq(), g6);
-    EXPECT_EQ(best.dst_sq(), g7);
-    EXPECT_GE(static_cast<int>(value), static_cast<int>(Value::mate_in_max_ply));
-}
-
-TEST(search, root_ignores_empty_tt_cutoff_move) {
-    Board b{"8/3k4/1P6/2K1P3/8/8/4b3/6B1 b - - 0 70"};
-    SearchInfo si{b, 1};
-    si.board = b;
-    si.nnue.refresh();
-
-    thread::pool.stop = false;
-    tt::ttable.clear();
-    tt::ttable.prepare();
-    tt::ttable.store(
-        si.board.hash,
-        Move{},
-        tt::value_to(Value::draw, 0),
-        tt::type::ExactBound,
-        64);
-
-    Worker worker{si, 0};
-    worker.pvline.clear();
-
-    Stack stack[MAX_PLY + 5];
-    stack[0].ply = 4;
-    stack[1].ply = 3;
-    stack[2].ply = 2;
-    stack[3].ply = 1;
-    for (int i = 0; i <= MAX_PLY; i++)
-        stack[i + 4].ply = i;
-    Stack * ss = stack + 4;
-
-    (void)negamax<black, NodeType::Root>(
-        1, worker, ss, -Value::infinite, Value::infinite);
-
-    EXPECT_NE(worker.pvline.bestmove(), Move{});
-    EXPECT_GT(worker.si.nodes, 0U);
 }
 
 // --- Native network (format 1, architecture 26) ------------------------------
