@@ -1015,6 +1015,21 @@ private:
 // ------------------------------------------------------------- histories --
 inline int value_draw(uint64_t nodes) { return Value::draw - 1 + static_cast<int>(nodes & 0x2); }
 
+// With contempt the engine scores a draw as -contempt on its own plies (so
+// +contempt on the opponent's), which keeps it playing on in positions that
+// are not worse instead of steering into repetitions. The lichess bot sets it
+// from the rating difference.
+inline int draw_bound(const Stack * ss)
+{
+    const int contempt = cfgmgr.root_repetition_contempt;
+    return contempt <= 0 ? static_cast<int>(Value::draw) : (ss->ply & 1) ? contempt : -contempt;
+}
+
+inline int draw_score(const Stack * ss, uint64_t nodes)
+{
+    return cfgmgr.root_repetition_contempt <= 0 ? value_draw(nodes) : draw_bound(ss);
+}
+
 inline int value_to_tt(int v, int ply) { return is_win(v) ? v + ply : is_loss(v) ? v - ply : v; }
 
 inline int value_from_tt(int v, int ply, int r50c)
@@ -1236,8 +1251,8 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
     Board & b = c.b;
     SearchState & st = c.st;
 
-    if (alpha < Value::draw && upcoming_repetition(b, ss->ply)) {
-        alpha = value_draw(c.w.si.nodes);
+    if (alpha < draw_bound(ss) && upcoming_repetition(b, ss->ply)) {
+        alpha = draw_score(ss, c.w.si.nodes);
         if (alpha >= beta)
             return alpha;
     }
@@ -1257,7 +1272,7 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
         st.sel_depth = ss->ply + 1;
 
     if (is_draw<Us>(b, ss->ply, ss->in_check) || ss->ply >= MAX_PLY)
-        return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : Value::draw;
+        return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : draw_bound(ss);
 
     const uint64_t pos_key = b.hash;
     tt::Transposition::Probe tt_data;
@@ -1389,8 +1404,8 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
     depth = std::min(depth, MAX_PLY - 1);
 
     // Check if we have an upcoming move that draws by repetition
-    if (!root_node && alpha < Value::draw && upcoming_repetition(b, ss->ply)) {
-        alpha = value_draw(w.si.nodes);
+    if (!root_node && alpha < draw_bound(ss) && upcoming_repetition(b, ss->ply)) {
+        alpha = draw_score(ss, w.si.nodes);
         if (alpha >= beta)
             return alpha;
     }
@@ -1428,7 +1443,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
     if (!root_node) {
         if (thread::pool.stop.load(std::memory_order_relaxed) || is_draw<Us>(b, ss->ply, ss->in_check)
             || ss->ply >= MAX_PLY)
-            return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : value_draw(w.si.nodes);
+            return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : draw_score(ss, w.si.nodes);
 
         alpha = std::max(mated_in_ply(ss->ply), alpha);
         beta = std::min(mate_in_ply(ss->ply + 1), beta);

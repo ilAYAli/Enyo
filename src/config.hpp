@@ -80,6 +80,9 @@ class ConfigManager {
 public:
     int num_threads         = 1;
     int hash_size           = 1024;
+    // Centipawns a draw is worth less than equality to the engine (0: no
+    // contempt); the lichess bot sets it per game from the rating difference.
+    int root_repetition_contempt = 0;
     // Denominator of the halfmove-clock eval decay: a score is scaled by
     // (rule50_eval_scale - clock) / rule50_eval_scale, so it stands unchanged
     // at clock 0 and is roughly halved as the 50-move rule closes in. Raising
@@ -187,6 +190,7 @@ public:
         return search_params +
             concat("Threads",       "spin", num_threads, int(1), int(64)) +
             concat("Hash",          "spin", hash_size, int(1), int(33554432)) +
+            concat("root_repetition_contempt", "spin", root_repetition_contempt, int(0), int(1000)) +
             concat("rule50_eval_scale", "spin", rule50_eval_scale, int(101), int(10000)) +
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
             concat("tm_inc_time_div", "spin", tm_inc_time_div, int(8), int(200)) +
@@ -219,6 +223,8 @@ public:
             num_threads = std::stoi(value);
         else if (lc == "hash")
             hash_size = std::stoi(value);
+        else if (lc == "root_repetition_contempt")
+            root_repetition_contempt = std::clamp(std::stoi(value), 0, 1000);
         else if (lc == "rule50_eval_scale")
             rule50_eval_scale = std::max(101, std::stoi(value));
         else if (lc == "tm_volatility_threshold")
