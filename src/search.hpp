@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <chrono>
 #include <format>
+#include <memory>
 #include <print>
 #include "board.hpp"
 #include "movelist.hpp"
@@ -26,6 +27,15 @@ struct Stack {
     bool tthit {};
     int doubleExtensions {};
     int cutoffCnt {};
+    // History score of the move being searched from this frame (hist_update_v2,
+    // hist_lmr_stat); the child reads its parent's to size its own updates.
+    int stat_score {};
+    // ml_v2: this node lies on the previous iteration's PV (every move from
+    // the root to here was that PV's move).
+    bool on_prev_pv {};
+    // lmr_v2: plies the move being searched from this frame was reduced by;
+    // the child reads and clears it (hindsight depth adjustment).
+    int reduction {};
 };
 
 struct SearchInfo {
@@ -174,6 +184,11 @@ struct Worker {
     Value bestmove_value = Value::none;
     Movelist root_moves {};
     QuadraticPV pvline {};
+    // ml_v2: the PV of the last iteration, copied before each new one.
+    std::array<Move, MAX_PLY> prev_pv {};
+    int prev_pv_len = 0;
+    // lmr_v2: the root's window (beta - alpha) in this iteration's search.
+    int root_delta = 1;
     std::array<std::array<std::array<int16_t, square_nb>, square_nb>, color_nb> history{};
     // Capture history (Stockfish's captureHistory): [side][moving piece type]
     // [destination][captured piece type]. Orders captures together with the
@@ -200,6 +215,17 @@ struct Worker {
     // Follow-up move history: like cmh but keyed by our own move two
     // plies back ((ss-2)->move) instead of the opponent's reply.
     std::array<std::array<std::array<CmhPieceTable, square_nb>, piece_type_nb>, color_nb> fmh{};
+    // Quiet history per pawn structure (hist_pawn): [pawn hash bucket][side]
+    // [piece][destination]. On the heap so it changes hands between searches
+    // without a copy; null while hist_pawn is off.
+    static constexpr size_t pawn_history_size = 2048;
+    using PawnHistoryTable = std::array<std::array<CmhPieceTable, color_nb>, pawn_history_size>;
+    std::unique_ptr<PawnHistoryTable> pawn_history;
+    // Quiet history of the first plies below the root (hist_lowply), [ply]
+    // [from][to]. Lives for one `go`: the root is new each time.
+    static constexpr int low_ply_count = 5;
+    using SquarePairTable = std::array<std::array<int16_t, square_nb>, square_nb>;
+    std::array<SquarePairTable, low_ply_count> low_ply_history{};
     // Static-eval correction history, all indexed by side to move first.
     static constexpr size_t corr_size = 16384;
     // Keyed by the pawn structure of both sides.

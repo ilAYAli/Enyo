@@ -39,6 +39,7 @@ private:
         decltype(enyo::Worker::pawn_corr_history) pawn_corr_history;
         decltype(enyo::Worker::nonpawn_corr_history) nonpawn_corr_history;
         decltype(enyo::Worker::cont_corr_history) cont_corr_history;
+        decltype(enyo::Worker::pawn_history) pawn_history;
     };
 
     void save_stats();

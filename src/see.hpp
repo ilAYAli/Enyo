@@ -105,14 +105,17 @@ inline int see(const Board & b, Move move, int threshold = 0)
     return gain[0];
 }
 
-template <Color Us>
+// Quiets true: a plain non-capture is resolved like a capture of nothing,
+// so a quiet that hangs the moved piece fails a negative threshold. Quiets
+// false keeps the shortcut threshold <= 0 for every non-capture.
+template <Color Us, bool Quiets = false>
 inline bool see_ge(const Board & b, Move move, int threshold = 0)
 {
     if (move.flags() != Move::Flags::generic)
         return see<Us>(b, move) >= threshold;
 
     const auto dst_piece = move.dst_piece();
-    if (!dst_piece)
+    if (!Quiets && !dst_piece)
         return threshold <= 0;
 
     int swap = piece_value(dst_piece) - threshold;

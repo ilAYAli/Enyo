@@ -35,6 +35,182 @@ void update_history_score(int16_t & entry, int bonus)
     entry += static_cast<int16_t>(bonus - (entry * std::abs(bonus)) / max_history);
 }
 
+// hist_update_v2 keeps every table in Enyo's 16384 range but moves it as
+// Stockfish moves its own table of range R: bonuses are given in Stockfish's
+// units and scaled by 16384 / R, which leaves the gravity update unchanged up
+// to the factor. Continuation entries thus learn about four times slower than
+// main-history entries per unit of bonus, as in Stockfish.
+namespace hist_v2 {
+
+constexpr int main_range = 7183;
+constexpr int cont_range = 30000;
+constexpr int pawn_range = 8192;
+constexpr int capture_range = 10692;
+
+void add(int16_t & entry, int bonus, int range)
+{
+    update_history_score(entry, bonus * 16384 / range);
+}
+
+// Continuation entries of a move by Us played from frame s, keyed by the
+// moves 1-6 plies before it (odd plies: opponent moves in cmh, even: own
+// moves in fmh). The bonus grows with the number of tables that already
+// like the move; in check only the two nearest plies learn.
+template <Color Us>
+void cont_update(Worker & worker, const Stack * s, PieceType pt, square_t to, int bonus)
+{
+    static constexpr std::array<int, 6> ply_weight = {520, 390, 145, 251, 66, 209};
+    static constexpr std::array<int, 7> agreement_scale = {94, 103, 110, 106, 119, 126, 121};
+    int agreeing = 0;
+    for (int i = 1; i <= 6; i++) {
+        if (s->in_check && i > 2)
+            break;
+        const Move m = (s - i)->move;
+        if (!m)
+            continue;
+        auto & table = (i & 1) ? worker.cmh : worker.fmh;
+        int16_t & entry = table[Us][static_cast<size_t>(m.src_piece())][m.dst_sq()][static_cast<size_t>(pt)][to];
+        agreeing += entry > 0;
+        add(entry, bonus * ply_weight[static_cast<size_t>(i - 1)] * agreement_scale[static_cast<size_t>(agreeing)] / 65536
+                   + 73 * (i == 1),
+            cont_range);
+    }
+}
+
+template <Color Us>
+void quiet_update(Worker & worker, const Stack * ss, const NodeHist & node_hist, Move move, int bonus)
+{
+    add(worker.history[Us][move.src_sq()][move.dst_sq()], bonus, main_range);
+    if (node_hist.low_ply)
+        add((*node_hist.low_ply)[move.src_sq()][move.dst_sq()], bonus * 712 / 1024, main_range);
+    cont_update<Us>(worker, ss, move.src_piece(), move.dst_sq(), bonus * 750 / 1024);
+    if (node_hist.pawn)
+        add((*node_hist.pawn)[static_cast<size_t>(move.src_piece())][move.dst_sq()],
+            bonus * (bonus > -4 ? 1104 : 459) / 1024, pawn_range);
+}
+
+void capture_update(Worker & worker, Color us, Move move, int bonus)
+{
+    add(worker.capture_history[us][static_cast<size_t>(move.src_piece())][move.dst_sq()]
+                              [static_cast<size_t>(move.dst_piece())],
+        bonus, capture_range);
+}
+
+// Moves searched before the best one, for the malus (Stockfish keeps 32).
+struct Tried {
+    std::array<Move, 32> moves;
+    int size = 0;
+
+    void push(Move move) {
+        if (size < static_cast<int>(moves.size()))
+            moves[static_cast<size_t>(size++)] = move;
+    }
+
+    auto begin() const { return moves.begin(); }
+    auto end() const { return moves.begin() + size; }
+};
+
+// A best move was found (beta cutoff or exact PV score): bonus to it, malus
+// to the quiets and captures searched before it, and malus to the
+// opponent's quiet move that led here when it was their first choice.
+template <Color Us>
+void best_move_update(Worker & worker, const Stack * ss, const NodeHist & node_hist, Move best, Move tt_move,
+                      int depth, bool pv_node, const Tried & quiets, const Tried & captures)
+{
+    int bonus = std::min(133 * depth - 81, 1487) + 364 * (best == tt_move) + (ss - 1)->stat_score / 28;
+    const int malus = std::min(968 * depth - 235, 2244);
+    if (!pv_node)
+        bonus += bonus * (quiets.size + captures.size) / 256;
+
+    const bool best_quiet = best.dst_piece() == no_piece_type && (best.flags() & Move::Flags::promote) == 0;
+    if (best_quiet) {
+        quiet_update<Us>(worker, ss, node_hist, best, bonus * 899 / 1024);
+        int quiet_malus = malus * 1159 / 1024;
+        for (const Move m : quiets) {
+            quiet_malus = quiet_malus * 921 / 1024;
+            quiet_update<Us>(worker, ss, node_hist, m, -quiet_malus);
+        }
+    } else if (best.dst_piece() != no_piece_type) {
+        capture_update(worker, Us, best, bonus * 1427 / 1024);
+    }
+
+    const Move prev = (ss - 1)->move;
+    if (prev && prev.dst_piece() == no_piece_type
+        && (ss - 1)->move_count == 1 + static_cast<int>((ss - 1)->tthit))
+        cont_update<~Us>(worker, ss - 1, prev.src_piece(), prev.dst_sq(), -malus * 713 / 1024);
+
+    for (const Move m : captures)
+        capture_update(worker, Us, m, -malus * 1489 / 1024);
+}
+
+// Every move failed low: the opponent's move that led here refuted us. A quiet
+// one gets a bonus that grows with how unexpected the refutation was (late
+// in their list, low history, our eval already below the result).
+template <Color Us>
+void fail_low_update(Worker & worker, const Stack * ss, const NodeHist & node_hist, int depth, int best_value)
+{
+    constexpr Color Them = ~Us;
+    const Move prev = (ss - 1)->move;
+    if (!prev)
+        return;
+    if (prev.dst_piece() != no_piece_type) {
+        add(worker.capture_history[Them][static_cast<size_t>(prev.src_piece())][prev.dst_sq()]
+                                  [static_cast<size_t>(prev.dst_piece())],
+            892, capture_range);
+        return;
+    }
+    int scale = -241 - (ss - 1)->stat_score / 98 + std::min(59 * depth, 420) + 186 * ((ss - 1)->move_count > 9);
+    if (!ss->in_check && ss->static_eval != Value::none)
+        scale += 142 * (best_value <= ss->static_eval - 51);
+    if (!(ss - 1)->in_check && (ss - 1)->static_eval != Value::none)
+        scale += 159 * (best_value <= -(ss - 1)->static_eval - 33);
+    scale = std::max(scale, 0);
+    const int bonus = std::min(150 * depth - 85, 1337) * scale;
+    cont_update<Them>(worker, ss - 1, prev.src_piece(), prev.dst_sq(), bonus * 263 / 16384);
+    add(worker.history[Them][prev.src_sq()][prev.dst_sq()], bonus * 215 / 32768, main_range);
+    if (node_hist.pawn_them && prev.src_piece() != pawn && (prev.flags() & Move::Flags::promote) == 0)
+        add((*node_hist.pawn_them)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()], bonus * 324 / 8192,
+            pawn_range);
+}
+
+// The opponent's quiet move changed the static eval in their favour (or
+// against them): learn that for their move from the two static evals.
+template <Color Us>
+void eval_change_update(Worker & worker, const Stack * ss, const NodeHist & node_hist)
+{
+    constexpr Color Them = ~Us;
+    const Move prev = (ss - 1)->move;
+    if (!prev || prev.dst_piece() != no_piece_type || (ss - 1)->in_check
+        || (ss - 1)->static_eval == Value::none || ss->static_eval == Value::none)
+        return;
+    const int sum = static_cast<int>((ss - 1)->static_eval) + static_cast<int>(ss->static_eval);
+    const int change = std::clamp(-sum * 208 / 100, -189, 194) + 60;
+    add(worker.history[Them][prev.src_sq()][prev.dst_sq()], change * 11, main_range);
+    if (node_hist.pawn_them && !ss->tthit && prev.src_piece() != pawn && (prev.flags() & Move::Flags::promote) == 0)
+        add((*node_hist.pawn_them)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()], change * 13, pawn_range);
+}
+
+}
+
+// ml_v2: piece values on the eval's scale (a pawn about 100), for futility
+// of a capture against alpha.
+constexpr int ml_eval_piece_value(PieceType pt)
+{
+    constexpr std::array<int, piece_type_nb> value = {0, 100, 375, 397, 613, 1220, 0};
+    return value[static_cast<size_t>(pt)];
+}
+
+// ml_v2: quiet history worth one ply of reduced depth, per node depth 1-16
+// (deeper nodes use the last), in continuation-history units, times
+// ml_hist_div percent.
+int ml_history_divisor(int depth)
+{
+    constexpr std::array<int, 16> divisor = {1986, 1522, 1508, 1605, 1732, 1828, 1719, 1508,
+                                             1514, 1696, 1697, 1671, 1700, 1634, 1688, 1934};
+    const size_t index = static_cast<size_t>(std::clamp(depth, 1, 16) - 1);
+    return std::max(1, divisor[index] * cfgmgr.ml_hist_div / 100);
+}
+
 // Reverse futility margin. Default: rfp_margin per ply. Optional shapes
 // (config.hpp): a per-ply margin that grows with depth up to rfp_margin, and
 // a smaller margin when the position has no TT entry.
@@ -65,14 +241,19 @@ struct CorrIndex {
     Move prev_move;
 };
 
+uint64_t pawn_structure_hash(const Board & b)
+{
+    const uint64_t key = mix_corr_key(
+        b.pt_bb[white][pawn] * 0x9E3779B97F4A7C15ULL, b.pt_bb[black][pawn], 0xD1B54A32D192ED03ULL);
+    return key ^ (key >> 32);
+}
+
 CorrIndex corr_index(const Board & b)
 {
     CorrIndex index;
-    uint64_t key = b.pt_bb[white][pawn] * 0x9E3779B97F4A7C15ULL;
-    key = mix_corr_key(key, b.pt_bb[black][pawn], 0xD1B54A32D192ED03ULL);
-    index.pawn = (key ^ (key >> 32)) & (Worker::corr_size - 1);
+    index.pawn = pawn_structure_hash(b) & (Worker::corr_size - 1);
     for (const Color c : {white, black}) {
-        key = b.pt_bb[c][knight] * 0x94D049BB133111EBULL;
+        uint64_t key = b.pt_bb[c][knight] * 0x94D049BB133111EBULL;
         key = mix_corr_key(key, b.pt_bb[c][bishop], 0xBF58476D1CE4E5B9ULL);
         key = mix_corr_key(key, b.pt_bb[c][rook],   0xFF51AFD7ED558CCDULL);
         key = mix_corr_key(key, b.pt_bb[c][queen],  0xC4CEB9FE1A85EC53ULL);
@@ -81,6 +262,23 @@ CorrIndex corr_index(const Board & b)
     }
     index.prev_move = b.histply > 0 ? b.history[b.histply - 1].move : Move{};
     return index;
+}
+
+template <Color Us>
+NodeHist node_history(Worker & worker, const Stack * ss)
+{
+    NodeHist node_hist {};
+    if (cfgmgr.hist_pawn && worker.pawn_history) {
+        auto & row = (*worker.pawn_history)[pawn_structure_hash(worker.si.board) & (Worker::pawn_history_size - 1)];
+        node_hist.pawn = &row[Us];
+        node_hist.pawn_them = &row[~Us];
+        node_hist.pawn_weight = cfgmgr.hist_pawn;
+    }
+    if (cfgmgr.hist_lowply && ss->ply < Worker::low_ply_count) {
+        node_hist.low_ply = &worker.low_ply_history[static_cast<size_t>(ss->ply)];
+        node_hist.low_ply_weight = cfgmgr.hist_lowply / (1 + ss->ply);
+    }
+    return node_hist;
 }
 
 // Combined static-eval correction in eval units.
@@ -206,6 +404,9 @@ bool is_tablebase_tt_value(Value value)
 }
 
 int lmr_reductions[MAX_PLY][MAX_MOVES];
+// lmr_v2: lmr_v2_log / 128 * ln(n) for a depth or a move count n; a
+// reduction's base is the product of the two, in 1024ths of a ply.
+int lmr_v2_factor[MAX_MOVES];
 
 void init_search() {
     const int lmr_divisor = cfgmgr.lmr_divisor;
@@ -221,6 +422,9 @@ void init_search() {
                 ));
         }
     }
+    lmr_v2_factor[0] = 0;
+    for (int n = 1; n < MAX_MOVES; n++)
+        lmr_v2_factor[n] = static_cast<int>(cfgmgr.lmr_v2_log / 128.0 * std::log(n));
     cfgmgr.lmr_dirty = false;
 }
 
@@ -899,9 +1103,26 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
 
     // Children accumulate their beta cutoffs here (ss->cutoffCnt++ on
     // fail-high); LMR reads it as "how refutable are this node's
-    // children". Reset for the new subtree.
+    // children". Reset for the new subtree. UCI lmr_v2: the count spans the
+    // children of this node and of its earlier siblings, so a node resets
+    // its grandchildren's frame instead.
+    const bool lmr_v2 = cfgmgr.lmr_v2 != 0;
     if (ss->ply < MAX_PLY - 1) {
-        (ss + 1)->cutoffCnt = 0;
+        if (lmr_v2)
+            (ss + 2)->cutoffCnt = 0;
+        else
+            (ss + 1)->cutoffCnt = 0;
+    }
+    const int prior_reduction = (ss - 1)->reduction;
+    (ss - 1)->reduction = 0;
+    ss->stat_score = 0;
+    if constexpr (NT == NodeType::Root)
+        worker.root_delta = std::max(1, static_cast<int>(beta) - static_cast<int>(alpha));
+    if (cfgmgr.ml_v2) {
+        const int parent_ply = ss->ply - 1;
+        ss->on_prev_pv = NT == NodeType::Root
+            || ((ss - 1)->on_prev_pv && parent_ply < worker.prev_pv_len
+                && (ss - 1)->move == worker.prev_pv[static_cast<size_t>(parent_ply)]);
     }
 
     if (NT != NodeType::Root) {
@@ -915,6 +1136,9 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
             return alpha;
         }
     }
+
+    const NodeHist node_hist = node_history<Us>(worker, ss);
+    const bool hist_v2 = cfgmgr.hist_update_v2 != 0;
 
     // tt lookup:
     Move tt_move {};
@@ -951,7 +1175,13 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         if constexpr (NT == NodeType::NonPV) {
             if (can_tt_cut) {
                 tt::ttable.cut++;
-                if (cfgmgr.tt_cut_hist_bonus > 0
+                if (hist_v2 && tt_move && tt_value >= beta) {
+                    if (tt_move.dst_piece() == no_piece_type && (tt_move.flags() & Move::Flags::promote) == 0)
+                        hist_v2::quiet_update<Us>(worker, ss, node_hist, tt_move, std::min(112 * depth, 695));
+                    const Move prev = (ss - 1)->move;
+                    if (prev && prev.dst_piece() == no_piece_type && (ss - 1)->move_count < 5)
+                        hist_v2::cont_update<Them>(worker, ss - 1, prev.src_piece(), prev.dst_sq(), -2210);
+                } else if (cfgmgr.tt_cut_hist_bonus > 0
                     && tt_value >= beta
                     && tt_move
                     && tt_move.dst_piece() == no_piece_type
@@ -1042,6 +1272,7 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
 
     // depth extension
     CorrIndex corr_idx{}; // set below in the non-check path
+    int corr_value = 0;   // its eval correction (lmr_v2)
     bool improving = true;
     if (ss->in_check) {
         improving = false;
@@ -1091,10 +1322,11 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
     //   - LowerBound with tt_value > raw: tighter lower bound.
     // Other combinations would widen, not tighten, so raw wins.
     corr_idx = corr_index(b);
-    ss->eval = static_cast<Value>(
-        evaluate<Us>(b, worker)
-        + corr_history_adjustment(worker, Us, corr_idx));
+    corr_value = corr_history_adjustment(worker, Us, corr_idx);
+    ss->eval = static_cast<Value>(evaluate<Us>(b, worker) + corr_value);
     ss->static_eval = ss->eval;
+    if (hist_v2)
+        hist_v2::eval_change_update<Us>(worker, ss, node_hist);
     if (ss->tthit && tt_value != Value::none) {
         const int b_ = tt::bound_of(tte->flag);
         if (b_ == tt::type::ExactBound
@@ -1117,6 +1349,18 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
         improving = (ss - 2)->eval != Value::none
             ? ss->eval > (ss - 2)->eval
             : (ss - 4)->eval != Value::none && ss->eval > (ss - 4)->eval;
+
+    // UCI lmr_v2: hindsight on the parent's reduction. Reduced by three or
+    // more plies while the opponent's eval did not get worse, this node gets
+    // back a ply; reduced by two or more in a position both sides' static
+    // evals call good for us, it loses one.
+    if (lmr_v2 && cfgmgr.lmr_v2_hindsight && (ss - 1)->static_eval != Value::none) {
+        const int eval_sum = static_cast<int>(ss->static_eval) + static_cast<int>((ss - 1)->static_eval);
+        if (prior_reduction >= 3 && eval_sum <= 0)
+            depth++;
+        if (prior_reduction >= 2 && depth >= 2 && eval_sum > cfgmgr.lmr_v2_hindsight_margin)
+            depth--;
+    }
 
     // NonPV + TT-miss unconditional depth reduction. Looks like a
     // "shortcut to qsearch at depth 1/2" hack but is load-bearing:
@@ -1223,6 +1467,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
             if (depth - R <= 0)
                 tt::ttable.ds(tt::Transposition::DS_Q, depth);
             worker.si.nnue.push(b);
+            if (cfgmgr.ss_move_fix)
+                ss->move = Move{};
             apply_null_move<Us>(b);
             auto nullscore = -negamax<Them, NodeType::NonPV>(depth -R, worker, ss + 1, -beta, -beta + 1, !cut_node);
             ss->move = Move{};
@@ -1270,6 +1516,8 @@ Value negamax(int depth, Worker & worker, Stack * ss, Value alpha, Value beta, b
                     return Value::draw;
 
                 si.nodes++;
+                if (cfgmgr.ss_move_fix)
+                    ss->move = move;
                 apply_move<Us, true, true>(b, move, &worker.si.nnue);
                 tt::ttable.prefetch(b.hash);
                 Value probcut_value = -qsearch<Them, NodeType::NonPV>(
@@ -1357,9 +1605,119 @@ moves_loop:
         }
     }
     PrioritizedMoves mp;
-    prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice, &deep);
+    prioritize_moves<Us, ABSEARCH>(mp, worker, lm, tt_move, ss->killers, cm, cmh_slice, fmh_slice, &deep, &node_hist);
+    // Quiet history of a move as LMR, futility and the late-cutoff counters
+    // read it: main + counter-move + follow-up (+ pawn structure).
+    const auto quiet_history = [&](Move move) {
+        int h = worker.history[Us][move.src_sq()][move.dst_sq()];
+        if (cmh_slice)
+            h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+        if (fmh_slice)
+            h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+        return h + node_hist.pawn_score(move);
+    };
+    hist_v2::Tried quiets_tried, captures_tried;
     if (tt_move)
         tt::ttable.ttmove_nodes++;
+
+    // UCI ml_v2: move-loop pruning state. Once enough moves are tried the
+    // remaining quiets are passed over unsearched and uncounted (never in
+    // check); a side with only king and pawns is not pruned at all.
+    const bool ml_v2 = cfgmgr.ml_v2 != 0;
+    const bool ml_has_pieces = (b.pt_bb[Us][knight] | b.pt_bb[Us][bishop]
+                              | b.pt_bb[Us][rook] | b.pt_bb[Us][queen]) != 0;
+    bool skip_quiets = false;
+
+    // UCI ml_v2: whether to pass over `move` unsearched (the gate, non-root
+    // with pieces and a non-losing best value, is checked by the caller).
+    // Captures, promotions and checks are judged on material: futility of
+    // the victim against alpha, then SEE against a depth- and
+    // history-scaled loss. Other quiets are judged on history: very bad
+    // continuation history prunes outright, then history moves the reduced
+    // depth that sizes a futility margin and an allowed SEE loss. May set
+    // skip_quiets, which passes over every later quiet.
+    const auto ml_prune_move = [&](Move move, bool is_quiet, bool is_capture) -> bool {
+        if (!ss->in_check
+            && ss->move_count >= (cfgmgr.ml_lmp_base + depth * depth) / (2 - improving))
+            skip_quiets = true;
+
+        const int table_r = lmr_reductions[std::min(depth, MAX_PLY - 1)][std::min(ss->move_count, MAX_MOVES - 1)];
+        const int r1024 = table_r * (1024 + cfgmgr.ml_rd_noimp * !improving)
+                        + cfgmgr.ml_rd_ttpv * ss->ttPv
+                        - cfgmgr.ml_rd_pv * pv_node;
+        int reduced = depth - 1 - r1024 / 1024;
+        const bool gives_check = move_gives_check<Us>(b, &worker.si.nnue, move);
+
+        if (!is_quiet || gives_check) {
+            const PieceType victim = move.dst_piece();
+            const int cap_hist = is_capture
+                ? worker.capture_history[Us][static_cast<size_t>(move.src_piece())][move.dst_sq()]
+                                        [static_cast<size_t>(victim)]
+                : 0;
+            // In check the node has no static eval; the one two plies up
+            // stands in for it.
+            const Value fut_eval = ss->in_check ? (ss - 2)->static_eval : ss->static_eval;
+            if (!gives_check && reduced < cfgmgr.ml_cfut_depth && fut_eval != Value::none) {
+                const int fut_value = static_cast<int>(fut_eval) + cfgmgr.ml_cfut_base
+                    + cfgmgr.ml_cfut_mult * reduced + ml_eval_piece_value(victim)
+                    + cap_hist * cfgmgr.ml_cfut_hist / 1024;
+                if (fut_value <= alpha) {
+                    tt::ttable.ds(tt::Transposition::DS_FUT, depth);
+                    return true;
+                }
+            }
+            // Moving our last piece while behind: keep even a losing exchange.
+            const PieceType mover = move.src_piece();
+            const bool last_piece = mover != pawn && mover != king
+                && count_bits(b.pt_bb[Us][knight] | b.pt_bb[Us][bishop]
+                          | b.pt_bb[Us][rook] | b.pt_bb[Us][queen]) == 1;
+            const int see_margin = cfgmgr.ml_csee_mult * depth + cap_hist * cfgmgr.ml_csee_hist / 1024;
+            if ((alpha >= Value::draw || !last_piece) && !see_ge<Us, true>(b, move, -see_margin)) {
+                tt::ttable.ds(tt::Transposition::DS_SEE, depth);
+                return true;
+            }
+            return false;
+        }
+
+        if (cfgmgr.ml_pv_guard && pv_node && ss->on_prev_pv)
+            return false;
+
+        // Continuation history in Enyo's units, the pawn table at its
+        // smaller share of Stockfish's range.
+        int hist = 0;
+        if (cmh_slice)
+            hist += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+        if (fmh_slice)
+            hist += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+        if (node_hist.pawn)
+            hist += (*node_hist.pawn)[static_cast<size_t>(move.src_piece())][move.dst_sq()] * cfgmgr.ml_pawn_w / 100;
+        if (hist < -cfgmgr.ml_cont_prune * depth) {
+            tt::ttable.ds(tt::Transposition::DS_HIST, depth);
+            return true;
+        }
+
+        hist += worker.history[Us][move.src_sq()][move.dst_sq()] * cfgmgr.ml_main_w / 100;
+        reduced += hist / ml_history_divisor(depth);
+
+        if (!ss->in_check && reduced < cfgmgr.ml_fut_depth && ss->static_eval != Value::none) {
+            const int fut_value = static_cast<int>(ss->static_eval) + cfgmgr.ml_fut_base
+                + cfgmgr.ml_fut_mult * reduced + cfgmgr.ml_fut_above * (ss->static_eval > alpha);
+            if (fut_value <= alpha) {
+                constexpr int decisive = Constexpr::mate_value - MAX_PLY;
+                if (best_value <= fut_value && std::abs(best_value) < decisive && fut_value < decisive)
+                    best_value = static_cast<Value>(fut_value);
+                tt::ttable.ds(tt::Transposition::DS_FUT, depth);
+                return true;
+            }
+        }
+
+        reduced = std::max(reduced, 0);
+        if (!see_ge<Us, true>(b, move, -cfgmgr.ml_see_quiet * reduced * reduced)) {
+            tt::ttable.ds(tt::Transposition::DS_SEE, depth);
+            return true;
+        }
+        return false;
+    };
 
     bool do_fullsearch = false;
     ss->move_count = 0;
@@ -1405,15 +1763,18 @@ moves_loop:
         if (move == ss->excluded_move)
             continue;
 
+        const bool is_quiet = move.dst_piece() == no_piece_type && move.flags() != Move::Flags::promote;
+        const bool is_capture = move.dst_piece() != no_piece_type;
+
+        if (skip_quiets && is_quiet)
+            continue;
+
         if ((si.nodes & 1023U) == 0 && worker.time_expired()) {
             return Value::draw;
         }
 
         ss->move = move;
         ss->move_count++;
-
-        const bool is_quiet = move.dst_piece() == no_piece_type && move.flags() != Move::Flags::promote;
-        const bool is_capture = move.dst_piece() != no_piece_type;
 
         // Lazy: move_gives_check does a full apply+revert; only pay for it
         // after all cheaper pruning conditions have already been satisfied.
@@ -1436,7 +1797,8 @@ moves_loop:
 
         // Futility pruning: skip quiet moves at shallow depth when static
         // eval plus a depth-scaled margin is still below alpha.
-        if (!pv_node
+        if (!ml_v2
+            && !pv_node
             && !ss->in_check
             && is_quiet
             && cfgmgr.feature_futility
@@ -1447,14 +1809,8 @@ moves_loop:
             bool in_range = depth <= cfgmgr.futility_depth;
             if (cfgmgr.futility_lmr) {
                 fut_depth = lmr_depth;
-                if (cfgmgr.futility_hist_div > 0) {
-                    int h = worker.history[Us][move.src_sq()][move.dst_sq()];
-                    if (cmh_slice)
-                        h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-                    if (fmh_slice)
-                        h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-                    fut_depth += h / cfgmgr.futility_hist_div;
-                }
+                if (cfgmgr.futility_hist_div > 0)
+                    fut_depth += quiet_history(move) / cfgmgr.futility_hist_div;
                 in_range = fut_depth < cfgmgr.futility_depth;
             }
             const int fut_value = static_cast<int>(ss->eval) + cfgmgr.futility_base
@@ -1471,7 +1827,8 @@ moves_loop:
 
         // LMP: Late Move Pruning
         const bool lmp_sf_here = cfgmgr.lmp_sf && depth >= cfgmgr.lmp_sf_min_depth;
-        if (!pv_node
+        if (!ml_v2
+            && !pv_node
             && !ss->in_check
             && is_quiet
             && cfgmgr.feature_lmp
@@ -1492,7 +1849,8 @@ moves_loop:
         // History pruning: at shallow depth, skip quiets the continuation
         // histories actively hate. Complements LMP, which counts moves
         // but ignores their quality.
-        if (!pv_node
+        if (!ml_v2
+            && !pv_node
             && !ss->in_check
             && is_quiet
             && depth <= 4
@@ -1504,6 +1862,7 @@ moves_loop:
                 ch += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
             if (fmh_slice)
                 ch += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+            ch += node_hist.pawn_score(move);
             if (cfgmgr.feature_hist_prune && ch < -cfgmgr.hist_prune_mult * depth && !protect_quiet_check()) {
                 tt::ttable.ds(tt::Transposition::DS_HIST, depth);
                 continue;
@@ -1520,7 +1879,8 @@ moves_loop:
         // be the start of a forcing line SEE cannot see. The gives-check
         // probe does a full make/unmake, so it runs last, only on moves
         // every other clause already agreed to prune.
-        if (!pv_node
+        if (!ml_v2
+            && !pv_node
             && !ss->in_check
             && is_capture
             && cfgmgr.feature_see_prune
@@ -1533,6 +1893,12 @@ moves_loop:
             continue;
         }
 
+        if (ml_v2 && NT != NodeType::Root && ml_has_pieces
+            && best_value > -Constexpr::mate_value + MAX_PLY
+            && ml_prune_move(move, is_quiet, is_capture)) {
+            continue;
+        }
+
         // Singular extension: if the TT move's stored lower bound is well
         // above what every other move can reach (verified by a reduced
         // search of this same position with the TT move excluded), the
@@ -1540,9 +1906,10 @@ moves_loop:
         // verification proves another move also beats beta, two moves
         // refute this node: fail high without searching further (multicut).
         int extension = 0;
+        bool se_depth_bump = false;
         if (NT != NodeType::Root
             && cfgmgr.feature_singular
-            && depth >= cfgmgr.se_depth
+            && depth >= cfgmgr.se_depth + (cfgmgr.se_sf ? static_cast<int>(ss->ttPv) : 0)
             && move == tt_move
             // An extended TT move searches at new_depth == depth, so a
             // chain of singular nodes never loses depth; without a ply
@@ -1556,12 +1923,15 @@ moves_loop:
             && std::abs(tt_value) < Constexpr::mate_value - 2 * MAX_PLY
             && !is_tablebase_tt_value(tt_value)
             && (tt::bound_of(tte->flag) & tt::type::LowerBound)
-            && tte->depth >= depth - cfgmgr.se_entry_slack) {
+            && tte->depth >= depth - (cfgmgr.se_sf ? 3 : cfgmgr.se_entry_slack)) {
 
             const int margin_mult = cfgmgr.se_margin_mult
                 + ((ss->ttPv && !pv_node) ? cfgmgr.se_margin_ttpv : 0);
-            const auto singular_beta =
-                static_cast<Value>(static_cast<int>(tt_value) - margin_mult * depth);
+            // UCI se_sf: Stockfish 19's margin (59 + 66 * ttPv-not-PV) * depth / 63, in Enyo units.
+            const auto singular_beta = cfgmgr.se_sf
+                ? static_cast<Value>(static_cast<int>(tt_value)
+                      - (28 + 32 * (ss->ttPv && !pv_node)) * depth / 63)
+                : static_cast<Value>(static_cast<int>(tt_value) - margin_mult * depth);
             const int singular_depth = (depth - 1) / 2;
             // The verification runs on this same stack frame; save the
             // move-loop state it will clobber.
@@ -1577,7 +1947,24 @@ moves_loop:
             if (worker.time_expired())
                 return Value::draw;
 
-            if (singular_value < singular_beta) {
+            if (cfgmgr.se_sf && singular_value < singular_beta) {
+                // Stockfish 19: 1 + double + triple (margins in Enyo units), and the node's
+                // own depth grows by one.
+                const bool tt_capture = tt_move.dst_piece() != no_piece_type;
+                const bool beyond_root_depth = ss->ply > si.depth;
+                const int double_margin = -1 + 98 * pv_node - 73 * !tt_capture - 18 * beyond_root_depth;
+                const int triple_margin = 34 + 134 * pv_node - 90 * !tt_capture + 39 * ss->ttPv
+                                        - 21 * beyond_root_depth;
+                extension = 1 + (singular_value < singular_beta - double_margin)
+                              + (singular_value < singular_beta - triple_margin);
+                se_depth_bump = true;
+            } else if (cfgmgr.se_sf && singular_value >= beta
+                       && std::abs(static_cast<int>(singular_value)) < Constexpr::mate_value - MAX_PLY) {
+                return singular_value;
+            } else if (cfgmgr.se_sf) {
+                if (tt_value >= beta || cut_node)
+                    extension = -3;
+            } else if (singular_value < singular_beta) {
                 extension = 1;
                 // Double extension: every alternative missed the window
                 // by a wide margin, so the TT move is not merely best but
@@ -1609,6 +1996,10 @@ moves_loop:
         }
         ss->doubleExtensions = (ss - 1)->doubleExtensions + (extension >= 2);
         int new_depth = depth -1 + extension;
+        // Stockfish raises the node's depth after a singular extension; the TT move's own
+        // new depth above is computed from the old depth.
+        if (se_depth_bump)
+            depth++;
         tt::ttable.ds(tt::Transposition::DS_SEARCHED, depth);
         if (extension > 0)
             tt::ttable.ds(tt::Transposition::DS_EXT, depth, static_cast<uint64_t>(extension));
@@ -1623,6 +2014,46 @@ moves_loop:
         // it may be needed in LMR below (after apply_move where b is the child).
         if (is_quiet) protect_quiet_check();
 
+        // Combined history of this move (hist_update_v2, hist_lmr_stat), in
+        // Stockfish's statScore units when the tables follow hist_update_v2:
+        // continuation entries count twice, a capture by victim value and
+        // capture history.
+        // UCI lmr_v2 supersedes it with Stockfish's weights, each table entry
+        // scaled to Stockfish's range; a queen promotion counts as a capture.
+        const bool v2_capture = is_capture
+            || ((move.flags() & Move::Flags::promote) && move.promo_piece() == queen);
+        if (lmr_v2) {
+            if (v2_capture) {
+                ss->stat_score = ml_eval_piece_value(move.dst_piece()) * cfgmgr.lmr_v2_stat_victim / 100
+                    + worker.capture_history[Us][static_cast<size_t>(move.src_piece())][move.dst_sq()]
+                                            [static_cast<size_t>(move.dst_piece())]
+                          * cfgmgr.lmr_v2_stat_caphist / 1024;
+            } else {
+                int stat = (worker.history[Us][move.src_sq()][move.dst_sq()] + node_hist.pawn_score(move))
+                         * cfgmgr.lmr_v2_stat_main;
+                if (cmh_slice)
+                    stat += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()] * cfgmgr.lmr_v2_stat_cmh;
+                if (fmh_slice)
+                    stat += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()] * cfgmgr.lmr_v2_stat_fmh;
+                ss->stat_score = stat / 1024;
+            }
+        } else if (hist_v2 || cfgmgr.hist_lmr_stat) {
+            if (is_quiet) {
+                int stat = worker.history[Us][move.src_sq()][move.dst_sq()] + node_hist.pawn_score(move);
+                if (cmh_slice)
+                    stat += 2 * (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                if (fmh_slice)
+                    stat += 2 * (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                ss->stat_score = stat;
+            } else if (is_capture) {
+                ss->stat_score = 14 * piece_value(move.dst_piece())
+                    + 2 * worker.capture_history[Us][static_cast<size_t>(move.src_piece())][move.dst_sq()]
+                                                [static_cast<size_t>(move.dst_piece())] / 3;
+            } else {
+                ss->stat_score = 0;
+            }
+        }
+
         // make move. Count the node here, as Stockfish does, not when the
         // move is picked: a move the pruning above skips is never searched,
         // and counting it made "go nodes" and nps cover ~20% fewer real nodes.
@@ -1630,6 +2061,7 @@ moves_loop:
         apply_move<Us, true, true>(b, move, &worker.si.nnue);
         tt::ttable.prefetch(b.hash);
         bool child_pv_valid = false;
+        bool reduced_fail_high = false;
 
         // A root move that immediately creates a claimable repetition is a
         // voluntary draw. If the root static eval is not worse, treat that
@@ -1645,7 +2077,118 @@ moves_loop:
             value = static_cast<Value>(-cfgmgr.root_repetition_contempt);
         } else {
             // LMR: Late Move Reductions
-            if (cfgmgr.feature_lmr
+            if (lmr_v2) {
+                // UCI lmr_v2: Stockfish-style reductions in 1024ths of a ply.
+                // A null-window search of a move after the first is reduced
+                // from depth 2; one that beats alpha is searched again at
+                // full depth, a ply deeper or shallower by how far it beat
+                // the best value. An unreduced null-window search loses up to
+                // two plies when its reduction would have been large; PV
+                // nodes then search the first move and any move above alpha
+                // with the full window.
+                const auto & cfg = cfgmgr;
+                const int window = static_cast<int>(beta) - static_cast<int>(alpha);
+                // The window against the root's, both in Stockfish units; a
+                // null window is 1 in either.
+                const int window_sf = window == 1 ? 1 : window * 208 / 100;
+                const int root_window_sf = std::max(1, worker.root_delta * 208 / 100);
+                // The move's own depth factor is the node's depth before a
+                // singular extension raised it.
+                const int base = lmr_v2_factor[std::min(depth - se_depth_bump, MAX_MOVES - 1)]
+                               * lmr_v2_factor[std::min(ss->move_count, MAX_MOVES - 1)];
+                int r = base + !improving * base * cfg.lmr_v2_noimp / 512
+                      - window_sf * cfg.lmr_v2_window / root_window_sf + cfg.lmr_v2_base;
+
+                const bool all_node = !pv_node && !cut_node;
+                const bool tt_deep = ss->tthit && tte->depth >= depth;
+                if (ss->ttPv) {
+                    // A missing TT value counts as above alpha.
+                    const bool tt_above_alpha = !ss->tthit || tt_value == Value::none || tt_value > alpha;
+                    r -= cfg.lmr_v2_ttpv + cfg.lmr_v2_ttpv_pv * pv_node + cfg.lmr_v2_ttpv_alpha * tt_above_alpha
+                       + tt_deep * (cfg.lmr_v2_ttpv_depth + cfg.lmr_v2_ttpv_cut * cut_node);
+                }
+                r -= ss->move_count * cfg.lmr_v2_movecount;
+                r -= std::abs(corr_value) * cfg.lmr_v2_corr / 100;
+                if (cut_node)
+                    r += cfg.lmr_v2_cut + cfg.lmr_v2_cut_nott * !tt_move;
+                if (tt_move && (tt_move.dst_piece() != no_piece_type
+                                || ((tt_move.flags() & Move::Flags::promote) && tt_move.promo_piece() == queen)))
+                    r += cfg.lmr_v2_ttcapture;
+                // Children of this node and its earlier siblings that failed
+                // high: their moves keep getting refuted.
+                if ((ss + 1)->cutoffCnt > 1)
+                    r += cfg.lmr_v2_cutoff + cfg.lmr_v2_cutoff2 * ((ss + 1)->cutoffCnt > 2)
+                       + cfg.lmr_v2_cutoff_all * all_node;
+                else if (move == tt_move)
+                    r -= cfg.lmr_v2_ttmove;
+                r -= ss->stat_score * cfg.lmr_v2_stat / 4096;
+                // A quiet far below alpha is reduced more, one near or above
+                // it less. In check the eval two plies up stands in.
+                constexpr int decisive = static_cast<int>(Value::tb_win_in_max_ply);
+                if (!v2_capture && std::abs(static_cast<int>(alpha)) < decisive) {
+                    const Value gap_eval = ss->in_check ? (ss - 2)->static_eval : ss->eval;
+                    r += gap_eval == Value::none
+                        ? -cfg.lmr_v2_gap_lo
+                        : std::clamp((static_cast<int>(alpha) - static_cast<int>(gap_eval)) * cfg.lmr_v2_gap / 100,
+                                     -cfg.lmr_v2_gap_lo, cfg.lmr_v2_gap_hi);
+                }
+                if (all_node)
+                    r += r * cfg.lmr_v2_allnode / (256 * depth + 268);
+
+                if (depth >= 2 && ss->move_count > 1) {
+                    const int reduced = std::clamp(new_depth - r / 1024, 1, std::max(1, new_depth + 2)) + pv_node;
+                    if (reduced < new_depth) {
+                        tt::ttable.ds(tt::Transposition::DS_LMR, depth);
+                        tt::ttable.ds(tt::Transposition::DS_RSUM, depth, static_cast<uint64_t>(new_depth - reduced));
+                    }
+                    if (worker.time_expired()) {
+                        revert_move<Us, true, true>(b, &worker.si.nnue);
+                        return Value::draw;
+                    }
+                    ss->reduction = new_depth - reduced;
+                    value = -negamax<Them, NodeType::NonPV>(reduced, worker, ss + 1, -alpha - 1, -alpha, true);
+                    ss->reduction = 0;
+                    reduced_fail_high = value > alpha;
+                    if (reduced_fail_high) {
+                        const int v = static_cast<int>(value);
+                        const int best = static_cast<int>(best_value);
+                        new_depth += (reduced < new_depth && v > best + cfg.lmr_v2_deeper)
+                                   - (v < best + cfg.lmr_v2_shallower);
+                        if (new_depth > reduced) {
+                            if (worker.time_expired()) {
+                                revert_move<Us, true, true>(b, &worker.si.nnue);
+                                return Value::draw;
+                            }
+                            value = -negamax<Them, NodeType::NonPV>(new_depth, worker, ss + 1, -alpha - 1, -alpha,
+                                                                     !cut_node);
+                        }
+                    }
+                } else if (!pv_node || ss->move_count > 1) {
+                    if (!tt_move)
+                        r += cfg.lmr_v2_nott;
+                    if (worker.time_expired()) {
+                        revert_move<Us, true, true>(b, &worker.si.nnue);
+                        return Value::draw;
+                    }
+                    const int full_depth = new_depth - (r > cfg.lmr_v2_full1) - (r > cfg.lmr_v2_full2 && new_depth > 2);
+                    value = -negamax<Them, NodeType::NonPV>(full_depth, worker, ss + 1, -alpha - 1, -alpha, !cut_node);
+                }
+
+                if (pv_node && (ss->move_count == 1 || value > alpha)) {
+                    // A TT move with a searched entry is not dropped into qsearch.
+                    if (move == tt_move && ss->tthit
+                        && ((tt_value != Value::none && std::abs(static_cast<int>(tt_value)) >= decisive
+                             && tte->depth > 0)
+                            || tte->depth > 1))
+                        new_depth = std::max(new_depth, 1);
+                    if (worker.time_expired()) {
+                        revert_move<Us, true, true>(b, &worker.si.nnue);
+                        return Value::draw;
+                    }
+                    value = -negamax<Them, NodeType::PV>(new_depth, worker, ss + 1, -beta, -alpha, false);
+                    child_pv_valid = true;
+                }
+            } else if (cfgmgr.feature_lmr
                 && depth >= cfgmgr.lmr_min_depth
                 && !ss->in_check
                 && !protect_quiet_check()
@@ -1669,16 +2212,17 @@ moves_loop:
                 if (cut_node)
                     R += cfgmgr.lmr_cut_node
                        - (ss->ttPv && ss->tthit && tte->depth >= depth);
-                if (is_quiet) {
+                if (cfgmgr.hist_lmr_stat) {
+                    // Unclamped, rounded to the nearest ply: a move every
+                    // table loves can be searched to full depth or beyond.
+                    const int div = cfgmgr.hist_lmr_stat;
+                    const int stat = ss->stat_score;
+                    R -= (stat + (stat >= 0 ? div / 2 : -div / 2)) / div;
+                } else if (is_quiet) {
                     // Full quiet-stat sum (butterfly + cmh + fmh), the same
                     // signals move ordering uses; divisor doubled since the
                     // sum spans up to 3x the single-table range.
-                    int h = worker.history[Us][move.src_sq()][move.dst_sq()];
-                    if (cmh_slice)
-                        h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-                    if (fmh_slice)
-                        h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-                    R -= std::clamp(h / (2 * cfgmgr.lmr_hist_div), -2, 2);
+                    R -= std::clamp(quiet_history(move) / (2 * cfgmgr.lmr_hist_div), -2, 2);
                 }
                 if constexpr (NT == NodeType::Root) {
                     const bool advanced_pawn_push =
@@ -1702,11 +2246,12 @@ moves_loop:
                 value = -negamax<Them, NodeType::NonPV>(R, worker, ss + 1, -alpha -1, -alpha, true);
 
                 do_fullsearch = value > alpha && R < new_depth;
+                reduced_fail_high = value > alpha;
             } else {
                 do_fullsearch = !pv_node || ss->move_count > 1;
             }
 
-            if (do_fullsearch) {
+            if (!lmr_v2 && do_fullsearch) {
                 if (worker.time_expired()) {
                     revert_move<Us, true, true>(b, &worker.si.nnue);
                     return Value::draw;
@@ -1714,9 +2259,13 @@ moves_loop:
 
                 value = -negamax<Them, NodeType::NonPV>(new_depth, worker, ss + 1, -alpha -1, -alpha, !cut_node);
             }
+            // A reduced search that beat alpha: the move is better than its
+            // place in the list said.
+            if (hist_v2 && reduced_fail_high)
+                hist_v2::cont_update<Us>(worker, ss, move.src_piece(), move.dst_sq(), 1334);
 
             // PVS: Principal Variation Search
-            if (NT != NodeType::NonPV && ((value > alpha && value < beta) || ss->move_count == 1)) {
+            if (!lmr_v2 && NT != NodeType::NonPV && ((value > alpha && value < beta) || ss->move_count == 1)) {
                 if (worker.time_expired()) {
                     revert_move<Us, true, true>(b, &worker.si.nnue);
                     return Value::draw;
@@ -1793,11 +2342,7 @@ moves_loop:
                             tt::ttable.ds(pm.dst_piece() != no_piece_type ? tt::Transposition::DS_LATE_PRECAP
                                                                          : tt::Transposition::DS_LATE_PREQ, depth);
                         }
-                        int h = worker.history[Us][move.src_sq()][move.dst_sq()];
-                        if (cmh_slice)
-                            h += (*cmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
-                        if (fmh_slice)
-                            h += (*fmh_slice)[static_cast<size_t>(move.src_piece())][move.dst_sq()];
+                        const int h = quiet_history(move);
                         if (move == ss->killers[0] || move == ss->killers[1] || (cm && move == cm))
                             tt::ttable.ds(tt::Transposition::DS_LATE_KC, depth);
                         else if (move_gives_check<Us>(b, &worker.si.nnue, move))
@@ -1807,7 +2352,7 @@ moves_loop:
                     }
                     // UCI hist_prior_refute: the opponent's early quiet move (tried first,
                     // or right after its TT move) was refuted: malus to its continuation entry.
-                    if (cfgmgr.hist_prior_refute && prev_move
+                    if (!hist_v2 && cfgmgr.hist_prior_refute && prev_move
                         && prev_move.dst_piece() == no_piece_type && prev_move.flags() != Move::Flags::promote
                         && (ss - 1)->move_count == 1 + static_cast<int>((ss - 1)->tthit)) {
                         if (const Move m2 = (ss - 2)->move)
@@ -1828,7 +2373,9 @@ moves_loop:
                         tt::ttable.ds(tt::Transposition::DS_QFH, depth);
                         tt::ttable.ds(tt::Transposition::DS_QFHIDX, depth, static_cast<uint64_t>(ss->move_count));
                     }
-                    ss->cutoffCnt++;
+                    // UCI lmr_v2: a cutoff by a move extended twice or more is
+                    // not counted, except at PV nodes.
+                    ss->cutoffCnt += !lmr_v2 || extension < 2 || pv_node;
                     if (tt_move && move == tt_move)
                         tt::ttable.ttmove_best++;
                     const int bonus = std::min(
@@ -1849,8 +2396,17 @@ moves_loop:
                         if (prev_move != Move{}) {
                             worker.countermove[Us][prev_move.src_sq()][prev_move.dst_sq()] = move;
                         }
-
+                    }
+                    if (hist_v2) {
+                        hist_v2::best_move_update<Us>(worker, ss, node_hist, move, tt_move, depth, pv_node,
+                                                      quiets_tried, captures_tried);
+                    } else if (is_quiet) {
                         update_history_score(worker.history[Us][move.src_sq()][move.dst_sq()], qbonus);
+                        if (node_hist.pawn)
+                            update_history_score(
+                                (*node_hist.pawn)[static_cast<size_t>(move.src_piece())][move.dst_sq()], qbonus);
+                        if (node_hist.low_ply)
+                            update_history_score((*node_hist.low_ply)[move.src_sq()][move.dst_sq()], qbonus);
 
                         Worker::CmhPieceTable * cmh_update = prev_move
                             ? &worker.cmh[Us][static_cast<size_t>(prev_move.src_piece())][prev_move.dst_sq()]
@@ -1898,6 +2454,12 @@ moves_loop:
                                     }
                                 }
                                 update_history_score(worker.history[Us][prev.src_sq()][prev.dst_sq()], -malus);
+                                if (node_hist.pawn)
+                                    update_history_score(
+                                        (*node_hist.pawn)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()],
+                                        -malus);
+                                if (node_hist.low_ply)
+                                    update_history_score((*node_hist.low_ply)[prev.src_sq()][prev.dst_sq()], -malus);
                                 if (cmh_update) {
                                     update_history_score(
                                         (*cmh_update)[static_cast<size_t>(prev.src_piece())][prev.dst_sq()],
@@ -1915,13 +2477,13 @@ moves_loop:
                     // Capture history: reward the capture that cut, and
                     // penalise the captures searched before the cutoff move
                     // (whether that move was quiet or a capture).
-                    if (move.dst_piece() != no_piece_type) {
+                    if (!hist_v2 && move.dst_piece() != no_piece_type) {
                         update_history_score(
                             worker.capture_history[Us][static_cast<size_t>(move.src_piece())]
                                                   [move.dst_sq()][static_cast<size_t>(move.dst_piece())],
                             bonus);
                     }
-                    for (int i = 0; i < ss->move_count - 1; ++i) {
+                    for (int i = 0; !hist_v2 && i < ss->move_count - 1; ++i) {
                         const auto prev = mp[static_cast<size_t>(i)];
                         if (prev.dst_piece() != no_piece_type) {
                             update_history_score(
@@ -1951,6 +2513,12 @@ moves_loop:
                 }
             }
         }
+        if (hist_v2 && move != best_move) {
+            if (is_quiet)
+                quiets_tried.push(move);
+            else if (is_capture)
+                captures_tried.push(move);
+        }
     }
 
 
@@ -1964,7 +2532,15 @@ moves_loop:
     // UCI hist_prior_fl: this node failed low, so the opponent's quiet move that led
     // here was good for them: bonus to it in their main and continuation histories
     // (Stockfish's "prior quiet countermove that caused the fail low").
-    if (cfgmgr.hist_prior_fl && !best_move && ss->excluded_move == Move{}
+    if (hist_v2) {
+        if (!thread::pool.stop.load(std::memory_order_relaxed)) {
+            if (best_move)
+                hist_v2::best_move_update<Us>(worker, ss, node_hist, best_move, tt_move, depth, pv_node,
+                                              quiets_tried, captures_tried);
+            else
+                hist_v2::fail_low_update<Us>(worker, ss, node_hist, depth, best_value);
+        }
+    } else if (cfgmgr.hist_prior_fl && !best_move && ss->excluded_move == Move{}
         && !thread::pool.stop.load(std::memory_order_relaxed)
         && prev_move && prev_move.dst_piece() == no_piece_type && prev_move.flags() != Move::Flags::promote) {
         const int fl_bonus = std::min(cfgmgr.hist_bonus_cap, depth * depth * cfgmgr.hist_bonus_scale)
@@ -2394,6 +2970,12 @@ void search_position(Worker & worker)
             worker.optimism[~board.side] = -optimism;
         }
 
+        if (cfgmgr.ml_v2) {
+            worker.prev_pv_len = worker.pvline.len[0];
+            std::ranges::copy_n(std::ranges::begin(worker.pvline.table[0]), worker.prev_pv_len,
+                                worker.prev_pv.begin());
+        }
+
         value = si.board.side == white
             ? aspiration_window<white>(value, depth, worker, ss)
             : aspiration_window<black>(value, depth, worker, ss);
@@ -2630,6 +3212,20 @@ void search_position(Worker & worker)
 
         if (!score_info_emitted) {
             ucilog("info depth 1 score cp 0 nodes {} nps {} time {} hashfull {} pv {}\n",
+                thread::pool.get_nodes(),
+                thread::pool.get_nps(),
+                std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
+                tt::ttable.get_hashfull(),
+                out);
+        } else if (out != worker.bestmove) {
+            // The move played is not the one the last PV led with: a
+            // tablebase win plan overruled the search, or a shorter mate or
+            // a fallback replaced it. Report it so the last info PV starts
+            // with bestmove, as GUIs and fastchess expect.
+            const auto mate_distance = mate_in_moves(value);
+            ucilog("info depth {} score {} nodes {} nps {} time {} hashfull {} pv {}\n",
+                si.depth,
+                mate_distance ? std::format("mate {}", mate_distance) : std::format("cp {}", uci_cp(value, board)),
                 thread::pool.get_nodes(),
                 thread::pool.get_nps(),
                 std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),

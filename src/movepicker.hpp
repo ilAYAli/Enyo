@@ -155,6 +155,24 @@ struct DeepConthist {
     int weight[3] {};
 };
 
+// The node's pawn-structure and low-ply history rows with their ordering
+// weights (percent); null rows are off.
+struct NodeHist {
+    Worker::CmhPieceTable * pawn {};
+    Worker::CmhPieceTable * pawn_them {};
+    int pawn_weight {};
+    Worker::SquarePairTable * low_ply {};
+    int low_ply_weight {};
+
+    int pawn_score(Move move) const {
+        return pawn ? pawn_weight * (*pawn)[static_cast<size_t>(move.src_piece())][move.dst_sq()] / 100 : 0;
+    }
+
+    int low_ply_score(Move move) const {
+        return low_ply ? low_ply_weight * (*low_ply)[move.src_sq()][move.dst_sq()] / 100 : 0;
+    }
+};
+
 template <Color Us, SearchType ST>
 static inline void prioritize_moves(
     PrioritizedMoves & out,
@@ -165,7 +183,8 @@ static inline void prioritize_moves(
     Move countermove = Move{},
     const typename Worker::CmhPieceTable * cmh_slice = nullptr,
     const typename Worker::CmhPieceTable * fmh_slice = nullptr,
-    const DeepConthist * deep = nullptr)
+    const DeepConthist * deep = nullptr,
+    const NodeHist * node_hist = nullptr)
 {
     auto & board = worker.si.board;
     out.clear();
@@ -295,6 +314,8 @@ static inline void prioritize_moves(
                             score += deep->weight[k]
                                    * (*deep->slice[k])[static_cast<size_t>(move.src_piece())][move.dst_sq()];
                 }
+                if (node_hist)
+                    score += node_hist->pawn_score(move) + node_hist->low_ply_score(move);
                 // UCI ord_bad_quiet N > 0: quiets scoring below -N go after the losing captures.
                 if (cfgmgr.ord_bad_quiet > 0 && score < -cfgmgr.ord_bad_quiet)
                     score += 2 * NEGATIVE_SCORE;

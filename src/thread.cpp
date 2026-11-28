@@ -113,6 +113,8 @@ void Pool::save_stats()
         saved_stats_[id]->pawn_corr_history = worker->pawn_corr_history;
         saved_stats_[id]->nonpawn_corr_history = worker->nonpawn_corr_history;
         saved_stats_[id]->cont_corr_history = worker->cont_corr_history;
+        if (worker->pawn_history)
+            saved_stats_[id]->pawn_history = std::move(worker->pawn_history);
     }
 }
 
@@ -166,6 +168,15 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
             halve_scores(worker->pawn_corr_history);
             halve_scores(worker->nonpawn_corr_history);
             halve_scores(worker->cont_corr_history);
+        }
+        if (cfgmgr.hist_pawn) {
+            auto * saved = static_cast<size_t>(i) < saved_stats_.size() ? saved_stats_[static_cast<size_t>(i)].get() : nullptr;
+            if (saved && saved->pawn_history) {
+                worker->pawn_history = std::move(saved->pawn_history);
+                halve_scores(*worker->pawn_history);
+            } else {
+                worker->pawn_history = std::make_unique<Worker::PawnHistoryTable>();
+            }
         }
         pool_.emplace_back(std::move(worker));
     }

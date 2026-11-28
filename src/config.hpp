@@ -175,6 +175,8 @@ public:
     int lmp_sf_depth = 63;
     int lmp_sf_min_depth = 1;
     int se_depth = 6;
+    // se_sf 1: Stockfish 19's singular extension rule (margins in Enyo units).
+    int se_sf = 0;
     int se_margin_mult = 2;
     int se_entry_slack = 2;
     int se_double_margin = 31;
@@ -290,6 +292,123 @@ public:
     int ord_counter_bonus = 4000;
     int cont_hist_ply4 = 0;
     int cont_hist_ply6 = 0;
+    // Stockfish-style history mechanisms, each 0 = off:
+    // hist_pawn W: quiet history keyed by the pawn structure, W% in quiet ordering
+    //   and added to the history sums of LMR, futility and history pruning;
+    // hist_lowply W: quiet history for plies 0-4, W% / (1 + ply) in quiet ordering;
+    // hist_update_v2 1: Stockfish's update rules (bonus/malus shapes, gravity per
+    //   table range, searched moves only, prior-move and eval-difference updates);
+    // hist_lmr_stat D: LMR reduces by (main + 2 * continuation + pawn) / D plies
+    //   (captures: victim value and capture history) instead of the clamped term;
+    // ss_move_fix 1: the stack move is cleared for the null move and set for
+    //   ProbCut, so children do not key histories on a stale sibling move.
+    int hist_pawn = 0;
+    int hist_lowply = 0;
+    int hist_update_v2 = 0;
+    int hist_lmr_stat = 0;
+    int ss_move_fix = 0;
+    // ml_v2 1: Stockfish-style move-loop pruning in place of futility, LMP,
+    // history and SEE pruning (search.cpp, "ml_v2"); every constant below is
+    // in Enyo units (eval / 2.08, history range 16384):
+    // ml_lmp_base: quiets are skipped from move (ml_lmp_base + d^2) / (2 - improving);
+    // ml_rd_*: the reduced depth is depth - 1 minus Enyo's LMR table entry, that
+    //   entry raised by ml_rd_noimp/1024 when not improving, plus ml_rd_ttpv/1024
+    //   plies on a ttPv node, minus ml_rd_pv/1024 at a PV node;
+    // ml_cfut_*: capture futility below reduced depth ml_cfut_depth, margin
+    //   base + mult * reduced depth + victim + capture history * hist / 1024;
+    // ml_csee_*: captures and checks fail SEE below -(mult * depth + capture history * hist / 1024);
+    // ml_cont_prune: quiets with counter + follow-up (+ ml_pawn_w% pawn) history
+    //   below -ml_cont_prune * depth are skipped;
+    // ml_main_w, ml_hist_div: that sum plus ml_main_w% main history moves the
+    //   reduced depth by sum / (ml_hist_div% of a per-depth divisor);
+    // ml_fut_*: quiet futility below reduced depth ml_fut_depth, margin
+    //   base + mult * reduced depth + above * (static eval > alpha);
+    // ml_see_quiet: quiets fail SEE below -ml_see_quiet * reduced depth^2;
+    // ml_pv_guard 1: no quiet pruning at PV nodes on the previous iteration's PV.
+    int ml_v2 = 0;
+    int ml_lmp_base = 3;
+    int ml_rd_noimp = 394;
+    int ml_rd_ttpv = 929;
+    int ml_rd_pv = 577;
+    int ml_cfut_depth = 8;
+    int ml_cfut_base = 113;
+    int ml_cfut_mult = 119;
+    int ml_cfut_hist = 42;
+    int ml_csee_mult = 85;
+    int ml_csee_hist = 11;
+    int ml_cont_prune = 2259;
+    int ml_pawn_w = 27;
+    int ml_main_w = 52;
+    int ml_hist_div = 100;
+    int ml_fut_depth = 12;
+    int ml_fut_base = 79;
+    int ml_fut_mult = 57;
+    int ml_fut_above = 43;
+    int ml_see_quiet = 11;
+    int ml_pv_guard = 1;
+    // lmr_v2 1: Stockfish-style late-move reductions in place of Enyo's LMR,
+    // full-depth re-search and PVS (search.cpp, "lmr_v2"). Reductions are in
+    // 1024ths of a ply, eval terms in Enyo units, history in Stockfish's
+    // statScore units (Enyo's 16384-range tables scaled to Stockfish's ranges):
+    // lmr_v2_log: per-depth and per-move factors lmr_v2_log / 128 * ln(n), the
+    //   base reduction their product, times (1 + lmr_v2_noimp / 512) when not
+    //   improving, minus lmr_v2_window * window / root window, plus lmr_v2_base;
+    // lmr_v2_ttpv*: on a ttPv node less by ttpv + pv at PV nodes + alpha when the
+    //   TT value is above alpha + depth (+ cut at cut nodes) when the entry is deep;
+    // lmr_v2_movecount per move searched; lmr_v2_corr per 100 cp of correction;
+    // lmr_v2_cut (+ cut_nott without a TT move) at cut nodes; lmr_v2_ttcapture;
+    // lmr_v2_cutoff*: more when the children failed high twice (cutoff), three
+    //   times (+ cutoff2), at all nodes (+ cutoff_all); else less for the TT move;
+    // lmr_v2_stat: statScore * stat / 4096 less; the statScore weights in
+    //   1024ths per table entry (main, cmh, fmh; pawn history counts as main at
+    //   hist_pawn%), a capture victim value * victim / 100 + capture history *
+    //   caphist / 1024;
+    // lmr_v2_gap: a quiet adds (alpha - eval) * gap / 100, clamped to
+    //   [-gap_lo, gap_hi]; lmr_v2_allnode: all nodes add r * allnode / (256 d + 268);
+    // lmr_v2_deeper / shallower: after a reduced fail-high the full search is a
+    //   ply deeper when it beat the best value by deeper, a ply shallower when
+    //   it did not beat it by shallower;
+    // lmr_v2_nott, full1, full2: an unreduced null-window search adds nott
+    //   without a TT move, then loses a ply above full1 and another above full2;
+    // lmr_v2_hindsight 1: a child of a search reduced by 3+ plies gains a ply
+    //   unless the opponent's eval worsened; reduced by 2+ it loses a ply when
+    //   both static evals sum above lmr_v2_hindsight_margin.
+    int lmr_v2 = 0;
+    int lmr_v2_log = 2872;
+    int lmr_v2_noimp = 197;
+    int lmr_v2_window = 577;
+    int lmr_v2_base = 1679;
+    int lmr_v2_ttpv = 2094;
+    int lmr_v2_ttpv_pv = 1004;
+    int lmr_v2_ttpv_alpha = 885;
+    int lmr_v2_ttpv_depth = 816;
+    int lmr_v2_ttpv_cut = 940;
+    int lmr_v2_movecount = 65;
+    int lmr_v2_corr = 1036;
+    int lmr_v2_cut = 4026;
+    int lmr_v2_cut_nott = 933;
+    int lmr_v2_ttcapture = 1079;
+    int lmr_v2_cutoff = 264;
+    int lmr_v2_cutoff2 = 1095;
+    int lmr_v2_cutoff_all = 1138;
+    int lmr_v2_ttmove = 2179;
+    int lmr_v2_stat = 439;
+    int lmr_v2_stat_main = 987;
+    int lmr_v2_stat_cmh = 2062;
+    int lmr_v2_stat_fmh = 2001;
+    int lmr_v2_stat_victim = 1419;
+    int lmr_v2_stat_caphist = 668;
+    int lmr_v2_gap = 624;
+    int lmr_v2_gap_lo = 192;
+    int lmr_v2_gap_hi = 288;
+    int lmr_v2_allnode = 276;
+    int lmr_v2_deeper = 25;
+    int lmr_v2_shallower = 4;
+    int lmr_v2_nott = 1127;
+    int lmr_v2_full1 = 5234;
+    int lmr_v2_full2 = 5487;
+    int lmr_v2_hindsight = 1;
+    int lmr_v2_hindsight_margin = 80;
     int hist_bonus_scale = 33;
     int asp_delta = 15;
     int asp_depth = 5;
@@ -435,6 +554,68 @@ public:
             concat("ord_counter_bonus", "spin", ord_counter_bonus, int(0), int(64000)) +
             concat("cont_hist_ply4", "spin", cont_hist_ply4, int(0), int(4)) +
             concat("cont_hist_ply6", "spin", cont_hist_ply6, int(0), int(4)) +
+            concat("hist_pawn", "spin", hist_pawn, int(0), int(400)) +
+            concat("hist_lowply", "spin", hist_lowply, int(0), int(2000)) +
+            concat("hist_update_v2", "spin", hist_update_v2, int(0), int(1)) +
+            concat("hist_lmr_stat", "spin", hist_lmr_stat, int(0), int(65536)) +
+            concat("ss_move_fix", "spin", ss_move_fix, int(0), int(1)) +
+            concat("ml_v2", "spin", ml_v2, int(0), int(1)) +
+            concat("ml_lmp_base", "spin", ml_lmp_base, int(0), int(64)) +
+            concat("ml_rd_noimp", "spin", ml_rd_noimp, int(0), int(2048)) +
+            concat("ml_rd_ttpv", "spin", ml_rd_ttpv, int(-2048), int(4096)) +
+            concat("ml_rd_pv", "spin", ml_rd_pv, int(-2048), int(4096)) +
+            concat("ml_cfut_depth", "spin", ml_cfut_depth, int(0), int(64)) +
+            concat("ml_cfut_base", "spin", ml_cfut_base, int(-500), int(1000)) +
+            concat("ml_cfut_mult", "spin", ml_cfut_mult, int(0), int(1000)) +
+            concat("ml_cfut_hist", "spin", ml_cfut_hist, int(0), int(512)) +
+            concat("ml_csee_mult", "spin", ml_csee_mult, int(0), int(1000)) +
+            concat("ml_csee_hist", "spin", ml_csee_hist, int(0), int(512)) +
+            concat("ml_cont_prune", "spin", ml_cont_prune, int(0), int(65536)) +
+            concat("ml_pawn_w", "spin", ml_pawn_w, int(0), int(400)) +
+            concat("ml_main_w", "spin", ml_main_w, int(0), int(400)) +
+            concat("ml_hist_div", "spin", ml_hist_div, int(10), int(1000)) +
+            concat("ml_fut_depth", "spin", ml_fut_depth, int(0), int(64)) +
+            concat("ml_fut_base", "spin", ml_fut_base, int(-500), int(1000)) +
+            concat("ml_fut_mult", "spin", ml_fut_mult, int(0), int(1000)) +
+            concat("ml_fut_above", "spin", ml_fut_above, int(-500), int(500)) +
+            concat("ml_see_quiet", "spin", ml_see_quiet, int(0), int(200)) +
+            concat("ml_pv_guard", "spin", ml_pv_guard, int(0), int(1)) +
+            concat("lmr_v2", "spin", lmr_v2, int(0), int(1)) +
+            concat("lmr_v2_log", "spin", lmr_v2_log, int(0), int(8192)) +
+            concat("lmr_v2_noimp", "spin", lmr_v2_noimp, int(0), int(2048)) +
+            concat("lmr_v2_window", "spin", lmr_v2_window, int(-4096), int(4096)) +
+            concat("lmr_v2_base", "spin", lmr_v2_base, int(-8192), int(8192)) +
+            concat("lmr_v2_ttpv", "spin", lmr_v2_ttpv, int(-8192), int(8192)) +
+            concat("lmr_v2_ttpv_pv", "spin", lmr_v2_ttpv_pv, int(-8192), int(8192)) +
+            concat("lmr_v2_ttpv_alpha", "spin", lmr_v2_ttpv_alpha, int(-8192), int(8192)) +
+            concat("lmr_v2_ttpv_depth", "spin", lmr_v2_ttpv_depth, int(-8192), int(8192)) +
+            concat("lmr_v2_ttpv_cut", "spin", lmr_v2_ttpv_cut, int(-8192), int(8192)) +
+            concat("lmr_v2_movecount", "spin", lmr_v2_movecount, int(-1024), int(1024)) +
+            concat("lmr_v2_corr", "spin", lmr_v2_corr, int(0), int(8192)) +
+            concat("lmr_v2_cut", "spin", lmr_v2_cut, int(-8192), int(16384)) +
+            concat("lmr_v2_cut_nott", "spin", lmr_v2_cut_nott, int(-8192), int(8192)) +
+            concat("lmr_v2_ttcapture", "spin", lmr_v2_ttcapture, int(-8192), int(8192)) +
+            concat("lmr_v2_cutoff", "spin", lmr_v2_cutoff, int(-8192), int(8192)) +
+            concat("lmr_v2_cutoff2", "spin", lmr_v2_cutoff2, int(-8192), int(8192)) +
+            concat("lmr_v2_cutoff_all", "spin", lmr_v2_cutoff_all, int(-8192), int(8192)) +
+            concat("lmr_v2_ttmove", "spin", lmr_v2_ttmove, int(-8192), int(8192)) +
+            concat("lmr_v2_stat", "spin", lmr_v2_stat, int(0), int(4096)) +
+            concat("lmr_v2_stat_main", "spin", lmr_v2_stat_main, int(0), int(8192)) +
+            concat("lmr_v2_stat_cmh", "spin", lmr_v2_stat_cmh, int(0), int(8192)) +
+            concat("lmr_v2_stat_fmh", "spin", lmr_v2_stat_fmh, int(0), int(8192)) +
+            concat("lmr_v2_stat_victim", "spin", lmr_v2_stat_victim, int(0), int(8192)) +
+            concat("lmr_v2_stat_caphist", "spin", lmr_v2_stat_caphist, int(0), int(8192)) +
+            concat("lmr_v2_gap", "spin", lmr_v2_gap, int(0), int(4096)) +
+            concat("lmr_v2_gap_lo", "spin", lmr_v2_gap_lo, int(0), int(4096)) +
+            concat("lmr_v2_gap_hi", "spin", lmr_v2_gap_hi, int(0), int(4096)) +
+            concat("lmr_v2_allnode", "spin", lmr_v2_allnode, int(0), int(4096)) +
+            concat("lmr_v2_deeper", "spin", lmr_v2_deeper, int(0), int(1000)) +
+            concat("lmr_v2_shallower", "spin", lmr_v2_shallower, int(-1000), int(1000)) +
+            concat("lmr_v2_nott", "spin", lmr_v2_nott, int(-8192), int(8192)) +
+            concat("lmr_v2_full1", "spin", lmr_v2_full1, int(0), int(65536)) +
+            concat("lmr_v2_full2", "spin", lmr_v2_full2, int(0), int(65536)) +
+            concat("lmr_v2_hindsight", "spin", lmr_v2_hindsight, int(0), int(1)) +
+            concat("lmr_v2_hindsight_margin", "spin", lmr_v2_hindsight_margin, int(-1000), int(1000)) +
             concat("rfp_margin", "spin", rfp_margin, int(1), int(300)) +
             concat("rfp_improving", "spin", rfp_improving, int(0), int(300)) +
             concat("rfp_margin_base", "spin", rfp_margin_base, int(0), int(300)) +
@@ -468,6 +649,7 @@ public:
             concat("lmp_sf_depth", "spin", lmp_sf_depth, int(1), int(63)) +
             concat("lmp_sf_min_depth", "spin", lmp_sf_min_depth, int(1), int(63)) +
             concat("se_depth", "spin", se_depth, int(4), int(16)) +
+            concat("se_sf", "spin", se_sf, int(0), int(1)) +
             concat("se_margin_mult", "spin", se_margin_mult, int(1), int(10)) +
             concat("se_entry_slack", "spin", se_entry_slack, int(0), int(10)) +
             concat("se_double_margin", "spin", se_double_margin, int(5), int(300)) +
@@ -595,6 +777,132 @@ public:
             cont_hist_ply4 = std::clamp(std::stoi(value), 0, 4);
         else if (lc == "cont_hist_ply6")
             cont_hist_ply6 = std::clamp(std::stoi(value), 0, 4);
+        else if (lc == "hist_pawn")
+            hist_pawn = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "hist_lowply")
+            hist_lowply = std::clamp(std::stoi(value), 0, 2000);
+        else if (lc == "hist_update_v2")
+            hist_update_v2 = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "hist_lmr_stat")
+            hist_lmr_stat = std::clamp(std::stoi(value), 0, 65536);
+        else if (lc == "ss_move_fix")
+            ss_move_fix = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "ml_v2")
+            ml_v2 = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "ml_lmp_base")
+            ml_lmp_base = std::clamp(std::stoi(value), 0, 64);
+        else if (lc == "ml_rd_noimp")
+            ml_rd_noimp = std::clamp(std::stoi(value), 0, 2048);
+        else if (lc == "ml_rd_ttpv")
+            ml_rd_ttpv = std::clamp(std::stoi(value), -2048, 4096);
+        else if (lc == "ml_rd_pv")
+            ml_rd_pv = std::clamp(std::stoi(value), -2048, 4096);
+        else if (lc == "ml_cfut_depth")
+            ml_cfut_depth = std::clamp(std::stoi(value), 0, 64);
+        else if (lc == "ml_cfut_base")
+            ml_cfut_base = std::clamp(std::stoi(value), -500, 1000);
+        else if (lc == "ml_cfut_mult")
+            ml_cfut_mult = std::clamp(std::stoi(value), 0, 1000);
+        else if (lc == "ml_cfut_hist")
+            ml_cfut_hist = std::clamp(std::stoi(value), 0, 512);
+        else if (lc == "ml_csee_mult")
+            ml_csee_mult = std::clamp(std::stoi(value), 0, 1000);
+        else if (lc == "ml_csee_hist")
+            ml_csee_hist = std::clamp(std::stoi(value), 0, 512);
+        else if (lc == "ml_cont_prune")
+            ml_cont_prune = std::clamp(std::stoi(value), 0, 65536);
+        else if (lc == "ml_pawn_w")
+            ml_pawn_w = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "ml_main_w")
+            ml_main_w = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "ml_hist_div")
+            ml_hist_div = std::clamp(std::stoi(value), 10, 1000);
+        else if (lc == "ml_fut_depth")
+            ml_fut_depth = std::clamp(std::stoi(value), 0, 64);
+        else if (lc == "ml_fut_base")
+            ml_fut_base = std::clamp(std::stoi(value), -500, 1000);
+        else if (lc == "ml_fut_mult")
+            ml_fut_mult = std::clamp(std::stoi(value), 0, 1000);
+        else if (lc == "ml_fut_above")
+            ml_fut_above = std::clamp(std::stoi(value), -500, 500);
+        else if (lc == "ml_see_quiet")
+            ml_see_quiet = std::clamp(std::stoi(value), 0, 200);
+        else if (lc == "ml_pv_guard")
+            ml_pv_guard = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "lmr_v2")
+            lmr_v2 = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "lmr_v2_log") {
+            lmr_v2_log = std::clamp(std::stoi(value), 0, 8192);
+            lmr_dirty = true;
+        }
+        else if (lc == "lmr_v2_noimp")
+            lmr_v2_noimp = std::clamp(std::stoi(value), 0, 2048);
+        else if (lc == "lmr_v2_window")
+            lmr_v2_window = std::clamp(std::stoi(value), -4096, 4096);
+        else if (lc == "lmr_v2_base")
+            lmr_v2_base = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttpv")
+            lmr_v2_ttpv = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttpv_pv")
+            lmr_v2_ttpv_pv = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttpv_alpha")
+            lmr_v2_ttpv_alpha = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttpv_depth")
+            lmr_v2_ttpv_depth = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttpv_cut")
+            lmr_v2_ttpv_cut = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_movecount")
+            lmr_v2_movecount = std::clamp(std::stoi(value), -1024, 1024);
+        else if (lc == "lmr_v2_corr")
+            lmr_v2_corr = std::clamp(std::stoi(value), 0, 8192);
+        else if (lc == "lmr_v2_cut")
+            lmr_v2_cut = std::clamp(std::stoi(value), -8192, 16384);
+        else if (lc == "lmr_v2_cut_nott")
+            lmr_v2_cut_nott = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttcapture")
+            lmr_v2_ttcapture = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_cutoff")
+            lmr_v2_cutoff = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_cutoff2")
+            lmr_v2_cutoff2 = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_cutoff_all")
+            lmr_v2_cutoff_all = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_ttmove")
+            lmr_v2_ttmove = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_stat")
+            lmr_v2_stat = std::clamp(std::stoi(value), 0, 4096);
+        else if (lc == "lmr_v2_stat_main")
+            lmr_v2_stat_main = std::clamp(std::stoi(value), 0, 8192);
+        else if (lc == "lmr_v2_stat_cmh")
+            lmr_v2_stat_cmh = std::clamp(std::stoi(value), 0, 8192);
+        else if (lc == "lmr_v2_stat_fmh")
+            lmr_v2_stat_fmh = std::clamp(std::stoi(value), 0, 8192);
+        else if (lc == "lmr_v2_stat_victim")
+            lmr_v2_stat_victim = std::clamp(std::stoi(value), 0, 8192);
+        else if (lc == "lmr_v2_stat_caphist")
+            lmr_v2_stat_caphist = std::clamp(std::stoi(value), 0, 8192);
+        else if (lc == "lmr_v2_gap")
+            lmr_v2_gap = std::clamp(std::stoi(value), 0, 4096);
+        else if (lc == "lmr_v2_gap_lo")
+            lmr_v2_gap_lo = std::clamp(std::stoi(value), 0, 4096);
+        else if (lc == "lmr_v2_gap_hi")
+            lmr_v2_gap_hi = std::clamp(std::stoi(value), 0, 4096);
+        else if (lc == "lmr_v2_allnode")
+            lmr_v2_allnode = std::clamp(std::stoi(value), 0, 4096);
+        else if (lc == "lmr_v2_deeper")
+            lmr_v2_deeper = std::clamp(std::stoi(value), 0, 1000);
+        else if (lc == "lmr_v2_shallower")
+            lmr_v2_shallower = std::clamp(std::stoi(value), -1000, 1000);
+        else if (lc == "lmr_v2_nott")
+            lmr_v2_nott = std::clamp(std::stoi(value), -8192, 8192);
+        else if (lc == "lmr_v2_full1")
+            lmr_v2_full1 = std::clamp(std::stoi(value), 0, 65536);
+        else if (lc == "lmr_v2_full2")
+            lmr_v2_full2 = std::clamp(std::stoi(value), 0, 65536);
+        else if (lc == "lmr_v2_hindsight")
+            lmr_v2_hindsight = std::clamp(std::stoi(value), 0, 1);
+        else if (lc == "lmr_v2_hindsight_margin")
+            lmr_v2_hindsight_margin = std::clamp(std::stoi(value), -1000, 1000);
         else if (lc == "tt_off")
             tt_off = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_stats")
@@ -713,6 +1021,8 @@ public:
             lmp_sf_min_depth = std::clamp(std::stoi(value), 1, 63);
         else if (lc == "se_depth")
             se_depth = std::max(4, std::stoi(value));
+        else if (lc == "se_sf")
+            se_sf = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "se_margin_mult")
             se_margin_mult = std::max(1, std::stoi(value));
         else if (lc == "se_entry_slack")
