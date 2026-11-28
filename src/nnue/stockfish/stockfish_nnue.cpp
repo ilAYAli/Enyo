@@ -85,6 +85,9 @@ struct PlyState {
     // features[].threats hold this position's lists. The move-driven update
     // only needs the changes, so it leaves them stale.
     bool threats_listed = false;
+    // features[c].halfka holds this position's list. Only king moves and
+    // refreshes read the lists, so ordinary moves leave them to EnsureHalfka.
+    std::array<bool, 2> halfka_listed{};
 };
 
 // The refresh cache (Stockfish's AccumulatorCaches, "Finny tables"): per
@@ -289,7 +292,7 @@ bool UpdateFromMove(
     if (!move) {
         // Null move: no piece moved, so features and accumulators carry over.
         for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
-            CopyFeatures(state.features[perspective].halfka, parent.features[perspective].halfka);
+            state.halfka_listed[perspective] = false;
             if (parent.threats_listed)
                 CopyFeatures(state.features[perspective].threats, parent.features[perspective].threats);
             auto & pending = state.pending[perspective];
@@ -351,10 +354,12 @@ bool UpdateFromMove(
             active_model->GetThreatFeatures(board, threats);
             state.features[color].halfka = KingFeatures<Inputs>(board, color);
             state.features[color].threats = threats[color];
+            state.halfka_listed[color] = true;
         } else if (pending.king) {
             // This perspective's king bucket changed: every piece-square
             // feature does.
             state.features[color].halfka = KingFeatures<Inputs>(board, color);
+            state.halfka_listed[color] = true;
         } else {
             // This perspective's king did not move: at most two pieces leave
             // a square and two arrive.
@@ -372,13 +377,29 @@ bool UpdateFromMove(
                 halfka.add(KingFeature<Inputs>(color, rook_to, enyo::rook, mover, king_square));
             order(halfka.removed, halfka.removed_size);
             order(halfka.added, halfka.added_size);
-            PatchFeatures(
-                state.features[color].halfka, parent.features[color].halfka,
-                halfka.removed.data(), halfka.removed_size,
-                halfka.added.data(), halfka.added_size);
+            state.halfka_listed[color] = false;
         }
     }
     return true;
+}
+
+// Brings plies[ply]'s HalfKA list for `color` up to date from the nearest
+// listed ancestor and the pending changes of the plies after it.
+template<size_t Hidden>
+void EnsureHalfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
+    std::vector<PlyState<Hidden>> & plies = stack.plies;
+    size_t first = ply;
+    while (!plies[first].halfka_listed[color]) {
+        assert(first > 0);
+        --first;
+    }
+    for (size_t p = first + 1; p <= ply; ++p) {
+        const auto & delta = plies[p].pending[color].halfka;
+        PatchFeatures(
+            plies[p].features[color].halfka, plies[p - 1].features[color].halfka,
+            delta.removed.data(), delta.removed_size, delta.added.data(), delta.added_size);
+        plies[p].halfka_listed[color] = true;
+    }
 }
 
 // Brings plies[ply]'s accumulators up to date, applying the pending updates
@@ -399,8 +420,10 @@ void Materialize(Stack<Hidden> & stack, size_t ply) {
             const PendingUpdate & pending = state.pending[color];
             if (pending.refresh)
                 RefreshPerspective(stack, state, color);
-            else if (pending.king)
+            else if (pending.king) {
+                EnsureHalfka(stack, p - 1, color);
                 UpdateKingPerspective(stack, state, plies[p - 1], color, pending.threats);
+            }
             else
                 active_model->ApplyDeltas(
                     &plies[p - 1].accumulators[perspective], state.accumulators[perspective],
@@ -453,9 +476,12 @@ template<KingInputs Inputs, size_t Hidden>
 void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     std::vector<PlyState<Hidden>> & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
-    // A child still pending holds changes relative to the position this ply
-    // held; it must not be reused under the new one.
-    if (ply + 1 < plies.size() && !plies[ply + 1].computed)
+    // A child still pending, or without its own HalfKA lists, holds changes
+    // relative to the position this ply held; it must not be reused under the
+    // new one.
+    if (ply + 1 < plies.size()
+        && (!plies[ply + 1].computed || !plies[ply + 1].halfka_listed[enyo::white]
+            || !plies[ply + 1].halfka_listed[enyo::black]))
         plies[ply + 1].valid = false;
     state.computed = false;
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective)
@@ -471,7 +497,10 @@ void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
             updated = UpdateFromMove<Inputs>(board, state, parent);
             if (!updated && parent.threats_listed) {
                 Materialize(stack, ply - 1);
+                EnsureHalfka(stack, ply - 1, enyo::white);
+                EnsureHalfka(stack, ply - 1, enyo::black);
                 GetFeatures<Inputs>(board, state.features);
+                state.halfka_listed = {true, true};
                 UpdateFromParent(stack, state, parent);
                 state.computed = true;
                 state.threats_listed = true;
@@ -481,6 +510,7 @@ void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     }
     if (!updated) {
         GetFeatures<Inputs>(board, state.features);
+        state.halfka_listed = {true, true};
         Refresh(stack, state);
         state.computed = true;
         state.threats_listed = true;
