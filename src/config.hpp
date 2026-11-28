@@ -93,7 +93,7 @@ public:
     int tm_volatility_threshold = 96;
     // Sudden death with increment: soft = time / tm_inc_time_div
     // + inc * tm_inc_frac / 100; hard = min(time / 6, soft * 3).
-    int tm_inc_time_div = 30;
+    int tm_inc_time_div = 22;
     int tm_inc_frac = 75;
     // Shaping of the net's output (see ScaleNetOutput).
     int eval_psqt_weight = 127;          // /128
