@@ -811,7 +811,6 @@ public:
             case capture_init:
             case probcut_init:
             case qcapture_init:
-                canonical_order<Us>(moves, moves + n_capt);
                 cur = end_bad_captures = moves;
                 end_cur = end_captures = score_captures();
                 partial_insertion_sort(cur, end_cur, std::numeric_limits<int>::min());
@@ -836,7 +835,6 @@ public:
                     for (const Move m : all)
                         if (!is_tactical(m))
                             moves[n_all++] = {0, m};
-                    canonical_order<Us>(moves + n_capt, moves + n_all);
                     end_cur = end_generated = score_quiets();
                     partial_insertion_sort(cur, end_cur, -3560 * depth);
                 }
@@ -865,7 +863,6 @@ public:
                 return Move{};
 
             case evasion_init:
-                canonical_order<Us>(moves, moves + n_all);
                 cur = moves;
                 end_cur = end_generated = score_evasions();
                 partial_insertion_sort(cur, end_cur, std::numeric_limits<int>::min());
