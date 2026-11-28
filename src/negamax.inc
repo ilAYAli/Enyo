@@ -21,26 +21,20 @@ constexpr int to_internal(int enyo_units)
 }
 
 // ---------------------------------------------------------------- values --
-constexpr int VALUE_ZERO = 0;
-constexpr int VALUE_DRAW = 0;
-constexpr int VALUE_NONE = Value::none;          // 32767
-constexpr int VALUE_INFINITE = Value::infinite;  // 32766
-constexpr int VALUE_MATE = Value::mate;          // 30000
-constexpr int VALUE_MATE_IN_MAX_PLY = VALUE_MATE - MAX_PLY;
-constexpr int VALUE_TB = VALUE_MATE_IN_MAX_PLY - 1;
-constexpr int VALUE_TB_WIN_IN_MAX_PLY = VALUE_TB - MAX_PLY;
-constexpr int VALUE_TB_LOSS_IN_MAX_PLY = -VALUE_TB_WIN_IN_MAX_PLY;
-constexpr int DEPTH_QS = 0;
-constexpr int DEPTH_UNSEARCHED = -2;
+constexpr int tb_score = Value::mate_in_max_ply - 1;
+constexpr int tb_win_bound = tb_score - MAX_PLY;
+constexpr int tb_loss_bound = -tb_win_bound;
+constexpr int qs_depth = 0;
+constexpr int unsearched_depth = -2;
 
-constexpr int BOUND_NONE = 0, BOUND_UPPER = 1, BOUND_LOWER = 2, BOUND_EXACT = 3;
+constexpr int bound_none = 0, bound_upper = 1, bound_lower = 2, bound_exact = 3;
 
-constexpr bool is_valid(int v) { return v != VALUE_NONE; }
-constexpr bool is_win(int v) { return v >= VALUE_TB_WIN_IN_MAX_PLY; }
-constexpr bool is_loss(int v) { return v <= VALUE_TB_LOSS_IN_MAX_PLY; }
+constexpr bool is_valid(int v) { return v != Value::none; }
+constexpr bool is_win(int v) { return v >= tb_win_bound; }
+constexpr bool is_loss(int v) { return v <= tb_loss_bound; }
 constexpr bool is_decisive(int v) { return is_win(v) || is_loss(v); }
-constexpr bool is_mate(int v) { return v >= VALUE_MATE_IN_MAX_PLY; }
-constexpr bool is_mated(int v) { return v <= -VALUE_MATE_IN_MAX_PLY; }
+constexpr bool is_mate(int v) { return v >= Value::mate_in_max_ply; }
+constexpr bool is_mated(int v) { return v <= -Value::mate_in_max_ply; }
 // Enyo's mate convention (mate - 1 - ply), so UCI "mate N" output stays right.
 constexpr int mate_in_ply(int ply) { return static_cast<int>(enyo::mate_in(ply)); }
 constexpr int mated_in_ply(int ply) { return static_cast<int>(enyo::mated_in(ply)); }
@@ -53,11 +47,11 @@ constexpr int PieceValueE[piece_type_nb] = {0, 100, 375, 397, 613, 1220, 0};
 constexpr std::array<int, 16> lmr_divisor = {3637, 2787, 2761, 2939, 3171, 3347, 3147, 2762,
                                             2772, 3106, 3107, 3060, 3112, 2991, 3090, 3542};
 
-constexpr int CORRECTION_HISTORY_LIMIT = 1024;
-constexpr int LOW_PLY_HISTORY_SIZE = 5;
-constexpr int PAWN_HISTORY_SIZE = 8192;
-constexpr int CORRHIST_SIZE = 65536;
-constexpr int SEARCHEDLIST_CAPACITY = 32;
+constexpr int correction_history_limit = 1024;
+constexpr int low_ply_history_size = 5;
+constexpr int pawn_history_size = 8192;
+constexpr int correction_history_size = 65536;
+constexpr int searched_list_capacity = 32;
 
 // --------------------------------------------------------------- helpers --
 inline int pcidx(Color c, PieceType pt) { return static_cast<int>(c) * 8 + static_cast<int>(pt); }
@@ -162,11 +156,11 @@ struct RootMove {
         return m.score != score ? m.score < score : m.previous_score < previous_score;
     }
     uint64_t effort = 0;
-    int score = -VALUE_INFINITE;
-    int previous_score = -VALUE_INFINITE;
-    int average_score = -VALUE_INFINITE;
-    int64_t mean_squared_score = -int64_t(VALUE_INFINITE) * VALUE_INFINITE;
-    int uci_score = -VALUE_INFINITE;
+    int score = -Value::infinite;
+    int previous_score = -Value::infinite;
+    int average_score = -Value::infinite;
+    int64_t mean_squared_score = -int64_t(Value::infinite) * Value::infinite;
+    int uci_score = -Value::infinite;
     bool inexact_lower = false;
     bool inexact_upper = false;
     int sel_depth = 0;
@@ -184,11 +178,11 @@ struct CorrBundle {
 
 struct SearchState {
     std::array<std::array<int16_t, 65536>, color_nb> main_history;         // D 7183
-    std::array<std::array<int16_t, 65536>, LOW_PLY_HISTORY_SIZE> low_ply_history;  // D 7183
+    std::array<std::array<int16_t, 65536>, low_ply_history_size> low_ply_history;  // D 7183
     std::array<std::array<std::array<int16_t, piece_type_nb>, square_nb>, 16> capture_history;  // D 10692
     PieceToHistory continuation_history[2][2][16][square_nb];             // D 30000
-    std::array<PieceToHistory, PAWN_HISTORY_SIZE> pawn_history;           // D 8192
-    std::array<std::array<CorrBundle, color_nb>, CORRHIST_SIZE> correction_history;  // D 1024
+    std::array<PieceToHistory, pawn_history_size> pawn_history;           // D 8192
+    std::array<std::array<CorrBundle, color_nb>, correction_history_size> correction_history;  // D 1024
     CorrPieceTo continuation_correction_history[16][square_nb];            // D 1024
     int16_t tt_move_history;                                                // D 8192
     int reductions[MAX_MOVES];
@@ -525,7 +519,7 @@ template <Color Us>
 bool see_ge(const Board & b, const NodeInfo & ni, Move m, int threshold)
 {
     if (!is_normal(m))
-        return VALUE_ZERO >= threshold;
+        return Value::draw >= threshold;
     const square_t from = m.src_sq(), to = m.dst_sq();
     int swap = PieceValueE[b.pt_mb[to]] - threshold;
     if (swap < 0)
@@ -650,7 +644,7 @@ struct HV {
     }
     int lowply(Move m) const
     {
-        return ply >= LOW_PLY_HISTORY_SIZE ? 0 : st.low_ply_history[static_cast<size_t>(ply)][static_cast<size_t>(mraw(m))];
+        return ply >= low_ply_history_size ? 0 : st.low_ply_history[static_cast<size_t>(ply)][static_cast<size_t>(mraw(m))];
     }
     int capt(Move m, PieceType captured) const
     {
@@ -660,7 +654,7 @@ struct HV {
 
 inline HV make_hv(const Ctx & c, const Stack * ss, Color us, const NodeInfo & ni)
 {
-    HV hv {c.st, us, {}, ni.pawn_key & (PAWN_HISTORY_SIZE - 1), ss->ply};
+    HV hv {c.st, us, {}, ni.pawn_key & (pawn_history_size - 1), ss->ply};
     for (int k = 0; k < 6; ++k)
         hv.ch[k] = (ss - k - 1)->continuation_history;
     return hv;
@@ -672,11 +666,11 @@ inline HV make_hv(const Ctx & c, const Stack * ss, Color us, const NodeInfo & ni
 template <Color Us>
 class MovePicker {
 public:
-    enum Stages {
-        MAIN_TT, CAPTURE_INIT, GOOD_CAPTURE, QUIET_INIT, GOOD_QUIET, BAD_CAPTURE, BAD_QUIET,
-        EVASION_TT, EVASION_INIT, EVASION,
-        PROBCUT_TT, PROBCUT_INIT, PROBCUT,
-        QSEARCH_TT, QCAPTURE_INIT, QCAPTURE
+    enum Stage {
+        main_tt, capture_init, good_capture, quiet_init, good_quiet, bad_capture, bad_quiet,
+        evasion_tt, evasion_init, evasion,
+        probcut_tt, probcut_init, probcut,
+        qsearch_tt, qcapture_init, qcapture
     };
 
     // Main search and quiescence search.
@@ -700,7 +694,7 @@ public:
             for (const Move m : legal)
                 moves[n_all++] = {m, 0};
             n_capt = n_all;
-            stage = EVASION_TT + !tt_ok;
+            stage = evasion_tt + !tt_ok;
         } else {
             for (const Move m : legal)
                 if (capture_stage(m))
@@ -710,7 +704,7 @@ public:
                 for (const Move m : legal)
                     if (!capture_stage(m))
                         moves[n_all++] = {m, 0};
-            stage = (depth > 0 ? MAIN_TT : QSEARCH_TT) + !tt_ok;
+            stage = (depth > 0 ? main_tt : qsearch_tt) + !tt_ok;
         }
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
     }
@@ -728,7 +722,7 @@ public:
                 moves[n_all++] = {m, 0};
         n_capt = n_all;
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
-        stage = PROBCUT_TT + !tt_ok;
+        stage = probcut_tt + !tt_ok;
     }
 
     ~MovePicker() { c.st.arena_top -= MAX_MOVES; }
@@ -742,16 +736,16 @@ public:
         constexpr int good_quiet_threshold = -14000;
     top:
         switch (stage) {
-            case MAIN_TT:
-            case EVASION_TT:
-            case QSEARCH_TT:
-            case PROBCUT_TT:
+            case main_tt:
+            case evasion_tt:
+            case qsearch_tt:
+            case probcut_tt:
                 ++stage;
                 return tt_move;
 
-            case CAPTURE_INIT:
-            case PROBCUT_INIT:
-            case QCAPTURE_INIT:
+            case capture_init:
+            case probcut_init:
+            case qcapture_init:
                 canonical_order<Us>(moves, moves + n_capt);
                 cur = end_bad_captures = moves;
                 end_cur = end_captures = score_captures();
@@ -759,7 +753,7 @@ public:
                 ++stage;
                 goto top;
 
-            case GOOD_CAPTURE:
+            case good_capture:
                 if (select([&]() {
                         if (see_ge<Us>(c.b, ni, cur->move, from_internal(-cur->value / 18)))
                             return true;
@@ -770,7 +764,7 @@ public:
                 ++stage;
                 [[fallthrough]];
 
-            case QUIET_INIT:
+            case quiet_init:
                 if (!skip_quiets) {
                     canonical_order<Us>(moves + n_capt, moves + n_all);
                     end_cur = end_generated = score_quiets();
@@ -779,7 +773,7 @@ public:
                 ++stage;
                 [[fallthrough]];
 
-            case GOOD_QUIET:
+            case good_quiet:
                 if (!skip_quiets && select([&]() { return cur->value > good_quiet_threshold; }))
                     return (cur - 1)->move;
                 cur = moves;
@@ -787,7 +781,7 @@ public:
                 ++stage;
                 [[fallthrough]];
 
-            case BAD_CAPTURE:
+            case bad_capture:
                 if (select([]() { return true; }))
                     return (cur - 1)->move;
                 cur = end_captures;
@@ -795,12 +789,12 @@ public:
                 ++stage;
                 [[fallthrough]];
 
-            case BAD_QUIET:
+            case bad_quiet:
                 if (!skip_quiets)
                     return select([&]() { return cur->value <= good_quiet_threshold; });
                 return Move{};
 
-            case EVASION_INIT:
+            case evasion_init:
                 canonical_order<Us>(moves, moves + n_all);
                 cur = moves;
                 end_cur = end_generated = score_evasions();
@@ -808,11 +802,11 @@ public:
                 ++stage;
                 [[fallthrough]];
 
-            case EVASION:
-            case QCAPTURE:
+            case evasion:
+            case qcapture:
                 return select([]() { return true; });
 
-            case PROBCUT:
+            case probcut:
                 return select([&]() { return see_ge<Us>(c.b, ni, cur->move, threshold); });
         }
         return Move{};
@@ -915,7 +909,7 @@ private:
             const int t = 20 * (static_cast<int>((q.threat_by_lesser[pt] >> from) & 1)
                               - static_cast<int>((q.threat_by_lesser[pt] >> to) & 1));
             v += PieceValueInternal[pt] * t;
-            if (ply < LOW_PLY_HISTORY_SIZE)
+            if (ply < low_ply_history_size)
                 v += 8 * hv.lowply(m) / (1 + ply);
             moves[i].value = v;
         }
@@ -949,26 +943,26 @@ private:
 };
 
 // ------------------------------------------------------------- histories --
-inline int value_draw(uint64_t nodes) { return VALUE_DRAW - 1 + static_cast<int>(nodes & 0x2); }
+inline int value_draw(uint64_t nodes) { return Value::draw - 1 + static_cast<int>(nodes & 0x2); }
 
 inline int value_to_tt(int v, int ply) { return is_win(v) ? v + ply : is_loss(v) ? v - ply : v; }
 
 inline int value_from_tt(int v, int ply, int r50c)
 {
     if (!is_valid(v))
-        return VALUE_NONE;
+        return Value::none;
     if (is_win(v)) {
-        if (is_mate(v) && VALUE_MATE - v > 100 - r50c)
-            return VALUE_TB_WIN_IN_MAX_PLY - 1;
-        if (VALUE_TB - v > 100 - r50c)
-            return VALUE_TB_WIN_IN_MAX_PLY - 1;
+        if (is_mate(v) && Value::mate - v > 100 - r50c)
+            return tb_win_bound - 1;
+        if (tb_score - v > 100 - r50c)
+            return tb_win_bound - 1;
         return v - ply;
     }
     if (is_loss(v)) {
-        if (is_mated(v) && VALUE_MATE + v > 100 - r50c)
-            return VALUE_TB_LOSS_IN_MAX_PLY + 1;
-        if (VALUE_TB + v > 100 - r50c)
-            return VALUE_TB_LOSS_IN_MAX_PLY + 1;
+        if (is_mated(v) && Value::mate + v > 100 - r50c)
+            return tb_loss_bound + 1;
+        if (tb_score + v > 100 - r50c)
+            return tb_loss_bound + 1;
         return v + ply;
     }
     return v;
@@ -977,10 +971,10 @@ inline int value_from_tt(int v, int ply, int r50c)
 inline int correction_value(const SearchState & st, const NodeInfo & ni, Color us, const Board & b, const Stack * ss)
 {
     const Move m = (ss - 1)->current_move;
-    const int pcv = st.correction_history[ni.pawn_key & (CORRHIST_SIZE - 1)][us].pawn;
-    const int micv = st.correction_history[ni.minor_key & (CORRHIST_SIZE - 1)][us].minor;
-    const int wnpcv = st.correction_history[ni.non_pawn_key[white] & (CORRHIST_SIZE - 1)][us].non_pawn_white;
-    const int bnpcv = st.correction_history[ni.non_pawn_key[black] & (CORRHIST_SIZE - 1)][us].non_pawn_black;
+    const int pcv = st.correction_history[ni.pawn_key & (correction_history_size - 1)][us].pawn;
+    const int micv = st.correction_history[ni.minor_key & (correction_history_size - 1)][us].minor;
+    const int wnpcv = st.correction_history[ni.non_pawn_key[white] & (correction_history_size - 1)][us].non_pawn_white;
+    const int bnpcv = st.correction_history[ni.non_pawn_key[black] & (correction_history_size - 1)][us].non_pawn_black;
     int cntcv = 64049;
     if (m) {
         const auto pc = static_cast<size_t>(pcidx(~us, b.pt_mb[m.dst_sq()]));
@@ -993,7 +987,7 @@ inline int correction_value(const SearchState & st, const NodeInfo & ni, Color u
 inline int to_corrected_static_eval(int v, int cv)
 {
     const int corr = static_cast<int>(static_cast<int64_t>(cv) * 100 / (int64_t{131072} * 208));
-    return std::clamp(v + corr, VALUE_TB_LOSS_IN_MAX_PLY + 1, VALUE_TB_WIN_IN_MAX_PLY - 1);
+    return std::clamp(v + corr, tb_loss_bound + 1, tb_win_bound - 1);
 }
 
 // bonus in internal units.
@@ -1001,17 +995,17 @@ inline void update_correction_history(SearchState & st, const NodeInfo & ni, Col
 {
     const Move m = (ss - 1)->current_move;
     constexpr int non_pawn_weight = 186;
-    upd<CORRECTION_HISTORY_LIMIT>(st.correction_history[ni.pawn_key & (CORRHIST_SIZE - 1)][us].pawn, bonus);
-    upd<CORRECTION_HISTORY_LIMIT>(st.correction_history[ni.minor_key & (CORRHIST_SIZE - 1)][us].minor, bonus * 150 / 128);
-    upd<CORRECTION_HISTORY_LIMIT>(st.correction_history[ni.non_pawn_key[white] & (CORRHIST_SIZE - 1)][us].non_pawn_white,
+    upd<correction_history_limit>(st.correction_history[ni.pawn_key & (correction_history_size - 1)][us].pawn, bonus);
+    upd<correction_history_limit>(st.correction_history[ni.minor_key & (correction_history_size - 1)][us].minor, bonus * 150 / 128);
+    upd<correction_history_limit>(st.correction_history[ni.non_pawn_key[white] & (correction_history_size - 1)][us].non_pawn_white,
                                   bonus * non_pawn_weight / 128);
-    upd<CORRECTION_HISTORY_LIMIT>(st.correction_history[ni.non_pawn_key[black] & (CORRHIST_SIZE - 1)][us].non_pawn_black,
+    upd<correction_history_limit>(st.correction_history[ni.non_pawn_key[black] & (correction_history_size - 1)][us].non_pawn_black,
                                   bonus * non_pawn_weight / 128);
     if (m) {
         const square_t to = m.dst_sq();
         const auto pc = static_cast<size_t>(pcidx(~us, b.pt_mb[to]));
-        upd<CORRECTION_HISTORY_LIMIT>((*(ss - 2)->continuation_correction_history)[pc][to], bonus * 130 / 128);
-        upd<CORRECTION_HISTORY_LIMIT>((*(ss - 4)->continuation_correction_history)[pc][to], bonus * 70 / 128);
+        upd<correction_history_limit>((*(ss - 2)->continuation_correction_history)[pc][to], bonus * 130 / 128);
+        upd<correction_history_limit>((*(ss - 4)->continuation_correction_history)[pc][to], bonus * 70 / 128);
     }
 }
 
@@ -1037,18 +1031,18 @@ inline void update_continuation_histories(Stack * ss, int pc, square_t to, int b
 inline void update_quiet_histories(SearchState & st, const NodeInfo & ni, Color us, Stack * ss, Move move, int bonus)
 {
     upd<7183>(st.main_history[us][static_cast<size_t>(mraw(move))], bonus);
-    if (ss->ply < LOW_PLY_HISTORY_SIZE)
+    if (ss->ply < low_ply_history_size)
         upd<7183>(st.low_ply_history[static_cast<size_t>(ss->ply)][static_cast<size_t>(mraw(move))], bonus * 712 / 1024);
     const int pc = pcidx(us, move.src_piece());
     update_continuation_histories(ss, pc, move.dst_sq(), bonus * 750 / 1024);
-    upd<8192>(st.pawn_history[ni.pawn_key & (PAWN_HISTORY_SIZE - 1)][static_cast<size_t>(pc)][move.dst_sq()],
+    upd<8192>(st.pawn_history[ni.pawn_key & (pawn_history_size - 1)][static_cast<size_t>(pc)][move.dst_sq()],
               bonus * (bonus > -4 ? 1104 : 459) / 1024);
 }
 
 struct SearchedList {
-    Move m[SEARCHEDLIST_CAPACITY];
+    Move m[searched_list_capacity];
     int n = 0;
-    void push_back(Move x) { if (n < SEARCHEDLIST_CAPACITY) m[n++] = x; }
+    void push_back(Move x) { if (n < searched_list_capacity) m[n++] = x; }
     int size() const { return n; }
 };
 
@@ -1151,7 +1145,7 @@ template <Color Us>
 inline int clamped_evaluate(Ctx & c)
 {
     const int v = static_cast<int>(evaluate<Us>(c.b, c.w));
-    return std::clamp(v, VALUE_TB_LOSS_IN_MAX_PLY + 1, VALUE_TB_WIN_IN_MAX_PLY - 1);
+    return std::clamp(v, tb_loss_bound + 1, tb_win_bound - 1);
 }
 
 template <Color Us>
@@ -1172,7 +1166,7 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
     Board & b = c.b;
     SearchState & st = c.st;
 
-    if (alpha < VALUE_DRAW && upcoming_repetition(b, ss->ply)) {
+    if (alpha < Value::draw && upcoming_repetition(b, ss->ply)) {
         alpha = value_draw(c.w.si.nodes);
         if (alpha >= beta)
             return alpha;
@@ -1193,31 +1187,31 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
         st.sel_depth = ss->ply + 1;
 
     if (is_draw<Us>(b, ss->ply, ss->in_check) || ss->ply >= MAX_PLY)
-        return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : VALUE_DRAW;
+        return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : Value::draw;
 
     const uint64_t pos_key = b.hash;
     tt::Transposition::Probe tt_data;
     const bool tt_hit = tt::ttable.read(pos_key, tt_data);
     ss->tt_hit = tt_hit;
     tt_data.move = tt_hit ? tt_data.move : Move{};
-    tt_data.value = tt_hit ? value_from_tt(tt_data.value, ss->ply, rule50_count(b)) : VALUE_NONE;
+    tt_data.value = tt_hit ? value_from_tt(tt_data.value, ss->ply, rule50_count(b)) : Value::none;
     const bool pv_hit = tt_hit && tt_data.is_pv;
 
-    if (!pv_node && tt_data.depth >= DEPTH_QS && is_valid(tt_data.value)
-        && (tt_data.bound & (tt_data.value >= beta ? BOUND_LOWER : BOUND_UPPER)))
+    if (!pv_node && tt_data.depth >= qs_depth && is_valid(tt_data.value)
+        && (tt_data.bound & (tt_data.value >= beta ? bound_lower : bound_upper)))
         return tt_data.value;
 
     const NodeInfo ni(b, ss->keys);
 
     if (ss->in_check)
-        best_value = futility_base = -VALUE_INFINITE;
+        best_value = futility_base = -Value::infinite;
     else {
         const int correction = correction_value(st, ni, Us, b, ss);
         if (ss->tt_hit) {
             const int unadjusted_static_eval = clamped_evaluate<Us>(c);  // no eval slot in Enyo's TT
             ss->static_eval = best_value = to_corrected_static_eval(unadjusted_static_eval, correction);
             if (is_valid(tt_data.value) && !is_decisive(tt_data.value)
-                && (tt_data.bound & (tt_data.value > best_value ? BOUND_LOWER : BOUND_UPPER)))
+                && (tt_data.bound & (tt_data.value > best_value ? bound_lower : bound_upper)))
                 best_value = tt_data.value;
         } else {
             const int unadjusted_static_eval = clamped_evaluate<Us>(c);
@@ -1228,7 +1222,7 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
             if (!is_decisive(best_value))
                 best_value = (441 * best_value + 583 * beta) / 1024;
             if (!ss->tt_hit)
-                tt::ttable.write(pos_key, VALUE_NONE, false, BOUND_LOWER, DEPTH_UNSEARCHED, Move{});
+                tt::ttable.write(pos_key, Value::none, false, bound_lower, unsearched_depth, Move{});
             return best_value;
         }
         if (best_value > alpha)
@@ -1239,7 +1233,7 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
     const int prev_sq = (ss - 1)->current_move ? (ss - 1)->current_move.dst_sq() : 64;
     const HV hv = make_hv(c, ss, Us, ni);
 
-    MovePicker<Us> mp(c, ni, hv, ss->in_check, tt_data.move, DEPTH_QS, ss->ply);
+    MovePicker<Us> mp(c, ni, hv, ss->in_check, tt_data.move, qs_depth, ss->ply);
 
     Move move;
     while ((move = mp.next_move())) {
@@ -1293,14 +1287,14 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
         const bitboard_t empty = ~(b.color_bb[white] | b.color_bb[black]);
         if (!(shift<Up>(b.pt_bb[Us][pawn]) & empty) && !non_pawn_material(b, Us)
             && lm && lm.dst_piece() >= knight && generate_legal_moves<Us>(b).empty())
-            best_value = VALUE_DRAW;
+            best_value = Value::draw;
     }
 
     if (!is_decisive(best_value) && best_value > beta)
         best_value = (462 * best_value + 562 * beta) / 1024;
 
     tt::ttable.write(pos_key, value_to_tt(best_value, ss->ply), pv_hit,
-                        best_value >= beta ? BOUND_LOWER : BOUND_UPPER, DEPTH_QS, best_move);
+                        best_value >= beta ? bound_lower : bound_upper, qs_depth, best_move);
     return best_value;
 }
 
@@ -1325,7 +1319,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
     depth = std::min(depth, MAX_PLY - 1);
 
     // Check if we have an upcoming move that draws by repetition
-    if (!root_node && alpha < VALUE_DRAW && upcoming_repetition(b, ss->ply)) {
+    if (!root_node && alpha < Value::draw && upcoming_repetition(b, ss->ply)) {
         alpha = value_draw(w.si.nodes);
         if (alpha >= beta)
             return alpha;
@@ -1347,8 +1341,8 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
         prior_capture = lm && lm.dst_piece() != no_piece_type;
     }
     ss->move_count = 0;
-    best_value = -VALUE_INFINITE;
-    max_value = VALUE_INFINITE;
+    best_value = -Value::infinite;
+    max_value = Value::infinite;
 
     ss->follow_pv = root_node
                 || ((ss - 1)->follow_pv
@@ -1389,7 +1383,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
     const bool tt_hit = tt::ttable.read(pos_key, tt_data);
     ss->tt_hit = tt_hit;
     tt_data.move = root_node ? st.root_moves[st.pv_idx].pv[0] : tt_hit ? tt_data.move : Move{};
-    tt_data.value = tt_hit ? value_from_tt(tt_data.value, ss->ply, rule50_count(b)) : VALUE_NONE;
+    tt_data.value = tt_hit ? value_from_tt(tt_data.value, ss->ply, rule50_count(b)) : Value::none;
     ss->tt_pv = excluded_move ? ss->tt_pv : pv_node || (tt_hit && tt_data.is_pv);
     tt_capture = tt_data.move && capture_stage(tt_data.move);
 
@@ -1397,7 +1391,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
     // is tried before the static evaluation, which it does not depend on.
     const auto tt_cutoff = [&]() -> bool {
         if (!pv_node && !excluded_move && tt_data.depth > depth - (tt_data.value <= beta) && is_valid(tt_data.value)
-            && (tt_data.bound & (tt_data.value >= beta ? BOUND_LOWER : BOUND_UPPER))
+            && (tt_data.bound & (tt_data.value >= beta ? bound_lower : bound_upper))
             && (cut_node == (tt_data.value >= beta) || depth > 4)) {
             if (tt_data.move && tt_data.value >= beta) {
                 if (!tt_capture)
@@ -1413,7 +1407,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                     tt::Transposition::Probe tt_data_next;
                     const bool hit_next = tt::ttable.read(next_pos_key, tt_data_next);
                     revert_move<Us, true, false>(b);
-                    const int next_value = hit_next ? tt_data_next.value : VALUE_NONE;
+                    const int next_value = hit_next ? tt_data_next.value : Value::none;
                     if (!is_valid(next_value))
                         return true;
                     if ((tt_data.value >= beta) == (-next_value >= beta))
@@ -1422,7 +1416,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                     return true;
             }
         } else if (!pv_node && !excluded_move && tt_data.depth > depth - (tt_data.value <= beta) && is_valid(tt_data.value)
-                   && tt_data.bound != BOUND_EXACT && (tt_data.bound & (tt_data.value >= beta ? BOUND_UPPER : BOUND_LOWER))
+                   && tt_data.bound != bound_exact && (tt_data.bound & (tt_data.value >= beta ? bound_upper : bound_lower))
                    && depth > 5) {
             tt::ttable.penalize(pos_key);
         }
@@ -1432,7 +1426,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
     if (depth_fixed && tt_cutoff())
         return tt_data.value;
 
-    int unadjusted_static_eval = VALUE_NONE;
+    int unadjusted_static_eval = Value::none;
     if (ss->in_check)
         ss->static_eval = eval = (ss - 2)->static_eval;
     else if (excluded_move)
@@ -1440,12 +1434,12 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
     else if (ss->tt_hit) {
         unadjusted_static_eval = clamped_evaluate<Us>(c);  // Enyo's TT has no eval slot
         ss->static_eval = eval = to_corrected_static_eval(unadjusted_static_eval, correction);
-        if (is_valid(tt_data.value) && (tt_data.bound & (tt_data.value > eval ? BOUND_LOWER : BOUND_UPPER)))
+        if (is_valid(tt_data.value) && (tt_data.bound & (tt_data.value > eval ? bound_lower : bound_upper)))
             eval = tt_data.value;
     } else {
         unadjusted_static_eval = clamped_evaluate<Us>(c);
         ss->static_eval = eval = to_corrected_static_eval(unadjusted_static_eval, correction);
-        tt::ttable.write(pos_key, VALUE_NONE, ss->tt_pv, BOUND_NONE, DEPTH_UNSEARCHED, Move{});
+        tt::ttable.write(pos_key, Value::none, ss->tt_pv, bound_none, unsearched_depth, Move{});
     }
     (void)unadjusted_static_eval;
 
@@ -1469,20 +1463,20 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                 && rule50_count(b) == 0 && !b.gamestate.can_castle(CastlingRights::any_castling)) {
                 const auto status = syzygy::WDL_probe(b);
                 if (status != syzygy::Status::Error) {
-                    const int tb_value = VALUE_TB - ss->ply;
+                    const int tb_value = tb_score - ss->ply;
                     value = status == syzygy::Status::Loss ? -tb_value
                           : status == syzygy::Status::Win  ? tb_value
-                                                           : VALUE_DRAW;
-                    const int bnd = status == syzygy::Status::Loss ? BOUND_UPPER
-                                  : status == syzygy::Status::Win  ? BOUND_LOWER
-                                                                   : BOUND_EXACT;
-                    if (bnd == BOUND_EXACT || (bnd == BOUND_LOWER ? value >= beta : value <= alpha)) {
+                                                           : Value::draw;
+                    const int bnd = status == syzygy::Status::Loss ? bound_upper
+                                  : status == syzygy::Status::Win  ? bound_lower
+                                                                   : bound_exact;
+                    if (bnd == bound_exact || (bnd == bound_lower ? value >= beta : value <= alpha)) {
                         tt::ttable.write(pos_key, value_to_tt(value, ss->ply), ss->tt_pv, bnd,
                                             std::min(MAX_PLY - 1, depth + 6), Move{});
                         return value;
                     }
                     if (pv_node) {
-                        if (bnd == BOUND_LOWER)
+                        if (bnd == bound_lower)
                             best_value = value, alpha = std::max(alpha, best_value);
                         else
                             max_value = value;
@@ -1499,7 +1493,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
             const int eval_diff = std::clamp(-to_internal((ss - 1)->static_eval + ss->static_eval), -189, 194) + 60;
             upd<7183>(st.main_history[Them][static_cast<size_t>(mraw(prev))], eval_diff * 11);
             if (!tt_hit && b.pt_mb[prev_sq] != pawn && !is_promotion(prev))
-                upd<8192>(st.pawn_history[ni.pawn_key & (PAWN_HISTORY_SIZE - 1)]
+                upd<8192>(st.pawn_history[ni.pawn_key & (pawn_history_size - 1)]
                               [static_cast<size_t>(pcidx(Them, b.pt_mb[prev_sq]))][static_cast<size_t>(prev_sq)],
                           eval_diff * 13);
         }
@@ -1557,7 +1551,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                                                            !cut_node);
                 undo_move<Us>(c);
                 if (value >= prob_cut_beta) {
-                    tt::ttable.write(pos_key, value_to_tt(value, ss->ply), ss->tt_pv, BOUND_LOWER, prob_cut_depth + 1,
+                    tt::ttable.write(pos_key, value_to_tt(value, ss->ply), ss->tt_pv, bound_lower, prob_cut_depth + 1,
                                         move);
                     if (!is_decisive(value))
                         return value - (prob_cut_beta - beta);
@@ -1569,7 +1563,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
     // moves_loop: when in check, search starts here
 
     prob_cut_beta = beta + from_internal(params::probcut_tt_margin);
-    if ((tt_data.bound & BOUND_LOWER) && tt_data.depth >= depth - 4 && tt_data.value >= prob_cut_beta
+    if ((tt_data.bound & bound_lower) && tt_data.depth >= depth - 4 && tt_data.value >= prob_cut_beta
         && !is_decisive(beta) && is_valid(tt_data.value) && !is_decisive(tt_data.value))
         return prob_cut_beta;
 
@@ -1629,7 +1623,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
 
                 // SEE based pruning for captures and checks.
                 const int margin = params::see_cap_mult * depth + capt_hist * params::see_cap_hist / 1024;
-                if ((alpha >= VALUE_DRAW || non_pawn_material(b, Us) != PieceValueInternal[move.src_piece()])
+                if ((alpha >= Value::draw || non_pawn_material(b, Us) != PieceValueInternal[move.src_piece()])
                     && !see_ge<Us>(b, ni, move, -from_internal(margin)))
                     continue;
             } else if (!ss->follow_pv || !pv_node) {
@@ -1662,7 +1656,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
         }
 
         if (!root_node && move == tt_data.move && !excluded_move && depth >= 6 + ss->tt_pv && is_valid(tt_data.value)
-            && !is_decisive(tt_data.value) && (tt_data.bound & BOUND_LOWER) && tt_data.depth >= depth - 3
+            && !is_decisive(tt_data.value) && (tt_data.bound & bound_lower) && tt_data.depth >= depth - 3
             && !is_shuffling(move, ss, b) && !seek_mate) {
             const int singular_beta = tt_data.value - from_internal((params::se_margin_base + params::se_margin_ttpv * (ss->tt_pv && !pv_node)) * depth / 63);
             const int singular_depth = new_depth / 2;
@@ -1684,7 +1678,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                 upd<8192>(st.tt_move_history, -421 - 110 * depth);
                 if (!ss->in_check && value > ss->static_eval) {
                     const int bonus = std::clamp(to_internal(value - ss->static_eval) * singular_depth * 177 / 1024,
-                                                 -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
+                                                 -correction_history_limit / 4, correction_history_limit / 4);
                     update_correction_history(st, ni, Us, b, ss, bonus);
                 }
                 return value;
@@ -1766,7 +1760,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
         undo_move<Us>(c);
 
         if (thread::pool.stop.load(std::memory_order_relaxed))
-            return VALUE_ZERO;
+            return Value::draw;
 
         if constexpr (root_node) {
             RootMove & rm = *std::find(st.root_moves.begin(), st.root_moves.end(), move);
@@ -1779,12 +1773,12 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                                             min_weight, max_weight);
             const uint64_t w_mss = std::min(wgt, uint64_t(16));
             const int64_t v2 = int64_t(value) * std::abs(value);
-            if (rm.average_score == -VALUE_INFINITE)
+            if (rm.average_score == -Value::infinite)
                 rm.average_score = value;
             else
                 rm.average_score = static_cast<int>((int64_t(value) * int64_t(wgt) + int64_t(rm.average_score) * int64_t(Scale - wgt))
                                                    / int64_t(Scale));
-            if (rm.mean_squared_score == -int64_t(VALUE_INFINITE) * VALUE_INFINITE)
+            if (rm.mean_squared_score == -int64_t(Value::infinite) * Value::infinite)
                 rm.mean_squared_score = v2;
             else
                 rm.mean_squared_score = (v2 * int64_t(w_mss) + rm.mean_squared_score * int64_t(Scale - w_mss)) / int64_t(Scale);
@@ -1820,7 +1814,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
                     w.pvline.len[0] = static_cast<uint8_t>(len);
                 }
             } else
-                rm.score = -VALUE_INFINITE;
+                rm.score = -Value::infinite;
         }
 
         // Promote an equal alternative now and then.
@@ -1843,7 +1837,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
             }
         }
 
-        if (move != best_move && move_count <= SEARCHEDLIST_CAPACITY) {
+        if (move != best_move && move_count <= searched_list_capacity) {
             if (capture)
                 captures_searched.push_back(move);
             else
@@ -1855,7 +1849,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
         best_value = (best_value * depth + beta) / (depth + 1);
 
     if (!move_count)
-        best_value = excluded_move ? alpha : ss->in_check ? mated_in_ply(ss->ply) : VALUE_DRAW;
+        best_value = excluded_move ? alpha : ss->in_check ? mated_in_ply(ss->ply) : Value::draw;
     else if (best_move) {
         update_all_stats(c, ni, Us, ss, best_move, prev_sq, quiets_searched, captures_searched, depth, tt_data.move, pv_node);
         if (!pv_node)
@@ -1873,7 +1867,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
         update_continuation_histories(ss - 1, ppc, static_cast<square_t>(prev_sq), scaled_bonus * 263 / 16384);
         upd<7183>(st.main_history[Them][static_cast<size_t>(mraw((ss - 1)->current_move))], scaled_bonus * 215 / 32768);
         if (b.pt_mb[prev_sq] != pawn && !is_promotion((ss - 1)->current_move))
-            upd<8192>(st.pawn_history[ni.pawn_key & (PAWN_HISTORY_SIZE - 1)][static_cast<size_t>(ppc)]
+            upd<8192>(st.pawn_history[ni.pawn_key & (pawn_history_size - 1)][static_cast<size_t>(ppc)]
                           [static_cast<size_t>(prev_sq)],
                       scaled_bonus * 324 / 8192);
     } else if (prior_capture && prev_sq != 64) {
@@ -1891,15 +1885,15 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cut_
 
     if (!excluded_move && !(root_node && st.pv_idx))
         tt::ttable.write(pos_key, value_to_tt(best_value, ss->ply), ss->tt_pv,
-                            best_value >= beta    ? BOUND_LOWER
-                            : pv_node && best_move ? BOUND_EXACT
-                                                 : BOUND_UPPER,
+                            best_value >= beta    ? bound_lower
+                            : pv_node && best_move ? bound_exact
+                                                 : bound_upper,
                             move_count != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), best_move);
 
     // Adjust correction history
     if (!ss->in_check && !(best_move && is_capture(best_move)) && (best_value > ss->static_eval) == bool(best_move)) {
         const int bonus = std::clamp(to_internal(best_value - ss->static_eval) * depth * (best_move ? 12 : 18) / 128,
-                                     -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
+                                     -correction_history_limit / 4, correction_history_limit / 4);
         update_correction_history(st, ni, Us, b, ss, 1061 * bonus / 1024);
     }
 
@@ -1914,7 +1908,7 @@ inline void reset_frames(SearchState & st)
     for (int i = 7; i > 0; --i) {
         (ss - i)->continuation_history = &st.continuation_history[0][0][0][0];
         (ss - i)->continuation_correction_history = &st.continuation_correction_history[0][0];
-        (ss - i)->static_eval = VALUE_NONE;
+        (ss - i)->static_eval = Value::none;
     }
     for (int i = 0; i <= MAX_PLY + 2; ++i)
         (ss + i)->ply = i;
@@ -1937,7 +1931,7 @@ int score_after(Worker & w, Move move)
     ss->in_check = is_check<Us>(b);
     (ss + 1)->pv = &pv;
     do_move<Us>(c, move, ss);
-    const int v = -qsearch<~Us, NodeType::PV>(c, ss + 1, -VALUE_INFINITE, VALUE_INFINITE);
+    const int v = -qsearch<~Us, NodeType::PV>(c, ss + 1, -Value::infinite, Value::infinite);
     undo_move<Us>(c);
     return v;
 }
@@ -1973,7 +1967,7 @@ int iteration(Worker & w, int depth)
                 h = static_cast<int16_t>(h * 729 / 1024);
     }
     if (st.root_moves.empty())
-        return VALUE_DRAW;
+        return Value::draw;
 
     st.root_depth = depth;
     ss->keys = compute_keys(b);
@@ -1990,9 +1984,9 @@ int iteration(Worker & w, int depth)
     const double msq_internal = static_cast<double>(rm0.mean_squared_score) * 2.08 * 2.08;
     int64_t delta = 5 + w.id % 8 + static_cast<int64_t>(std::abs(msq_internal) / 10193.0);
     const int avg = rm0.average_score;
-    const auto to_enyo_delta = [](int64_t d) { return static_cast<int>(std::min<int64_t>(d * 100 / 208, 4 * VALUE_INFINITE)); };
-    int alpha = std::max(avg - to_enyo_delta(delta), -VALUE_INFINITE);
-    int beta = std::min(avg + to_enyo_delta(delta), VALUE_INFINITE);
+    const auto to_enyo_delta = [](int64_t d) { return static_cast<int>(std::min<int64_t>(d * 100 / 208, 4 * Value::infinite)); };
+    int alpha = std::max<int>(avg - to_enyo_delta(delta), -Value::infinite);
+    int beta = std::min<int>(avg + to_enyo_delta(delta), Value::infinite);
 
     {
         const int avg_internal = to_internal(avg);
@@ -2001,7 +1995,7 @@ int iteration(Worker & w, int depth)
         w.optimism[~Us] = -w.optimism[Us];
     }
 
-    int best_value = -VALUE_INFINITE;
+    int best_value = -Value::infinite;
     int failed_high_count = 0;
     while (true) {
         const int adjusted_depth = std::max(1, st.root_depth - failed_high_count - 3 * (st.search_again_counter + 1) / 4);
@@ -2016,11 +2010,11 @@ int iteration(Worker & w, int depth)
 
         if (best_value <= alpha) {
             beta = alpha;
-            alpha = std::max(best_value - to_enyo_delta(delta), -VALUE_INFINITE);
+            alpha = std::max<int>(best_value - to_enyo_delta(delta), -Value::infinite);
             failed_high_count = 0;
         } else if (best_value >= beta) {
             alpha = std::max(beta - to_enyo_delta(delta), alpha);
-            beta = std::min(best_value + to_enyo_delta(delta), VALUE_INFINITE);
+            beta = std::min<int>(best_value + to_enyo_delta(delta), Value::infinite);
             ++failed_high_count;
         } else
             break;
@@ -2037,7 +2031,7 @@ int iteration(Worker & w, int depth)
             w.pvline.table[0][i] = best.pv[static_cast<size_t>(i)];
         w.pvline.len[0] = static_cast<uint8_t>(len);
     }
-    return best.score == -VALUE_INFINITE ? best_value : best.score;
+    return best.score == -Value::infinite ? best_value : best.score;
 }
 
 } // namespace search
