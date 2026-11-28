@@ -92,7 +92,7 @@ void UpdateThreatsIncrementally(
     std::memcpy(type_at, board.pt_mb, sizeof(type_at));
     uint64_t by_color[2] = {board.color_bb[enyo::white], board.color_bb[enyo::black]};
     uint64_t by_type[enyo::piece_type_nb] = {};
-    for (int t = enyo::pawn; t <= enyo::king; ++t)
+    for (int t = enyo::pawn; t <= int{enyo::king}; ++t)
         by_type[t] = board.pt_bb[enyo::white][t] | board.pt_bb[enyo::black][t];
     const auto put = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
         type_at[sq] = type;
@@ -144,15 +144,15 @@ void UpdateThreatsIncrementally(
     // is_target[attacker][target], so whole target sets can be masked.
     static const auto is_target = [] {
         std::array<std::array<bool, enyo::piece_type_nb>, enyo::piece_type_nb> table{};
-        for (int a = enyo::pawn; a <= enyo::king; ++a)
-            for (int t = enyo::pawn; t <= enyo::king; ++t)
+        for (int a = enyo::pawn; a <= int{enyo::king}; ++a)
+            for (int t = enyo::pawn; t <= int{enyo::king}; ++t)
                 table[a][t] = a != enyo::king && t != enyo::king
                     && Rules::IsTarget(static_cast<enyo::PieceType>(a), static_cast<enyo::PieceType>(t));
         return table;
     }();
     const auto targets_of = [&](enyo::PieceType attacker) {
         uint64_t mask = 0;
-        for (int t = enyo::pawn; t < enyo::king; ++t)
+        for (int t = enyo::pawn; t < int{enyo::king}; ++t)
             if (is_target[attacker][t])
                 mask |= by_type[t];
         return mask;
