@@ -605,19 +605,30 @@ inline void canonical_order(ExtMove * begin, ExtMove * end)
     const auto n = static_cast<size_t>(end - begin);
     if (n < 2)
         return;
-    uint64_t a[MAX_MOVES];
+    uint64_t keyed[MAX_MOVES];
     for (size_t i = 0; i < n; ++i)
-        a[i] = (uint64_t{canonical_key<Us>(begin[i].move)} << 32) | begin[i].move.data;
+        keyed[i] = (uint64_t{canonical_key<Us>(begin[i].move)} << 32) | begin[i].move.data;
+    uint64_t a[MAX_MOVES];
     if (n <= 12) {
-        for (size_t i = 1; i < n; ++i) {
-            const uint64_t x = a[i];
-            size_t j = i;
-            for (; j > 0 && a[j - 1] > x; --j)
-                a[j] = a[j - 1];
-            a[j] = x;
-        }
-    } else
-        std::sort(a, a + n);
+        std::copy_n(keyed, n, a);
+    } else {
+        // Bucketing by from-square leaves only each piece's own moves to put
+        // in order, which the insertion pass below does in near-linear time.
+        uint8_t start[65] = {};
+        for (size_t i = 0; i < n; ++i)
+            ++start[(keyed[i] >> 44) + 1];
+        for (int sq = 0; sq < 64; ++sq)
+            start[sq + 1] = static_cast<uint8_t>(start[sq + 1] + start[sq]);
+        for (size_t i = 0; i < n; ++i)
+            a[start[keyed[i] >> 44]++] = keyed[i];
+    }
+    for (size_t i = 1; i < n; ++i) {
+        const uint64_t x = a[i];
+        size_t j = i;
+        for (; j > 0 && a[j - 1] > x; --j)
+            a[j] = a[j - 1];
+        a[j] = x;
+    }
     for (size_t i = 0; i < n; ++i)
         begin[i].move = Move(static_cast<uint32_t>(a[i]));
 }
