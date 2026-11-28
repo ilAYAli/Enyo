@@ -19,6 +19,7 @@
 #include "full_threats.hpp"
 #include "magic/magic.hpp"
 #include "precalc/knight_attacks.hpp"
+#include "precalc/pawn_attacks.hpp"
 #include "stockfish_types.hpp"
 #include "util.hpp"
 
@@ -96,17 +97,23 @@ void UpdateThreatsIncrementally(
         ? move.promo_piece()
         : move.src_piece();
 
-    // Mutable copy of the position, rewound to before the move.
+    // Mutable copy of the position, rewound to before the move. The type
+    // bitboards let each scan visit only the pieces that can form a feature.
     enyo::PieceType type_at[64];
     std::memcpy(type_at, board.pt_mb, sizeof(type_at));
     uint64_t by_color[2] = {board.color_bb[enyo::white], board.color_bb[enyo::black]};
+    uint64_t by_type[enyo::piece_type_nb] = {};
+    for (int t = enyo::pawn; t <= enyo::king; ++t)
+        by_type[t] = board.pt_bb[enyo::white][t] | board.pt_bb[enyo::black][t];
     const auto put = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
         type_at[sq] = type;
         by_color[color] |= uint64_t{1} << sq;
+        by_type[type] |= uint64_t{1} << sq;
     };
     const auto clear = [&](enyo::square_t sq) {
         by_color[enyo::white] &= ~(uint64_t{1} << sq);
         by_color[enyo::black] &= ~(uint64_t{1} << sq);
+        by_type[type_at[sq]] &= ~(uint64_t{1} << sq);
     };
 
     enyo::square_t rook_from = enyo::nosquare;
@@ -143,6 +150,23 @@ void UpdateThreatsIncrementally(
     const auto occupied = [&] { return by_color[enyo::white] | by_color[enyo::black]; };
     const auto color_at = [&](enyo::square_t sq) {
         return (by_color[enyo::black] >> sq) & 1 ? enyo::black : enyo::white;
+    };
+
+    // is_target[attacker][target], so whole target sets can be masked.
+    static const auto is_target = [] {
+        std::array<std::array<bool, enyo::piece_type_nb>, enyo::piece_type_nb> table{};
+        for (int a = enyo::pawn; a <= enyo::king; ++a)
+            for (int t = enyo::pawn; t <= enyo::king; ++t)
+                table[a][t] = a != enyo::king && t != enyo::king
+                    && Rules::IsTarget(static_cast<enyo::PieceType>(a), static_cast<enyo::PieceType>(t));
+        return table;
+    }();
+    const auto targets_of = [&](enyo::PieceType attacker) {
+        uint64_t mask = 0;
+        for (int t = enyo::pawn; t < enyo::king; ++t)
+            if (is_target[attacker][t])
+                mask |= by_type[t];
+        return mask;
     };
 
     // A feature from (attacker on `from`) onto (target on `to`), if it counts.
@@ -190,12 +214,7 @@ void UpdateThreatsIncrementally(
             const int forward = pawn_forward(color, sq);
             if (forward < 0)
                 return;
-            targets = 0;
-            const int file = sq % 8;
-            if (file > 0)
-                targets |= uint64_t{1} << (forward - 1);
-            if (file < 7)
-                targets |= uint64_t{1} << (forward + 1);
+            targets = enyo::pawn_attack_table[~color][sq];
             if constexpr (Rules::pawn_push) {
                 if ((occ >> forward) & 1)
                     emit(color, type, sq, color_at(static_cast<enyo::square_t>(forward)),
@@ -207,7 +226,7 @@ void UpdateThreatsIncrementally(
             targets = (type == enyo::rook ? 0 : lines.diagonal)
                 | (type == enyo::bishop ? 0 : lines.straight);
         }
-        targets &= occ;
+        targets &= occ & targets_of(type);
         while (targets) {
             const auto to = static_cast<enyo::square_t>(enyo::pop_lsb(targets));
             emit(color, type, sq, color_at(to), type_at[to], to, false, adding);
@@ -220,46 +239,37 @@ void UpdateThreatsIncrementally(
         const enyo::PieceType type = type_at[sq];
         if (type == enyo::king)
             return;
-        const uint64_t occ = occupied();
-        const int file = sq % 8;
         for (const auto side : {enyo::white, enyo::black}) {
-            const int behind_rank = sq / 8 - (side == enyo::white ? 1 : -1);
-            if (behind_rank < 0 || behind_rank >= 8)
-                continue;
-            for (const int df : {-1, 0, 1}) {
-                const int f = file + df;
-                if (f < 0 || f >= 8)
-                    continue;
-                const auto from = static_cast<enyo::square_t>(behind_rank * 8 + f);
-                if (!((by_color[side] >> from) & 1) || type_at[from] != enyo::pawn)
-                    continue;
-                if (df == 0) {
-                    if constexpr (Rules::pawn_push)
-                        emit(side, enyo::pawn, from, color, type, sq, true, adding);
-                } else {
+            if (is_target[enyo::pawn][type]) {
+                for (uint64_t pawns = enyo::pawn_attack_table[side][sq] & by_color[side] & by_type[enyo::pawn]; pawns;) {
+                    const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(pawns));
                     emit(side, enyo::pawn, from, color, type, sq, false, adding);
                 }
             }
+            if constexpr (Rules::pawn_push) {
+                const int behind_rank = sq / 8 - (side == enyo::white ? 1 : -1);
+                if (behind_rank >= 0 && behind_rank < 8) {
+                    const auto from = static_cast<enyo::square_t>(behind_rank * 8 + sq % 8);
+                    if (((by_color[side] & by_type[enyo::pawn]) >> from) & 1)
+                        emit(side, enyo::pawn, from, color, type, sq, true, adding);
+                }
+            }
         }
-        uint64_t knights = enyo::knight_attack_table[sq] & occ;
-        while (knights) {
-            const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(knights));
-            if (type_at[from] == enyo::knight)
+        if (is_target[enyo::knight][type]) {
+            for (uint64_t knights = enyo::knight_attack_table[sq] & by_type[enyo::knight]; knights;) {
+                const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(knights));
                 emit(color_at(from), enyo::knight, from, color, type, sq, false, adding);
+            }
         }
         // A piece seen along a line from `sq` attacks it when it moves along
         // such lines.
-        for (uint64_t diagonal = lines.diagonal & occ; diagonal;) {
+        for (uint64_t diagonal = lines.diagonal & (by_type[enyo::bishop] | by_type[enyo::queen]); diagonal;) {
             const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(diagonal));
-            const enyo::PieceType attacker = type_at[from];
-            if (attacker == enyo::bishop || attacker == enyo::queen)
-                emit(color_at(from), attacker, from, color, type, sq, false, adding);
+            emit(color_at(from), type_at[from], from, color, type, sq, false, adding);
         }
-        for (uint64_t straight = lines.straight & occ; straight;) {
+        for (uint64_t straight = lines.straight & (by_type[enyo::rook] | by_type[enyo::queen]); straight;) {
             const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(straight));
-            const enyo::PieceType attacker = type_at[from];
-            if (attacker == enyo::rook || attacker == enyo::queen)
-                emit(color_at(from), attacker, from, color, type, sq, false, adding);
+            emit(color_at(from), type_at[from], from, color, type, sq, false, adding);
         }
     };
 
@@ -268,23 +278,18 @@ void UpdateThreatsIncrementally(
     const auto ray_through = [&](enyo::square_t sq, const Lines & lines, bool opening) {
         const uint64_t occ = occupied();                 // `sq` currently empty
         const auto & beyond = RayBeyond();
-        // The sliders among what `sq` sees along one line type, and the first
-        // piece past `sq` on the far side of each.
-        const auto through = [&](uint64_t line, enyo::PieceType slider) {
-            for (uint64_t sliders = line & occ; sliders;) {
+        const auto through = [&](uint64_t line, uint64_t sliders) {
+            for (sliders &= line; sliders;) {
                 const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(sliders));
-                const enyo::PieceType attacker = type_at[from];
-                if (attacker != slider && attacker != enyo::queen)
-                    continue;
                 const uint64_t blocker = line & beyond[from][sq] & occ;
                 if (!blocker)
                     continue;
                 const auto to = static_cast<enyo::square_t>(enyo::lsb(blocker));
-                emit(color_at(from), attacker, from, color_at(to), type_at[to], to, false, opening);
+                emit(color_at(from), type_at[from], from, color_at(to), type_at[to], to, false, opening);
             }
         };
-        through(lines.diagonal, enyo::bishop);
-        through(lines.straight, enyo::rook);
+        through(lines.diagonal, by_type[enyo::bishop] | by_type[enyo::queen]);
+        through(lines.straight, by_type[enyo::rook] | by_type[enyo::queen]);
     };
 
     const auto lines_from = [&](enyo::square_t sq) {
