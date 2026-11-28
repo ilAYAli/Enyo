@@ -3,6 +3,7 @@
 #include <format>
 #include <print>
 #include <gtest/gtest.h>
+#include <map>
 
 #include "types.hpp"
 #include "board.hpp"
@@ -69,27 +70,21 @@ bool full_threat_delta_matches_refresh(Board board, Move move) {
     UpdateActiveFeaturesIncrementally(
         board, move, captured, captured_square, {&deltas[white], &deltas[black]});
     const auto expected = GetActiveFeatures(board);
+    // The accumulator only needs before - removed + added == after, counting
+    // each feature; a pair removed and re-added may stay in both lists.
     for (int side = white; side <= black; ++side) {
         const auto & delta = deltas[side];
-        if (!std::is_sorted(delta.removed.begin(), delta.removed.begin() + delta.removed_size)
-            || !std::is_sorted(delta.added.begin(), delta.added.begin() + delta.added_size))
-            return false;
-        std::vector<FeatureIndex> patched;
-        std::set_difference(
-            before[side].values.begin(), before[side].values.begin() + before[side].size,
-            delta.removed.begin(), delta.removed.begin() + delta.removed_size,
-            std::back_inserter(patched));
-        if (patched.size() + delta.removed_size != before[side].size)
-            return false;
-        std::vector<FeatureIndex> after;
-        std::set_union(
-            patched.begin(), patched.end(),
-            delta.added.begin(), delta.added.begin() + delta.added_size,
-            std::back_inserter(after));
-        if (after.size() != expected[side].size)
-            return false;
-        for (size_t i = 0; i < after.size(); ++i)
-            if (after[i] != expected[side].values[i])
+        std::map<FeatureIndex, int> count;
+        for (size_t i = 0; i < before[side].size; ++i)
+            ++count[before[side].values[i]];
+        for (size_t i = 0; i < delta.removed_size; ++i)
+            --count[delta.removed[i]];
+        for (size_t i = 0; i < delta.added_size; ++i)
+            ++count[delta.added[i]];
+        for (size_t i = 0; i < expected[side].size; ++i)
+            --count[expected[side].values[i]];
+        for (const auto & [index, n] : count)
+            if (n != 0)
                 return false;
     }
     return true;

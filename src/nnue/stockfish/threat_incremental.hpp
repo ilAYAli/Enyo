@@ -4,7 +4,7 @@
 // LegacyFullThreats feature sets. `board` is the position after the move.
 // Only attackers on a changed square, or able to reach one, can gain or lose a
 // feature, so only they are re-enumerated before and after the move; the
-// difference is reported in `deltas`, each list sorted.
+// difference is reported in `deltas`.
 //
 // Rules supplies the feature set's contract:
 //   static bool IsTarget(enyo::PieceType attacker, enyo::PieceType attacked);
@@ -63,17 +63,6 @@ inline const std::array<std::array<uint64_t, 64>, 64> & RayBeyond() {
         return rays;
     }();
     return table;
-}
-
-// Insertion sort: the per-move change lists hold a handful of entries.
-inline void SortSmall(FeatureIndex * values, size_t size) {
-    for (size_t i = 1; i < size; ++i) {
-        const FeatureIndex value = values[i];
-        size_t j = i;
-        for (; j > 0 && values[j - 1] > value; --j)
-            values[j] = values[j - 1];
-        values[j] = value;
-    }
 }
 
 template <typename Rules>
@@ -319,30 +308,8 @@ void UpdateThreatsIncrementally(
         add_piece(rook_to, mover, enyo::rook);
     }
     add_piece(dst, mover, arrived);
-
-    // A feature removed and re-added in the same move is no change.
-    for (auto * delta_list : deltas) {
-        auto & delta = *delta_list;
-        SortSmall(delta.removed.data(), delta.removed_size);
-        SortSmall(delta.added.data(), delta.added_size);
-        size_t g = 0;
-        size_t c = 0;
-        size_t kept_removed = 0;
-        size_t kept_added = 0;
-        while (g < delta.removed_size || c < delta.added_size) {
-            if (c == delta.added_size
-                || (g < delta.removed_size && delta.removed[g] < delta.added[c]))
-                delta.removed[kept_removed++] = delta.removed[g++];
-            else if (g == delta.removed_size || delta.added[c] < delta.removed[g])
-                delta.added[kept_added++] = delta.added[c++];
-            else {
-                ++g;
-                ++c;
-            }
-        }
-        delta.removed_size = kept_removed;
-        delta.added_size = kept_added;
-    }
+    // A feature removed and re-added by the move stays in both lists:
+    // applying the two rows costs less than finding the pair.
 }
 
 } // namespace NNUE::Stockfish::ThreatIncremental
