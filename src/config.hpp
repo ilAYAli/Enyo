@@ -1,4 +1,5 @@
 #pragma once
+#include "search_params.hpp"
 #include <format>
 #include <print>
 // turn off threading with: setoption name threads value 0
@@ -180,7 +181,10 @@ public:
     }
 
     std::string allopts() const {
-        return
+        std::string search_params;
+        for (const auto & param : params::all)
+            search_params += concat(param.name, "spin", *param.value, param.min, param.max);
+        return search_params +
             concat("Threads",       "spin", num_threads, int(1), int(64)) +
             concat("Hash",          "spin", hash_size, int(1), int(33554432)) +
             concat("rule50_eval_scale", "spin", rule50_eval_scale, int(101), int(10000)) +
@@ -255,8 +259,14 @@ public:
             logfile = value;
         else if (lc == "syzygypath")
             syzygy_path = value;
-        else
+        else {
             found = false;
+            for (const auto & param : params::all)
+                if (lc == param.name) {
+                    *param.value = std::clamp(std::stoi(value), param.min, param.max);
+                    found = true;
+                }
+        }
         return found;
     }
 

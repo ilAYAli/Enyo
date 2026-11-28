@@ -1233,7 +1233,7 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
         }
         if (bestValue > alpha)
             alpha = bestValue;
-        futilityBase = ss->staticEval + from_internal(306);
+        futilityBase = ss->staticEval + from_internal(params::qs_futility_base);
     }
 
     const int prevSq = (ss - 1)->currentMove ? (ss - 1)->currentMove.dst_sq() : 64;
@@ -1263,7 +1263,7 @@ int qsearch(Ctx & c, Stack * ss, int alpha, int beta)
             }
             if (!capture)
                 continue;
-            if (!see_ge<Us>(b, ni, move, from_internal(-74)))
+            if (!see_ge<Us>(b, ni, move, from_internal(-params::qs_see_margin)))
                 continue;
         }
 
@@ -1506,23 +1506,23 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
     }
 
     if (!ss->inCheck) {
-        if (!PvNode && eval < alpha - from_internal(482 * depth * depth))
+        if (!PvNode && eval < alpha - from_internal(params::razor_mult * depth * depth))
             return qsearch<Us, NodeType::NonPV>(c, ss, alpha, beta);
 
         if (!ss->ttPv && depth < (seekMate ? 6 : 19) && eval >= beta && (!ttData.move || ttCapture)
             && !is_loss(beta) && !is_win(eval)) {
-            int futilityMult = std::min(45 + depth * 4, 85);
-            futilityMult -= 20 * !ss->ttHit;
+            int futilityMult = std::min(params::rfp_mult_base + depth * 4, params::rfp_mult_cap);
+            futilityMult -= params::rfp_tt_miss * !ss->ttHit;
             const int futilityMargin = futilityMult * depth
-                                     - (2789 * improving + 335 * opponentWorsening) * futilityMult / 1024
+                                     - (params::rfp_improving * improving + params::rfp_worsening * opponentWorsening) * futilityMult / 1024
                                      + std::abs(correctionValue) / 198435;
             if (eval - from_internal(futilityMargin) >= beta)
-                return (661 * beta + 363 * eval) / 1024;
+                return (params::rfp_beta_weight * beta + (1024 - params::rfp_beta_weight) * eval) / 1024;
         }
 
-        if (cutNode && ss->staticEval >= beta + from_internal(-13 * depth - 47 * improving + 365) && !excludedMove
+        if (cutNode && ss->staticEval >= beta + from_internal(-params::nmp_depth_mult * depth - params::nmp_improving * improving + params::nmp_base) && !excludedMove
             && non_pawn_material(b, Us) && ss->ply >= st.nmpMinPly && beta >= from_internal(-2000)) {
-            const int R = 7 + depth / 3 + std::max(to_internal(ss->staticEval - beta) / 256, 0);
+            const int R = params::nmp_r_base + depth / params::nmp_r_div + std::max(to_internal(ss->staticEval - beta) / 256, 0);
             do_null_move<Us>(c, ss);
             const int nullValue = -negamax<Them, NodeType::NonPV>(c, ss + 1, -beta, -beta + 1, depth - R, false);
             undo_null_move<Us>(c);
@@ -1543,7 +1543,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
         if (!ss->followPV && !allNode && depth >= 6 && !ttData.move)
             depth--;
 
-        probCutBeta = beta + from_internal(241 - 64 * improving);
+        probCutBeta = beta + from_internal(params::probcut_margin - params::probcut_improving * improving);
         if (depth >= 3 && !is_decisive(beta) && !(is_valid(ttData.value) && ttData.value < probCutBeta)) {
             MovePicker<Us> mp(c, ni, hv, ttData.move, probCutBeta - ss->staticEval);
             const int probCutDepth = depth - (improving ? 5 : 3);
@@ -1568,7 +1568,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
 
     // moves_loop: when in check, search starts here
 
-    probCutBeta = beta + from_internal(428);
+    probCutBeta = beta + from_internal(params::probcut_tt_margin);
     if ((ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 4 && ttData.value >= probCutBeta
         && !is_decisive(beta) && is_valid(ttData.value) && !is_decisive(ttData.value))
         return probCutBeta;
@@ -1622,13 +1622,13 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
                 // Futility pruning for captures
                 if (!givesCheck && lmrDepth < 8) {
                     const int futilityValue = ss->staticEval
-                        + from_internal(234 + 247 * lmrDepth + PieceValueInternal[capturedPiece] + 134 * captHist / 1024);
+                        + from_internal(params::fut_cap_base + params::fut_cap_mult * lmrDepth + PieceValueInternal[capturedPiece] + params::fut_cap_hist * captHist / 1024);
                     if (futilityValue <= alpha)
                         continue;
                 }
 
                 // SEE based pruning for captures and checks.
-                const int margin = 177 * depth + captHist * 34 / 1024;
+                const int margin = params::see_cap_mult * depth + captHist * params::see_cap_hist / 1024;
                 if ((alpha >= VALUE_DRAW || non_pawn_material(b, Us) != PieceValueInternal[move.src_piece()])
                     && !see_ge<Us>(b, ni, move, -from_internal(margin)))
                     continue;
@@ -1637,14 +1637,14 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
                 int history = hv.cont(0, move) + hv.cont(1, move) + hv.pawn(move);
 
                 // Continuation history based pruning
-                if (history < -4136 * depth)
+                if (history < -params::hist_prune * depth)
                     continue;
 
-                history += 69 * hv.main(move) / 32;
+                history += params::hist_main_mult * hv.main(move) / 32;
                 lmrDepth += history / lmrDivisor[static_cast<size_t>(dIndex)];
 
                 const int futilityValue =
-                    ss->staticEval + from_internal(119 * lmrDepth + 90 * (ss->staticEval > alpha) + 164);
+                    ss->staticEval + from_internal(params::fut_mult * lmrDepth + params::fut_above_alpha * (ss->staticEval > alpha) + params::fut_base);
 
                 // Futility pruning: parent node
                 if (!ss->inCheck && lmrDepth < 12 && futilityValue <= alpha) {
@@ -1656,7 +1656,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
                 lmrDepth = std::max(lmrDepth, 0);
 
                 // Prune moves with negative SEE
-                if (!see_ge<Us>(b, ni, move, -from_internal(23 * lmrDepth * lmrDepth)))
+                if (!see_ge<Us>(b, ni, move, -from_internal(params::see_quiet_mult * lmrDepth * lmrDepth)))
                     continue;
             }
         }
@@ -1664,7 +1664,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
         if (!rootNode && move == ttData.move && !excludedMove && depth >= 6 + ss->ttPv && is_valid(ttData.value)
             && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER) && ttData.depth >= depth - 3
             && !is_shuffling(move, ss, b) && !seekMate) {
-            const int singularBeta = ttData.value - from_internal((59 + 66 * (ss->ttPv && !PvNode)) * depth / 63);
+            const int singularBeta = ttData.value - from_internal((params::se_margin_base + params::se_margin_ttpv * (ss->ttPv && !PvNode)) * depth / 63);
             const int singularDepth = newDepth / 2;
 
             ss->excludedMove = move;
@@ -1673,9 +1673,9 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
 
             if (value < singularBeta) {
                 const int corrValAdj = std::abs(correctionValue) / 198368;
-                const int doubleMargin = from_internal(-2 + 204 * PvNode - 152 * !ttCapture - corrValAdj
+                const int doubleMargin = from_internal(-2 + params::se_double_pv * PvNode - params::se_double_quiet * !ttCapture - corrValAdj
                                              - 1175 * st.ttMoveHistory / 114178 - (ss->ply > st.rootDepth) * 38);
-                const int tripleMargin = from_internal(70 + 279 * PvNode - 188 * !ttCapture + 81 * ss->ttPv - corrValAdj
+                const int tripleMargin = from_internal(params::se_triple_base + params::se_triple_pv * PvNode - params::se_triple_quiet * !ttCapture + 81 * ss->ttPv - corrValAdj
                                              - (ss->ply > st.rootDepth) * 43);
                 extension = 1 + (value < singularBeta - doubleMargin) + (value < singularBeta - tripleMargin);
                 depth++;
@@ -1699,23 +1699,23 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
         newDepth += extension;
 
         if (ss->ttPv)
-            r -= 3023 + PvNode * 1004 + (ttData.value > alpha) * 885
+            r -= params::lmr_ttpv + PvNode * params::lmr_ttpv_pv + (ttData.value > alpha) * 885
                + (ttData.depth >= depth) * (816 + cutNode * 940);
 
-        r += 697;
-        r -= moveCount * 65;
+        r += params::lmr_base;
+        r -= moveCount * params::lmr_move_count;
         r -= std::abs(correctionValue) / 26310;
 
         if (cutNode)
-            r += 4026 + 933 * !ttData.move;
+            r += params::lmr_cut + params::lmr_cut_no_tt * !ttData.move;
 
         if (ttCapture)
-            r += 1079;
+            r += params::lmr_tt_capture;
 
         if ((ss + 1)->cutoffCnt > 1)
-            r += 264 + 1095 * ((ss + 1)->cutoffCnt > 2) + 1138 * allNode;
+            r += params::lmr_cutoff + params::lmr_cutoff_cnt * ((ss + 1)->cutoffCnt > 2) + params::lmr_all_node * allNode;
         else if (move == ttData.move)
-            r -= 2179;
+            r -= params::lmr_tt_move;
 
         if (capture) {
             const PieceType captured = move.dst_piece();  // pos.captured_piece() after the move
@@ -1723,7 +1723,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
         } else
             ss->statScore = (2252 * hv.main(move) + 1126 * hv.cont(0, move) + 1093 * hv.cont(1, move)) / 1024;
 
-        r -= ss->statScore * 439 / 4096;
+        r -= ss->statScore * params::lmr_stat_div / 4096;
 
         if (!capture && !is_decisive(alpha))
             r += 3 * std::clamp(to_internal(alpha - eval), -64, 96);
@@ -1739,7 +1739,7 @@ int negamax(Ctx & c, Stack * ss, int alpha, int beta, int depth, const bool cutN
             ss->reduction = 0;
 
             if (value > alpha) {
-                const bool doDeeperSearch = d < newDepth && value > bestValue + from_internal(53);
+                const bool doDeeperSearch = d < newDepth && value > bestValue + from_internal(params::lmr_deeper_margin);
                 const bool doShallowerSearch = value < bestValue + from_internal(8);
                 newDepth += doDeeperSearch - doShallowerSearch;
                 if (newDepth > d)
