@@ -30,10 +30,7 @@ namespace enyo {
 
 namespace {
 
-// Whether `move` checks the opponent, from bitboards: our attackers after
-// the move (moved or promoted piece on its new square, discovered sliders
-// through the vacated square) against their king. Castling and en passant
-// are rare and keep the exact make/unmake test.
+// Castling and en passant are too rare to be worth their own bitboard case.
 template <Color Us>
 bool move_gives_check(Board & b, NNUE::Net * nnue, Move move)
 {
