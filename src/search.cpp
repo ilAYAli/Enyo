@@ -126,10 +126,7 @@ bool is_fifty_move_draw(const Board & b)
     return b.half_moves + static_cast<int>(b.gamestate.half_moves) >= 100;
 }
 
-// The same rule, as the search has to see it. Checkmate on the hundredth
-// halfmove is still checkmate, so a side that is mated does not escape on the
-// clock; that costs a movegen, but only in the position where the clock has
-// actually run out and the side to move is in check.
+// Mate on the hundredth halfmove is still mate.
 template <Color Us>
 bool fifty_move_draw_at_node(Board & b, bool in_check)
 {
