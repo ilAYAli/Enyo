@@ -1351,6 +1351,9 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
     SearchState & st = c.st;
     Worker & w = c.w;
     const bool seek_mate = st.root_depth >= 16 && std::abs(st.root_moves[st.pv_idx].score) >= from_internal(2000);
+    // Against a bare king every position scores the same known win, so pruning
+    // on the static eval cuts the mating lines before the search reaches them.
+    const bool bare_king = b.color_bb[white] == b.pt_bb[white][king] || b.color_bb[black] == b.pt_bb[black][king];
 
     // Dive into quiescence search when the depth reaches zero
     if (depth <= 0)
@@ -1540,7 +1543,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         }
     }
 
-    if (!ss->in_check) {
+    if (!ss->in_check && !bare_king) {
         if (!pv_node && eval < alpha - from_internal(params::razor_mult * depth * depth))
             return qsearch<Us, NodeType::NonPV>(c, ss, alpha, beta);
 
@@ -1644,7 +1647,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         if (ss->tt_pv)
             r += 929;
 
-        if (!root_node && non_pawn_material(b, Us) && !is_loss(best_value)) {
+        if (!root_node && non_pawn_material(b, Us) && !is_loss(best_value) && !bare_king) {
             if (move_count >= (3 + depth * depth) / (2 - improving))
                 mp.skip_quiet_moves();
 
