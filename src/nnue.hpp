@@ -56,7 +56,7 @@ struct Net {
     int Evaluate(const enyo::Board & board, int optimism = 0);
 };
 
-// The build-time INCBIN blob of net/default.nn (a format-1 Enyo net).
+// The net embedded at build time: ~/assets/nets/reference.net (ENYO_EVAL_NET).
 const unsigned char * EmbeddedNetworkData();
 size_t EmbeddedNetworkSize();
 

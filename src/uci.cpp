@@ -127,7 +127,7 @@ void load_embedded_default_eval()
     }
 
     // The INCBIN blob is not a loadable net: a build defect, exit is correct.
-    print_info(std::format("info string ERROR: embedded default.nn: {}\n",
+    print_info(std::format("info string ERROR: embedded net: {}\n",
         enyo.error.empty() ? "not an Enyo net" : enyo.error), eventlog::Log::error);
     std::exit(EXIT_FAILURE);
 }

@@ -178,8 +178,8 @@ endif()
 #---[ NNUE network ]-----------------------------------------------------------
 # The embedded default is the strongest Enyo net, which every host links as
 # ~/assets/nets/reference.net. It must be a format-1 Enyo net ("ENYONNUE"
-# magic) of the architecture this build supports (u32 LE 26 at offset 12);
-# catch anything else here rather than at engine startup.
+# magic) of an architecture this build supports (u32 LE 26 to 28 at offset
+# 12); catch anything else here rather than at engine startup.
 set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.net" CACHE FILEPATH "Net embedded as the default")
 if(NOT EXISTS "${ENYO_EVAL_NET}")
     message(FATAL_ERROR "no default net: ${ENYO_EVAL_NET} does not exist (set ENYO_EVAL_NET)")
@@ -190,8 +190,8 @@ if(NOT ENYO_EVAL_MAGIC STREQUAL "454e594f4e4e5545")
     message(FATAL_ERROR "${ENYO_EVAL_FILE} is not a format-1 Enyo net (magic ${ENYO_EVAL_MAGIC})")
 endif()
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_VERSION OFFSET 8 LIMIT 8 HEX)
-if(NOT ENYO_EVAL_VERSION STREQUAL "010000001a000000")
-    message(FATAL_ERROR "${ENYO_EVAL_FILE} is not format 1 / architecture 26 "
+if(NOT ENYO_EVAL_VERSION MATCHES "^01000000(1a|1b|1c)000000$")
+    message(FATAL_ERROR "${ENYO_EVAL_FILE} is not format 1 / architecture 26-28 "
         "(version and architecture bytes ${ENYO_EVAL_VERSION})")
 endif()
 message(STATUS "Default net: ${ENYO_EVAL_FILE}")
