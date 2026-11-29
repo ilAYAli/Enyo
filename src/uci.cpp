@@ -113,7 +113,7 @@ void note_native_net()
     active_net_info = std::format("evaluator=enyo-nnue net={} trained={} architecture={}",
         metadata.name.empty() ? "unnamed" : metadata.name,
         metadata.trained.empty() ? "unknown" : metadata.trained,
-        Network::ARCHITECTURE);
+        metadata.architecture);
 }
 
 void load_embedded_default_eval()

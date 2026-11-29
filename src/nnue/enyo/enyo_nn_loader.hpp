@@ -11,7 +11,10 @@ namespace Network {
 
 inline constexpr char     NET_MAGIC[8] = {'E', 'N', 'Y', 'O', 'N', 'N', 'U', 'E'};
 inline constexpr uint32_t NET_FORMAT_VERSION = 1;
-inline constexpr uint32_t ARCHITECTURE = 26;
+inline constexpr uint32_t ARCHITECTURE = 28;
+// Architectures 26 to 28 share this container; nets exported before the
+// header carried the lineage's number say 26.
+inline constexpr uint32_t OLDEST_ARCHITECTURE = 26;
 inline constexpr size_t   NET_HEADER_SIZE = 40;
 
 // The block that opens an architecture-26 payload and says which network the
@@ -50,6 +53,7 @@ inline constexpr uint32_t  BUCKET_SCHEME_PHASE = 1;
 struct NetMetadata {
     std::string name;
     std::string trained;
+    uint32_t architecture = 0;
 };
 
 // Loads a format-1 container and makes it the active evaluator. Returns

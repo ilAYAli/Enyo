@@ -257,12 +257,14 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
 
     if (version != NET_FORMAT_VERSION)
         return {LoadStatus::invalid, std::format("unsupported net format version {}", version)};
-    if (architecture < ARCHITECTURE)
+    if (architecture < OLDEST_ARCHITECTURE)
         return {LoadStatus::invalid, std::format(
-            "net architecture {} is too old (this build supports {})", architecture, ARCHITECTURE)};
+            "net architecture {} is too old (this build supports {}-{})", architecture,
+            OLDEST_ARCHITECTURE, ARCHITECTURE)};
     if (architecture > ARCHITECTURE)
         return {LoadStatus::invalid, std::format(
-            "net architecture {} is newer than this build (supports {})", architecture, ARCHITECTURE)};
+            "net architecture {} is newer than this build (supports {}-{})", architecture,
+            OLDEST_ARCHITECTURE, ARCHITECTURE)};
     const uint64_t expected_size = uint64_t{NET_HEADER_SIZE} + metadata_size + payload_size;
     if (expected_size != size)
         return {LoadStatus::invalid, std::format(
@@ -298,6 +300,7 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
 
     loaded_metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE),
                                      metadata_size});
+    loaded_metadata.architecture = architecture;
     NNUE::Stockfish::Activate(std::move(model));
     return loaded;
 }
@@ -330,12 +333,16 @@ std::optional<NetMetadata> PeekNetMetadata(const unsigned char * data, size_t si
     if (data == nullptr || size < NET_HEADER_SIZE || !HasMagic(data, size))
         return std::nullopt;
     // Only a net this build can load is worth naming (the banner uses this).
-    if (ReadLE<uint32_t>(data + 8) != NET_FORMAT_VERSION || ReadLE<uint32_t>(data + 12) != ARCHITECTURE)
+    const auto architecture = ReadLE<uint32_t>(data + 12);
+    if (ReadLE<uint32_t>(data + 8) != NET_FORMAT_VERSION
+        || architecture < OLDEST_ARCHITECTURE || architecture > ARCHITECTURE)
         return std::nullopt;
     const auto metadata_size = ReadLE<uint32_t>(data + 16);
     if (metadata_size > size - NET_HEADER_SIZE)
         return std::nullopt;
-    return ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE), metadata_size});
+    auto metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE), metadata_size});
+    metadata.architecture = architecture;
+    return metadata;
 }
 
 std::optional<NetMetadata> PeekNetMetadata(const char * path) {

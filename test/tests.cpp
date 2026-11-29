@@ -1361,7 +1361,8 @@ NNUE::LoadResult load_net_bytes(const std::vector<unsigned char> & bytes) {
 TEST(network_loader, embedded_default_is_architecture_26) {
     const RestoreDefaultNet restore;
     const auto bytes = embedded_net_bytes();
-    EXPECT_EQ(read_u32(bytes, 12), Network::ARCHITECTURE);
+    EXPECT_GE(read_u32(bytes, 12), Network::OLDEST_ARCHITECTURE);
+    EXPECT_LE(read_u32(bytes, 12), Network::ARCHITECTURE);
     const auto generation = NNUE::Stockfish::Generation();
     const auto loaded = load_net_bytes(bytes);
     ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
@@ -1389,6 +1390,17 @@ TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
     EXPECT_EQ(peeked->name, "test-net");
 }
 
+// Architectures 26 to 28 share the container; the header's number is reported.
+TEST(network_loader, loads_every_architecture_of_the_container) {
+    const RestoreDefaultNet restore;
+    for (const uint32_t architecture : {26u, 27u, 28u}) {
+        auto bytes = embedded_net_bytes();
+        patch_u32(bytes, 12, architecture);
+        ASSERT_EQ(load_net_bytes(bytes).status, NNUE::LoadStatus::loaded) << architecture;
+        EXPECT_EQ(Network::LoadedNetMetadata().architecture, architecture);
+    }
+}
+
 TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     const RestoreDefaultNet restore;
     const auto good = embedded_net_bytes();
@@ -1409,11 +1421,11 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     bytes = good;
     patch_u32(bytes, 12, 25);
-    expect_invalid(bytes, "net architecture 25 is too old (this build supports 26)");
+    expect_invalid(bytes, "net architecture 25 is too old (this build supports 26-28)");
 
     bytes = good;
-    patch_u32(bytes, 12, 27);
-    expect_invalid(bytes, "net architecture 27 is newer than this build (supports 26)");
+    patch_u32(bytes, 12, 29);
+    expect_invalid(bytes, "net architecture 29 is newer than this build (supports 26-28)");
 
     bytes = good;
     bytes[bytes.size() / 2] ^= 0x40;
