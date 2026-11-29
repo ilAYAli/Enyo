@@ -40,7 +40,11 @@ struct Net {
     //   depth 13, N=1: 1522 -> 1440 (5.4%)   N=24: 3603 -> 3085 (14.4%)
     //   depth 16, N=1: 10134 -> 10028 (1.1%) N=24: 20747 -> 20415 (1.6%)
     // Retune if L3 differs much from 64 MB.
-    static constexpr size_t network_eval_cache_size = 1 << 18;
+    //
+    // Since the TT keeps each position's static eval, most repeat visits never
+    // reach this cache; what is left is worth less than the L3 it takes from
+    // the weights (1<<14: 2% fewer cycles per node than 1<<18, same nodes).
+    static constexpr size_t network_eval_cache_size = 1 << 14;
     static constexpr size_t max_ply = 512;
 
     size_t ply = 0;
