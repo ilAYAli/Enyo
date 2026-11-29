@@ -90,12 +90,10 @@ struct PlyState {
     std::array<bool, 2> halfka_listed{};
 };
 
-// The refresh cache (Stockfish's AccumulatorCaches, "Finny tables"): per
-// perspective and king square, the biases plus the HalfKA rows of the pieces
-// last seen with the king there. A king move or refresh brings the entry to
-// the current pieces with the few rows that differ instead of rebuilding
-// every row. Threat rows are not cached: they depend on the king only through
-// its half of the board.
+// The refresh cache: per perspective and king square, the HalfKA rows of the
+// pieces last seen with the king there, so a king move or refresh applies only
+// the rows that differ. Threat rows see the king only through its board half
+// and are not cached.
 template<size_t Hidden>
 struct CacheEntry {
     Accumulator<Hidden> accumulator;
@@ -275,13 +273,11 @@ void PatchFeatures(
     dest.size = write;
 }
 
-// Derives the accumulator changes of the move that led here from the
-// parent's features instead of regenerating and diffing every feature; they
-// are applied when an evaluation needs them. A king move that changes its
-// perspective's orientation rewrites every feature of that perspective, which
-// is refreshed instead; one that keeps it takes its HalfKA rows from the
-// refresh cache. A feature set without a move-driven threat update is
-// left to the full path. Returns false without touching `state` then.
+// The changes of the move that led here, derived from the parent's features
+// instead of regenerating and diffing every feature; applied when an
+// evaluation needs them. A king move that flips its perspective's orientation
+// is refreshed instead. Returns false, leaving `state` alone, for a feature set
+// without a move-driven threat update.
 template<KingInputs Inputs, size_t Hidden>
 bool UpdateFromMove(
     const enyo::Board & board, PlyState<Hidden> & state, const PlyState<Hidden> & parent)
@@ -442,12 +438,10 @@ uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState<Hidden> & 
 
 constexpr double stockfish_pawn_value = 208.0;
 
-// Shapes the raw net output into a search score, as Stockfish's evaluate()
-// does: weight the two output terms, damp positions where they disagree, and
-// scale with material so an advantage weighs more with pieces on. Optimism
-// (centipawns, for the side to move) is the search's bias toward its root
-// score; it grows with the disagreement and joins the material blend. The
-// knobs are UCI options so SPSA can fit them to Enyo's search.
+// Raw net output to search score: weight the two terms, damp positions where
+// they disagree and scale with material. Optimism, the search's bias toward
+// its root score, grows with the disagreement. The knobs are UCI options for
+// SPSA.
 int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int optimism) {
     using enyo::white, enyo::black;
     const auto & cfg = enyo::cfgmgr;

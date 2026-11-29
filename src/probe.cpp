@@ -322,12 +322,8 @@ pos board2pos(Board & b)
         .knights = bbconv(b.pt_bb[white][knight] | b.pt_bb[black][knight]),
         .pawns = bbconv(b.pt_bb[white][pawn] | b.pt_bb[black][pawn]),
         .castling = uint8_t(b.gamestate.castling_rights),
-        // Syzygy's rule50 is the FIDE halfmove clock. fen.cpp emits it as
-        // (b.half_moves + b.gamestate.half_moves) — the dynamic counter
-        // plus the base value parsed from the starting FEN — so mirror
-        // that here. Passing 0 (or only the base) made WDL overclaim
-        // wins that should have been cursed-draws near the 50-move limit,
-        // and made DTZ score moves off a rule50 that lagged reality.
+        // Syzygy needs the full halfmove clock, the FEN base included: without it WDL
+        // claimed wins that the 50-move rule had already made cursed draws.
         .rule50 = static_cast<uint8_t>(std::min(255,
             b.half_moves + static_cast<int>(b.gamestate.half_moves))),
         .ep = tablebase_ep_square(b.gamestate.enpassant_square),

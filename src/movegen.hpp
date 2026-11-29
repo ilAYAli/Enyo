@@ -92,15 +92,11 @@ static constexpr bitboard_t king_moves(Board const & b, square_t square) {
     return valid_moves;
 }
 
-// Forward declaration: defined alongside revert_move_generic and reused from
-// revert_promotion, which lives earlier in the file.
 template<Color Us>
 inline void restore_castling_rights(Board & b, Undo const & undo);
 
-// Shared across apply_move_generic and apply_promotion: capturing a rook on
-// its home square must clear the opponent's castling right on that side.
-// Keyed on (captured piece type, destination square). See the bug #2 commit
-// for the TT-fragmentation rationale.
+// Capturing a rook on its home square clears the opponent's castling right on
+// that side.
 template <Color Them, bool UpdateZobrist>
 static inline void clear_captured_home_rook_right(Board & b, PieceType dst_piece, square_t dst)
 {
@@ -159,10 +155,8 @@ static inline constexpr void revert_promotion(Board & b, Undo const& undo)
         set_piece<Them, UpdateZobrist>(b, dst_piece, dst_sq);
     set_piece<Us, UpdateZobrist>(b, pawn, src_sq);
 
-    // Promotion capture of a rook on its home square cleared the opponent's
-    // castling right during apply_promotion; restore it here by diffing
-    // against undo.gamestate for the opponent. Symmetric with the rook-
-    // capture branch in revert_move_generic.
+    // apply_promotion may have cleared the opponent's castling right by capturing
+    // a rook on its home square; undo.gamestate has the right to restore.
     if (dst_piece == rook)
         restore_castling_rights<Them>(b, undo);
 }
@@ -201,7 +195,6 @@ static constexpr bool revert_enpassant(Board & b, Undo const & undo)
     return true;
 }
 
-// hotspot: is square attacked by Them
 template<Color Us>
 static inline constexpr bool is_square_attacked(const Board & b, square_t sq)
 {
@@ -224,10 +217,8 @@ enum class CastleSide { Kingside, Queenside };
 template <Color Us, CastleSide Side, bool UpdateZobrist>
 inline void revert_castle(Board & b, Undo const & undo)
 {
-    // Mirror the conditional clear_right in apply_castle: only touch rights
-    // (and their zobrist bits) that were actually set in the pre-castle state.
-    // apply_castle cleared own-side rights conditionally; the hash XOR must
-    // undo exactly the same set of bits.
+    // Only rights that were set before castling: the hash must undo exactly the
+    // bits apply_castle changed.
     auto restore_right = [&](CastlingRights cr, int zbr_idx) {
         if (undo.gamestate.can_castle(cr) && !b.gamestate.can_castle(cr)) {
             b.gamestate.set_castle(cr, true);
@@ -283,9 +274,7 @@ template <Color Us, CastleSide Side, bool UpdateZobrist>
 inline void apply_castle(Board & b)
 {
     // Zobrist indices: [0]=white_ooo, [1]=white_oo, [2]=black_ooo, [3]=black_oo.
-    // For each side, clear both castling rights (own side guaranteed set; opposite
-    // side must be checked since it may have been cleared earlier by a rook
-    // move/capture or the king's own move).
+    // The other side's right may already be gone, so each is checked.
     auto clear_right = [&](CastlingRights cr, int zbr_idx) {
         if (b.gamestate.can_castle(cr)) {
             b.gamestate.set_castle(cr, false);
@@ -356,9 +345,7 @@ static inline void init_pinner_blocker_bb(Board & b)
         bitboard_t bb = b.between_bb[sniper_sq][ksq] & occupancy;
         bool const more_than_one = bb & (bb - 1);
         if (bb && !more_than_one) {
-            // only add blocker if ours:
             b.blockers_bb[Us] |= bb & b.color_bb[Us];
-            // add pinner:
             if (bb & b.color_bb[Us])
                 b.pinners_bb[Them] |= 1ULL << sniper_sq;
         }
@@ -457,10 +444,8 @@ inline bool apply_move_generic(Board & b, Move mv)
             }
             case pawn: {
                 if ((frtab[src][1] == rank_2) && (frtab[dst][1] == rank_4)) {
-                    // Mask to dst's rank so the file-a/file-h neighbour
-                    // lookup can't wrap onto the adjacent rank (e.g. a2a4
-                    // with an enemy pawn on h5 would otherwise look like
-                    // a "b4" neighbour and spuriously set the ep square).
+                    // Masked to dst's rank, so the a/h-file neighbour cannot wrap onto the next
+                    // rank (a2a4 with a pawn on h5 would look like an en passant).
                     const auto enpassant_attack_mask =
                         ((1ULL << (dst + 1)) | (1ULL << (dst - 1))) & rank_4;
                     if (b.pt_bb[Them][pawn] & enpassant_attack_mask) {
@@ -564,9 +549,8 @@ inline void revert_move_generic(Board & b, Undo const & undo) {
     if (src_piece == king || src_piece == rook) {
         restore_castling_rights<Us>(b, undo);
     }
-    // Capturing a rook on its home square cleared the opponent's castling
-    // right on that side during apply; restore it here by diffing against
-    // undo.gamestate for the opponent.
+    // A rook captured on its home square cleared the opponent's castling right;
+    // undo.gamestate has it.
     if (dst_piece == rook) {
         restore_castling_rights<Them>(b, undo);
     }
@@ -582,11 +566,8 @@ inline static bool is_check(const Board & b) {
     return is_square_attacked<Us>(b, ksq);
 }
 
-// Reset the FIDE halfmove clock. Two counters need to stay in sync: the
-// live session-local b.half_moves (used by is_repetition's lookback) and
-// the FEN-parsed base b.gamestate.half_moves (needed for FEN emission and
-// Syzygy rule50). Both are captured into Undo before apply mutates them,
-// so revert_move rolls them back automatically.
+// Both clocks: b.half_moves bounds is_repetition's lookback, and
+// b.gamestate.half_moves is what FEN and Syzygy read. Undo holds both.
 inline void reset_halfmove_clock(Board & b) {
     b.half_moves = 0;
     b.gamestate.half_moves = 0;
@@ -622,12 +603,8 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
                 apply_castle<Us, CastleSide::Kingside, UpdateZobrist>(b);
             else
                 apply_castle<Us, CastleSide::Queenside, UpdateZobrist>(b);
-            // Castling is neither a capture nor a pawn move, so the
-            // FIDE 50-move counter is not reset — it increments like any
-            // other quiet king/rook move. Zeroing it here also truncated
-            // is_repetition()'s lookback window (which uses half_moves as
-            // the scan depth), letting a repetition that straddles a
-            // castle escape detection.
+            // Castling resets no clock; zeroing it here also cut is_repetition's lookback
+            // short, so a repetition across a castle went unseen.
             b.half_moves++;
             break;
         }
@@ -704,8 +681,6 @@ inline void revert_move(Board & b, [[maybe_unused]] NNUE::Net * nnue = nullptr)
 
     b.hash ^= b.zbrs.side_;
 
-    // The NNUE accumulator is already rolled back by pop() above; the
-    // inner revert_* helpers roll back board/zobrist state only.
     switch (undo.move.flags()) {
         case Move::Flags::castle:
             if (undo.move.dst_sq() < undo.move.src_sq())
@@ -723,8 +698,7 @@ inline void revert_move(Board & b, [[maybe_unused]] NNUE::Net * nnue = nullptr)
             revert_move_generic<Us, UpdateZobrist>(b, undo);
     }
 
-    // only for move (not castling, promotion, ...)
-    b.gamestate = undo.gamestate; // allow castling, ...
+    b.gamestate = undo.gamestate;
     b.half_moves = undo.half_moves;
     b.side = Us; // WTF!
 }
@@ -880,7 +854,6 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
                 moves.emplace(move);
             }
 
-            // push promotions:
             while (b3) {
                 const auto dst  = pop_lsb(b3);
                 Move move{static_cast<square_t>(dst - Up), Us, pawn, dst };
@@ -895,15 +868,13 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
 }
 
 
-// Fills a caller-owned list. The by-value overload below copies ~1 KB per
-// call (unelidable through copy assignment at the qsearch call site); the
-// search hot path uses this variant instead.
+// Fills a caller-owned list: the by-value overload below costs a ~1 KB copy
+// per call on the search's hot path.
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true, bool TacticalOnly = false>
 void generate_legal_moves(Board & b, Movelist & legal_moves)
 {
     constexpr Color Them = ~Us;
 
-    // init:
     init_pinner_blocker_bb<Us>(b);
     init_attacks_bb<Them>(b);
 
@@ -1109,7 +1080,6 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                 if constexpr (TacticalOnly)
                     mm &= enemies;
 
-                // blocker can't move if king is in check:
                 if (!(b.blockers_bb[Us] & src_sq_mask)) {
                     while (mm) {
                         square_t dst_sq = pop_lsb(mm);
@@ -1166,14 +1136,12 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
         constexpr bitboard_t queenside_castle_mask = 0x3000000000000030 & (Us == white ? rank_1 : rank_8);
         constexpr square_t king_home = Us == white ? e1 : e8;
 
-        // castling rights and occupancy has already been verified
         const bool can_castle_kingside  = !king_in_check && !(b.all_attacks_bb[Them] & kingside_castle_mask);
         const bool can_castle_queenside = !king_in_check && !(b.all_attacks_bb[Them] & queenside_castle_mask);
 
         bitboard_t king_mask = king_moves<Us, true>(b, king_sq);
         if constexpr (TacticalOnly)
             king_mask &= enemies;
-        // validate castling:
         while (king_mask) {
             const auto dst_sq = pop_lsb(king_mask);
             const auto dst_mask = 1ULL << dst_sq;

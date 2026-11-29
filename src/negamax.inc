@@ -1,8 +1,5 @@
 // Derived from Stockfish 19's search (GPLv3, like Enyo).
 //
-// Included from search.cpp inside namespace enyo for evaluate<Us>,
-// move_gives_check<Us> and the other helpers.
-//
 // The search constants were tuned in internal units of 208 per pawn while the
 // eval is in centipawns, so constants that meet an eval go through
 // from_internal(), and eval differences that feed histories, reductions or
@@ -224,9 +221,8 @@ inline std::vector<std::unique_ptr<SearchState>> & states()
     return s;
 }
 
-// Search threads look up their state concurrently at the start of each
-// iteration; the lock keeps resize and creation from racing (a race left a
-// worker without its state or corrupted the vector with Threads > 1).
+// Threads look up their state concurrently; the lock keeps resize and
+// creation from racing.
 inline SearchState & state_for(int id)
 {
     static std::mutex m;
@@ -284,12 +280,9 @@ struct Cuckoo {
     }
 };
 
-// Built once, on first use, as a function-local static: its initialisation
-// is thread-safe. The tables used to be filled by whichever search thread first
-// saw them unbuilt; with Threads > 1 several threads ran init() at once and
-// could leave a displacement chain cycling forever, so the main thread never
-// reached its node check and `go nodes` hung. Zobrist keys are fixed
-// (zobrist::zbrs seeds its PRNG with a constant), so a fresh set matches every board.
+// A function-local static, so exactly one thread builds it: concurrent builds
+// could leave a displacement chain cycling forever. The zobrist keys are fixed,
+// so one table serves every board.
 inline const Cuckoo & cuckoo()
 {
     static const std::unique_ptr<const Cuckoo> c = [] {
@@ -594,49 +587,12 @@ inline void canonical_order(Movelist & list)
     std::sort(list.begin(), list.end(), [](Move a, Move b) { return canonical_key<Us>(a) < canonical_key<Us>(b); });
 }
 
-// The keys are unique, so sorting the captures and the quiets separately
-// gives the same order as sorting the whole list and then splitting it.
-template <Color Us>
-inline void canonical_order(ScoredMove * begin, ScoredMove * end)
-{
-    const auto n = static_cast<size_t>(end - begin);
-    if (n < 2)
-        return;
-    uint64_t keyed[MAX_MOVES];
-    for (size_t i = 0; i < n; ++i)
-        keyed[i] = (uint64_t{canonical_key<Us>(begin[i].move)} << 32) | begin[i].move.data;
-    uint64_t a[MAX_MOVES];
-    if (n <= 12) {
-        std::copy_n(keyed, n, a);
-    } else {
-        // Bucketing by from-square leaves only each piece's own moves to put
-        // in order, which the insertion pass below does in near-linear time.
-        uint8_t start[65] = {};
-        for (size_t i = 0; i < n; ++i)
-            ++start[(keyed[i] >> 44) + 1];
-        for (int sq = 0; sq < 64; ++sq)
-            start[sq + 1] = static_cast<uint8_t>(start[sq + 1] + start[sq]);
-        for (size_t i = 0; i < n; ++i)
-            a[start[keyed[i] >> 44]++] = keyed[i];
-    }
-    for (size_t i = 1; i < n; ++i) {
-        const uint64_t x = a[i];
-        size_t j = i;
-        for (; j > 0 && a[j - 1] > x; --j)
-            a[j] = a[j - 1];
-        a[j] = x;
-    }
-    for (size_t i = 0; i < n; ++i)
-        begin[i].move = Move(static_cast<uint32_t>(a[i]));
-}
-
 struct Context {
     Worker & w;
     Board & b;
     SearchState & st;
 };
 
-// History view: the history reads of one node.
 struct HistoryView {
     const SearchState & st;
     Color us;

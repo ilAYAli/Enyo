@@ -123,7 +123,6 @@ public:
 
     bool uses_pawn_pairs() const;
 
-    // Instantiated for hidden_size and hidden_size_1280.
     template<size_t Hidden>
     void Reset(Accumulator<Hidden> & accumulator) const;
     template<size_t Hidden>

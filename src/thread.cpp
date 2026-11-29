@@ -105,13 +105,11 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
     pool_.reserve(num_threads);
     threads_.reserve(num_threads);
 
-    // init pool:
     for (int i = 0; i < num_threads; ++i) {
         auto worker = std::make_unique<enyo::Worker>(si, i);
         pool_.emplace_back(std::move(worker));
     }
 
-    // start workers:
     std::ranges::for_each(pool_, [this](const auto & wptr) {
         threads_.emplace_back([this, id = wptr->id] {
             pool_[id]->start();

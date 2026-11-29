@@ -73,11 +73,10 @@ void UpdateThreatsIncrementally(
     enyo::square_t captured_square,
     const std::array<FullThreats::IncrementalDelta *, 2> deltas)
 {
-    // The move is replayed as single-piece steps, Stockfish style: each
-    // removal or placement changes only the piece's own threats, the threats
-    // onto its square, and the one slider ray per attacker that the square
-    // opens or closes. Kings neither threaten nor are threatened, but they
-    // still block rays.
+    // The move is replayed as single-piece steps: each removal or placement
+    // changes only the piece's own threats, the threats onto its square, and the
+    // one slider ray per attacker that the square opens or closes. Kings neither
+    // threaten nor are threatened, but they still block rays.
     const enyo::Color mover = move.src_color();
     const enyo::square_t src = move.src_sq();
     const enyo::square_t dst = move.dst_sq();

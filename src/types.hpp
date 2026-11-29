@@ -51,7 +51,6 @@ enum square : square_t {
     nosquare = 0xff,
 };
 
-// get file and rank from square w/ color. Todo: consider color
 static constexpr bitboard_t frtab[64][2] = { // [file][rank]
 //   h1               g1               f1               e1               d1               c1               b1
     {file_h,rank_1}, {file_g,rank_1}, {file_f,rank_1}, {file_e,rank_1}, {file_d,rank_1}, {file_c,rank_1}, {file_b,rank_1}, {file_a,rank_1},
@@ -214,13 +213,8 @@ struct alignas(4) Move {
              ))
     {}
 
-    // Trivial on purpose: a user-provided ctor (or a default member
-    // initializer on `data`) makes every default-initialized Move array
-    // zero itself — a 1 KB memset per Movelist/PrioritizedMoves at every
-    // search node. Value-init sites (`Move{}`, braced arrays) still
-    // zero-initialize, so null-move semantics are unchanged; only
-    // unbraced arrays become uninitialized, and the only such arrays are
-    // the bounded move buffers that are written before being read.
+    // Trivial on purpose: a user-provided constructor would zero every Move
+    // array, a 1 KB memset per move list at every node. Move{} still zeroes.
     constexpr Move() = default;
 
     [[nodiscard]] constexpr square_t src_sq() const {
@@ -331,7 +325,6 @@ struct Gamestate {
     unsigned half_moves {};
     unsigned full_moves {1};
 
-    //bool has_castled[2] {};
     inline bool can_castle(CastlingRights cr) const {
         return castling_rights & cr;
     }

@@ -168,13 +168,9 @@ Value scale_by_halfmove_clock(const Board & b, Value score)
     return static_cast<Value>(static_cast<int>(score) * remaining / scale);
 }
 
-// Known win: a bare king against mating material without pawns. The nets
-// score such positions nearly alike whatever the kings do, so without this the
-// search has no notion of progress, walks the kings around and runs into
-// repetitions and the 50-move rule (KQvK took 38 moves in testing; KBNvK was
-// not converted at all). The terms are the textbook ones: lone king towards
-// the edge, kings together and, with bishop and knight, towards a corner of
-// the bishop's colour. Positions with pawns make progress by pushing them.
+// Bare king against mating material without pawns: the nets score these alike
+// whatever the kings do, so the search makes no progress (KQvK took 38 moves,
+// KBNvK was never converted). The textbook terms instead.
 template <Color Us>
 bool mop_up_score(Board const & b, Value & score)
 {
@@ -215,7 +211,6 @@ bool mop_up_score(Board const & b, Value & score)
         bonus += 150 * corner;
     } else
         bonus += 40 * edge;
-    // A known win: the score is the technique alone, the net is not asked.
     constexpr int known_win = 2500;
     score = static_cast<Value>(Us == winner ? known_win + bonus : -(known_win + bonus));
     return true;
@@ -575,10 +570,6 @@ void search_position(Worker & worker)
         }
     }
 
-    // Root WDL is the correctness gate: it tells us which root moves keep
-    // the win. With a full DTZ ranking, a won root is converted by
-    // plan_tablebase_win(), which guarantees the win against the 50-move rule
-    // and threefold repetition; the search only gets to propose a proven mate.
     TablebaseWinPlan tb_win_plan;
     if (Constexpr::use_syzygy && cfgmgr.use_syzygy) {
         const auto num_pieces = count_bits(board.color_bb[white] | board.color_bb[black]);
@@ -682,9 +673,7 @@ void search_position(Worker & worker)
                             verdict, filtered.size(), root_candidate_count);
                     }
 
-                    // Fallback for Loss: WDL filter can't distinguish losing moves
-                    // (all have the same rank). Probe each child individually for DTZ
-                    // to find the move that maximises resistance.
+                    // WDL ranks every losing move alike; DTZ finds the most resistant.
                     if (tb_status == syzygy::Status::Loss && !let_search_choose) {
                         int best_child_dtz = -1;
                         Move best_resistance {};
@@ -722,13 +711,7 @@ void search_position(Worker & worker)
     Value value = Value::draw;
     auto const max_depth = std::min(si.depth, MAX_PLY);
 
-    // Instability extension state.
-    // `bestmove_changed_last_iter` is re-set at the end of every
-    // iteration based on the most recent search result.
-    // `used_instability_extension` is sticky for the duration of
-    // this `go`: once we've granted an extra iteration past soft,
-    // we won't grant another in the same move regardless of
-    // subsequent flips. The hard cap remains the ultimate bound.
+    // The extension past the soft limit is granted at most once per go.
     bool bestmove_changed_last_iter = false;
     bool used_instability_extension = false;
     Value prev_iter_value = Value::none;
@@ -736,11 +719,7 @@ void search_position(Worker & worker)
     const int score_swing_cp = cfgmgr.tm_volatility_threshold;
     Move last_legal_bestmove {};
     bool score_info_emitted = false;
-    // Dedup consecutive "info depth ..." lines: once a forced line has no
-    // more legal alternatives to search (e.g. deep in a mate sequence),
-    // successive iterations re-confirm the same score and PV all the way
-    // to max_depth. Logging-only: the search itself still runs every
-    // iteration unchanged, only the redundant reprint is suppressed.
+    // Forced lines re-confirm the same score and PV up to max_depth: print each once.
     std::string last_reported_score_info;
     std::string last_reported_pv;
     // The last completed iteration's line when the dedup above held it
@@ -748,9 +727,8 @@ void search_position(Worker & worker)
     // actually reached, not the last depth whose score or PV changed.
     std::string suppressed_info;
 
-    // Root search publishes worker.bestmove while the current iteration is
-    // still in progress. If time cuts an iteration short, report the last
-    // completed iteration's move so UCI bestmove matches the last completed PV.
+    // The root publishes bestmove mid-iteration; a cut iteration must report the
+    // last completed one, which is what its PV shows.
     const auto restore_completed_bestmove = [&] {
         if (worker.id == 0)
             worker.bestmove = is_active_root_move(last_legal_bestmove)
@@ -764,18 +742,8 @@ void search_position(Worker & worker)
             break;
         }
 
-        // Soft limit: stop starting new iterations once the optimum budget is
-        // used. The current-best move is already committed, so this gives us
-        // cheap, principled "stop between iterations" behavior. The hard
-        // limit (watchdog + time_expired) still aborts mid-iteration if we
-        // blow through the emergency budget.
-        //
-        // Instability extension: if the last completed iteration either
-        // changed the bestmove OR swung the score by >= 100 cp, grant
-        // one more iteration past soft. A low-time guard prevents the
-        // extension when the clock is thin: we need uci_time >=
-        // 10 * uci_inc + 1000 ms to have enough slack for a deeper
-        // search without risking a flag. Fires at most once per `go`.
+        // Past the soft limit no new iteration starts, except once when the last one
+        // changed the best move or swung the score, and only with 10 * inc + 1 s left.
         if (worker.id == 0 && depth > 1 && si.soft_time_expired()) {
             const int uci_time = si.board.side == white ? si.wtime : si.btime;
             const int uci_inc  = si.board.side == white
@@ -792,25 +760,15 @@ void search_position(Worker & worker)
                 thread::pool.stop = true;
                 break;
             }
-            // Extension fires exactly once per `go` — mark the sticky
-            // flag so subsequent post-soft iterations can't extend
-            // again even if bestmove keeps flipping.
             used_instability_extension = true;
         }
 
-        // si.nodes is cumulative for the whole search: it is what "info nodes",
-        // nps and "go nodes" limits report and test. Resetting it here made
-        // all of them count only the current iteration.
+        // Cumulative: info nodes, nps and go nodes all count the whole search.
         const uint64_t iteration_start_nodes = si.nodes;
         si.depth = depth;
         worker.root_move_nodes = {};
 
-        // Snapshot the previous iteration's bestmove *before* the call.
-        // The root search publishes worker.bestmove incrementally on
-        // every alpha-improvement (see NodeType::Root block below), so by
-        // the time control returns, worker.bestmove already equals the
-        // current iteration's pvbm. The TM instability check (further
-        // down) needs the pre-iteration value to detect bestmove changes.
+        // Taken before the search, which rewrites worker.bestmove as it goes.
         const Move bestmove_before_iter = worker.bestmove;
         const Value completed_value = value;
         worker.bestmove_scored = false;
@@ -818,12 +776,9 @@ void search_position(Worker & worker)
         value = aspiration_window(worker, depth);
 
         if (worker.time_expired()) {
-            // Interrupted iteration. Keep its best move if
-            // a root move finished its search and raised alpha before the
-            // stop: the first move searched is the previous best, so any
-            // later move that replaced it scored better at this depth. An
-            // unresolved fail-low never raised alpha and keeps the previous
-            // move, as does an unproven loss score.
+            // Interrupted: keep its move only if a root move raised alpha before the
+            // stop. The previous best is searched first, so a replacement scored better;
+            // a fail-low or an unproven loss keeps the previous move.
             const bool keep_partial =
                    worker.id == 0
                 && worker.bestmove_scored
@@ -888,22 +843,12 @@ void search_position(Worker & worker)
                 worker.bestmove = pvbm;
                 last_legal_bestmove = pvbm;
             }
-            // TM: record whether this iteration changed the bestmove,
-            // for the next iteration's soft-time extension check. Only
-            // meaningful from depth 2 onward (depth 1 has no previous).
-            // Compare against the pre-iteration snapshot, not the
-            // just-updated worker.bestmove — the latter is rewritten
-            // mid-iteration by the Root incremental-publish path.
+            // Against the snapshot: worker.bestmove changes during the iteration.
             bestmove_changed_last_iter =
                 (depth > 1)
                 && is_active_root_move(worker.bestmove)
                 && worker.bestmove != bestmove_before_iter;
-            // TM: track score volatility for the next iteration's
-            // soft-time extension check. A sharp swing (>= 100 cp)
-            // means the tree is re-evaluating a key branch — worth
-            // one more iteration of confirmation. Mate-range scores
-            // are excluded: the encoding (mate - ply) produces huge
-            // swings that don't reflect evaluation instability.
+            // Mate scores swing with their distance, not with any change of opinion.
             const bool either_mate =
                    std::abs(value) >= Value::mate_in_max_ply
                 || std::abs(prev_iter_value) >= Value::mate_in_max_ply;
@@ -914,13 +859,8 @@ void search_position(Worker & worker)
                 && std::abs(value - prev_iter_value) >= score_swing_cp;
             prev_iter_value = value;
 
-            // Node-fraction time management: rescale the soft deadline off
-            // this iteration's node split before the next iteration's
-            // soft_time_expired() check runs. Gated on soft_time_budget
-            // being clock-derived (nodesmove/no-time-limit searches leave
-            // it at -1) and on depth so early iterations — where node
-            // counts are tiny and the fraction is noisy — don't move the
-            // deadline around.
+            // Shallow iterations' node counts are noise, and without a clock there is no
+            // deadline to move.
             if (depth >= cfgmgr.node_tm_depth_gate
                 && si.soft_time_budget.count() >= 0
                 && is_active_root_move(worker.bestmove)

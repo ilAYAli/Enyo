@@ -2,7 +2,6 @@
 #include "search_params.hpp"
 #include <format>
 #include <print>
-// turn off threading with: setoption name threads value 0
 
 #include "types.hpp"
 
@@ -109,12 +108,9 @@ public:
     // Diagnostics: tt_off disables the TT.
     int tt_off = 0;
     int tt_replace_fix = 1;
-    // Node-fraction time management: once an iteration reaches
-    // node_tm_depth_gate, the next iteration's soft deadline is rescaled by
-    // (node_tm_scale_base - node_tm_scale_mult * node_fraction) / 100,
-    // clamped to [0.5, 1.5], where node_fraction is the best root move's
-    // share of the iteration's total nodes. High fraction (search agrees) ->
-    // shrink the budget; low fraction (contested) -> keep or extend it.
+    // From node_tm_depth_gate on, the soft deadline scales by
+    // (node_tm_scale_base - node_tm_scale_mult * node_fraction) / 100, clamped to
+    // [0.5, 1.5]: a best move that takes most of the nodes needs less time.
     int node_tm_depth_gate = 8;
     int node_tm_scale_base = 150;
     int node_tm_scale_mult = 120;

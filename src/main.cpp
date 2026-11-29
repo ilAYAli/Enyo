@@ -68,12 +68,8 @@ constexpr std::string_view perft_benchmark_fen =
     "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 10";
 
 std::string get_default_config_file_path() {
-    // Precedence:
-    // 1) ~/.config/enyo/settings.json — user's personal config
-    // 2) <exepath>/../settings.json   — shipped next to the binary as a
-    //                                   fallback so a fresh clone (replay
-    //                                   harness, SPRT worker, unpacked
-    //                                   release) finds a working default.
+    // ~/.config/enyo/settings.json first, then settings.json next to the binary,
+    // so a fresh checkout or worker has a default.
     const char * home_directory = getenv("HOME");
     if (home_directory) {
         const std::string user_config = std::string(home_directory) + "/.config/enyo/settings.json";
@@ -124,15 +120,11 @@ void apply_configured_uci_options(Uci & uci)
 
 } // anon ns
 
-// setoption name Ponder value false
 int main(int argc, char **argv)
 {
 #if defined(__GLIBC__)
-    // Every search builds a Net whose eval cache and accumulator stack take
-    // ~9 MB. glibc's default thresholds hand these out as fresh mmaps (or trim
-    // them off the heap again), so each search page-faults them back in: about
-    // 10% of bench NPS. Whether the dynamic threshold happened to rise used to
-    // depend on the size of the net file read at startup; pin it instead.
+    // The ~9 MB each search allocates would otherwise come from fresh mmaps and
+    // page-fault back in on every search (about 10% of bench NPS).
     mallopt(M_MMAP_THRESHOLD, 32 << 20);
     mallopt(M_TRIM_THRESHOLD, 64 << 20);
 #endif
@@ -279,8 +271,8 @@ int main(int argc, char **argv)
         }
     }
 
-    // After the config and --net are known, so the banner names the native net
-    // that will be used. Only the header is read; the net loads lazily as before.
+    // After the config and --net are known, so the banner names the net used; only
+    // its header is read.
     const auto banner = g_version
         + describe_native_net(net_file.empty() ? cfgmgr.nnue_file : net_file);
     std::print("id {}\n", banner);

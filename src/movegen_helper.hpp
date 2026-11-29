@@ -12,10 +12,8 @@ inline Move resolve_move(Board & b, PieceType src_piece, square_t src, uint8_t d
 template <>
 inline Move resolve_move<white>(Board &b, PieceType src_piece, square_t src, uint8_t dst)
 {
-    //std::println("dst_sq: {}, dst/_piece: {}", sq2str(dst), get_piece_type<black>(b, dst));
     auto const dst_piece = get_piece_type<black>(b, dst);
     Move mv{ src, white, src_piece, dst, dst_piece };
-    //if (dst_piece == king) BREAKPOINT("dst piece can't be king");
 
     uint32_t move_type = 0;
     switch (src_piece) {
@@ -55,7 +53,6 @@ inline Move resolve_move<black>(Board & b, PieceType src_piece, square_t src, ui
 {
     auto const dst_piece = get_piece_type<white>(b, dst);
     Move mv{ src, black, src_piece, dst, dst_piece };
-    //if (dst_piece == king) BREAKPOINT("dst piece can't be king");
 
     uint32_t move_type = 0;
     switch (src_piece) {

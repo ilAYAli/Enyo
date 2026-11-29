@@ -9,19 +9,10 @@
 
 namespace enyo {
 
-// Ask the kernel to back a large, randomly-addressed region with 2 MB pages.
-//
-// The feature transformer is ~166 MB and every accumulator update reads two
-// 2 KB weight rows at unrelated feature indices, so under 4 KB pages the live
-// working set needs more TLB entries than the core has and most updates pay a
-// page walk on top of the cache miss. The transposition table has the same
-// shape. Linux defaults transparent huge pages to `madvise`, which means the
-// mapping stays on 4 KB pages unless something asks.
-//
-// Only whole 2 MB-aligned spans can be promoted, so the head and tail that fall
-// outside one are left as they are rather than rounded outward into memory this
-// process does not own. The hint is advisory: where it is unavailable or the
-// kernel declines, the region keeps working and only the speedup is lost.
+// Accumulator updates read weight rows at unrelated indices across ~166 MB,
+// and TT probes are as random: on 4 KB pages most of them also pay a page
+// walk. Linux defaults transparent huge pages to madvise, so ask. Only whole
+// aligned 2 MB spans are promoted, and the hint is advisory.
 inline void request_huge_pages([[maybe_unused]] void * addr,
                                [[maybe_unused]] size_t bytes)
 {

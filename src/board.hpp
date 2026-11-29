@@ -36,7 +36,6 @@ public:
         return *this;
     }
 
-    // member variables:
     PieceType pt_mb[square_nb] {};
     alignas(64) bitboard_t pt_bb[color_nb][piece_type_nb] {};
     bitboard_t color_bb[color_nb] { };

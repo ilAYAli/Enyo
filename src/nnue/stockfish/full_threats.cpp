@@ -225,9 +225,8 @@ FeatureIndex MakeIndex(
 }
 
 std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
-    // Enumerates in enyo square space (engine attack tables) and flips to
-    // the Stockfish orientation only at MakeIndex; one pass feeds both
-    // perspectives since attacks are perspective-independent.
+    // One pass in Enyo square space feeds both perspectives: attacks do not
+    // depend on the viewer, only the indices do.
     const uint64_t occupied =
         board.color_bb[enyo::white] | board.color_bb[enyo::black];
     const auto both = [&](enyo::PieceType piece) {

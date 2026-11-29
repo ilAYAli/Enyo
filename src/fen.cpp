@@ -1,4 +1,3 @@
-// Forsyth-Edwards Notation (FEN)
 
 #include <format>
 #include <print>
@@ -91,7 +90,6 @@ std::string get_fen(Board const & b) {
         uint8_t row = 0;
         while (row < 8) {
             uint64_t mask = 1ULL << fencr2bit(col, row); // row = actual row
-            // black:
             if (mask & b.pt_bb[black][pawn]) {
                 s += "p"; ++row;
             } else if (mask & b.pt_bb[black][rook]) {
@@ -104,7 +102,6 @@ std::string get_fen(Board const & b) {
                 s += "q"; ++row;
             } else if (mask & b.pt_bb[black][king]) {
                 s += "k"; ++row;
-            // white:
             } else if (mask & b.pt_bb[white][pawn]) {
                 s += "P"; ++row;
             } else if (mask & b.pt_bb[white][rook]) {
@@ -139,13 +136,11 @@ std::string get_fen(Board const & b) {
 
     std::format_to(out, " ");
 
-    //if (b.gamestate.white_to_move) // TODO: is this correct?
     if (b.side == white)
         std::format_to(out, "w ");
     else
         std::format_to(out, "b ");
 
-    // castling rights, uppercase letters come first to indicate white's castling availability:
     std::string castling_rights = "";
     if (b.gamestate.can_castle(CastlingRights::white_oo))  castling_rights += "K";
     if (b.gamestate.can_castle(CastlingRights::white_ooo)) castling_rights += "Q";
@@ -158,20 +153,14 @@ std::string get_fen(Board const & b) {
     else
         std::format_to(out, " - ");
 
-    // "This is the number of halfmoves since the last capture or pawn advance".
-    // Note: position fen fenstr can specify halfmoves != 0, so this needs to be added to the fen:
+    // The FEN may have started with a non-zero clock.
     std::format_to(out, "{} ", b.half_moves + b.gamestate.half_moves);
 
-    // "The number of the full move. It starts at 1, and is incremented after
-    // black's move." When the starting FEN was white-to-move, the counter
-    // advances on every even ply (0, 2, 4 ...) — histply/2 is correct. When
-    // the starting FEN was black-to-move, black moves first, so the very
-    // first ply (histply=1) already completes a full move and the counter
-    // must tick then; offset histply by 1 before the /2 in that case.
+    // The full-move number ticks after black's move, so a black-to-move start
+    // completes one on the first ply.
     const int ply_offset = b.gamestate.white_to_move ? 0 : 1;
     std::format_to(out, "{}", b.gamestate.full_moves + (b.histply + ply_offset) / 2);
 
-    //std::print("* {} {}\n", __func__, tmp);
     return tmp;
 }
 

@@ -45,10 +45,8 @@ struct SearchInfo {
     std::chrono::high_resolution_clock::time_point starttime;
     std::chrono::high_resolution_clock::time_point stoptime;      // hard limit
     std::chrono::high_resolution_clock::time_point soft_stoptime; // optimum
-    // Original soft budget from time management, before any node-fraction
-    // rescaling. -1 when soft_stoptime isn't clock-derived (nodes_limit, no
-    // time control, or the disabled-budget cases), so search_position knows
-    // when it's safe to rescale soft_stoptime off this base.
+    // The budget before node-fraction rescaling; -1 when there is no clock to
+    // rescale against.
     std::chrono::milliseconds soft_time_budget{-1};
     std::chrono::milliseconds elapsed_time{};
     int depth = MAX_PLY;
@@ -108,8 +106,6 @@ struct QuadraticPV {
         std::fill(std::begin(table[0]), std::end(table[std::size(table) - 1]), Move{});
     }
 
-    // Space-separated, no delimiters: std::format's range formatting would
-    // render "[a, b, c]", so join by hand rather than post-process it.
     std::string str() const {
         std::string s;
         for (const auto & move : std::views::take(table[0], len[0])) {
@@ -140,20 +136,15 @@ struct Worker {
 
     SearchInfo si {};
     Move bestmove{};
-    // Set when a root move of the current iteration finished its search and
-    // raised alpha, so bestmove carries a score from this iteration: exact,
-    // or a lower bound when it failed high. Reset at the top of each
-    // iteration; lets an interrupted iteration keep its best move.
+    // A root move of this iteration raised alpha, so an interrupted iteration
+    // can keep bestmove.
     bool bestmove_scored = false;
     bool bestmove_lowerbound = false;
     Value bestmove_value = Value::none;
     Movelist root_moves {};
     QuadraticPV pvline {};
-    // Nodes spent per root move (src/dst-indexed like history) during the
-    // current iterative-deepening iteration, reset at the top of each depth
-    // in search_position. Used for node-fraction time management: a
-    // best move that ate most of the iteration's nodes means the search
-    // has converged, so the next iteration's soft deadline can shrink.
+    // Nodes per root move (from, to) in this iteration, for node-fraction time
+    // management.
     std::array<std::array<uint64_t, square_nb>, square_nb> root_move_nodes{};
     // Eval bias per side to move, in cp, set from the best root move's
     // average at the start of each iteration.

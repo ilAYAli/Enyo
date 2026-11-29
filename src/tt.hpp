@@ -60,10 +60,8 @@ enum type {
     ExactBound,
 };
 
-// HashEntry::flag packs the bound (bits 0-1) and an optional wasPv hint
-// (bit 2). bound() / set_was_pv() / was_pv() preserve callers that compare
-// flag to the bound enum directly. The wasPv bit never gates cutoffs or
-// replacement — it flows store -> probe -> ss->ttPv -> LMR only.
+// flag: the bound in bits 0-1, wasPv in bit 2. wasPv only feeds ttPv and LMR,
+// never cutoffs or replacement.
 inline constexpr int was_pv_bit = 4;
 inline constexpr int bound_mask = 0x3;
 inline constexpr int bound_of(int flag) { return flag & bound_mask; }
@@ -258,7 +256,6 @@ public:
         else
             over_write++;
 
-        // Pack wasPv into flag bit 2; the bound stays in bits 0-1.
         const int packed_flag = static_cast<int>(flag) | (was_pv ? was_pv_bit : 0);
         const auto data = pack_entry(move, value, packed_flag, depth, current_age);
         const int eval = holds(entry, poskey) ? eval_of(entry) : static_cast<int>(enyo::Value::none);
@@ -267,8 +264,7 @@ public:
     }
 
     // ---- Search interface ----
-    // Depth -3 marks an unused slot. The static eval is not stored (no room in
-    // the entry); the search recomputes it.
+    // Depth -3 marks an unused slot.
     struct Probe {
         enyo::Move move {};
         int value = enyo::Value::none;
@@ -315,7 +311,6 @@ public:
             eval = eval_of(entry);
         const HashEntry old = previous_data ? unpack_entry(previous_data) : HashEntry{Move{}, Value::none, 0, -3};
         const int old_depth = same_key ? old.depth : -3;
-        // Preserve the old move if we don't have a new one.
         Move new_move = (move || !same_key) ? move : old.move;
         const bool old_age = previous_data == 0 || unpack_age(previous_data) != (current_age & age_mask);
         uint64_t data;

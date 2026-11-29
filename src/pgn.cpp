@@ -430,7 +430,6 @@ std::vector<Move> extract_moves(Board & b, const std::vector<std::string> & toke
     return resolved;
 }
 
-// from move to PGN:
 std::string move2algebra(Move m, bool check = false)
 {
     std::string s;
@@ -656,7 +655,6 @@ std::vector<Move> copy_played_moves(const Board & b)
 
 Board copy_initial_board(const Board & from)
 {
-    // board might have started from a FEN != "startpos"
     Board cpy = from;
     auto moves = copy_played_moves(from);
 

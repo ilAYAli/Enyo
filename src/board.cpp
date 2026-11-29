@@ -10,7 +10,6 @@ extern uint64_t generate_hash(enyo::Board const & );
 
 using namespace enyo;
 
-// used by copy assignment operator
 void Board::swap_data(Board& other) {
     using std::swap;
     swap(half_moves, other.half_moves);
@@ -33,7 +32,6 @@ void Board::swap_data(Board& other) {
     std::swap(history, other.history);
 }
 
-// used by copy constructor
 void Board::copy_data(const Board& other) {
     half_moves = other.half_moves;
     histply = other.histply;
@@ -55,7 +53,6 @@ void Board::copy_data(const Board& other) {
     std::memcpy(history, other.history, sizeof(history));
 }
 
-// called on set_fen:
 void Board::clear_data() {
     std::memset(pt_mb, 0, sizeof(pt_mb));
     std::memset(pt_bb, 0, sizeof(pt_bb));
@@ -81,7 +78,6 @@ Board::Board(std::string_view fenstr)
 }
 
 void Board::set(std::string_view fen) {
-    // clear ply, captues, bitboards, ...
     clear_data();
 
     set_fen(*this, fen);
@@ -127,7 +123,6 @@ std::string Board::fen() const {
 }
 
 
-// Lowercase letters describe the black pieces
 std::string Board::str(uint64_t attack_mask, unsigned indent) const
 {
     using namespace enyo;
@@ -177,7 +172,6 @@ std::string Board::str(uint64_t attack_mask, unsigned indent) const
                 std::format_to(out, "q | ");
             } else if (mask & pt_bb[black][king]) {
                 std::format_to(out, "k | ");
-            // white:
             } else if (mask & pt_bb[white][pawn]) {
                 std::format_to(out, "P | ");
             } else if (mask & pt_bb[white][rook]) {

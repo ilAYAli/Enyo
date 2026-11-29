@@ -104,9 +104,7 @@ void print_info(const std::string & msg, eventlog::Log level = eventlog::Log::in
         eventlog::log<eventlog::Log::info>("{}", msg);
 }
 
-// What the active net is, for the `netinfo` command. A successful load
-// prints nothing: the startup banner is the only identification, and only
-// for native nets.
+// For `netinfo`; a successful load prints nothing.
 std::string active_net_info;
 
 void note_native_net()
@@ -236,18 +234,10 @@ void cap_clock_managed_allocation(TimeAllocation & alloc, int uci_time, int uci_
     alloc.soft = std::min(alloc.soft, alloc.hard);
 }
 
-// Compute soft/hard time budgets for one move.
-//
-// Sudden-death (no movestogo): no-increment games must be much more
-// conservative because every move has GUI/network overhead and there is no
-// refill. With increment, spend part of the increment because it returns.
-// Classical (movestogo): divide remaining time across the mandated moves plus
-//   a small buffer; the hard budget is 4x soft, capped at time/4.
-// Both branches reserve move overhead: 50ms with increment, 250ms without,
-// or 500ms when no-increment clock is low and lichess round-trip cost dominates.
-// The hard budget is always capped to the current clock minus move overhead:
-// increment is useful for the long-term spending rate, but it is only added
-// after this move is made.
+// Without increment every move pays GUI or network overhead and nothing
+// refills the clock, so spend much less; with increment, spend part of it,
+// since it returns. The hard limit stays below the clock minus that overhead:
+// the increment arrives only after the move.
 TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, int uci_inc)
 {
     using namespace std::chrono;
@@ -480,7 +470,6 @@ int Uci::operator()(const std::string& command)
             const auto score = side == b.side ? stm_score : static_cast<Value>(-stm_score);
             std::print("eval {}\n", score);
         } else if (token == "netinfo") {
-            // Tooling query: which net is active. Not printed unless asked.
             ensure_eval_loaded();
             std::print("netinfo {}\n", active_net_info);
         } else if (token == "nnuecheck") {
@@ -557,7 +546,6 @@ void Uci::uci()
     ucilog("uciok\n");
 }
 
-// setoption name Debug Log File value /tmp/foo
 void Uci::setoption(std::istringstream& iss)
 {
     std::string rest;
@@ -668,8 +656,6 @@ void Uci::position(std::istringstream& iss)
     }  else if (token == "kiwi") { // perft
         b.set("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
     }  else if (token == "wac2") { // b3b2 (depth 23)
-        //b.set("8/7p/5k2/5p2/p1p2P2/Pr1pPK2/1P1R3P/8 b - -");
-        //b.set("8/8/5k1p/5p2/p1p2P2/Pr1pPK2/1P1R3P/8 b - - 0 0");
         b.set("8/7p/5k2/5p2/p1p2P2/Pr1pPK2/1P1R3P/8 b - - 0 1");
     }  else if (token == "lct1") { // endgame: d5d6 (depth 21)
         b.set("r3kb1r/3n1pp1/p6p/2pPp2q/Pp2N3/3B2PP/1PQ2P2/R3K2R w KQkq -");
@@ -700,10 +686,8 @@ void Uci::position(std::istringstream& iss)
         auto dst = str2sq(token.substr(2, 4).c_str());
         auto pp = get_promo_piece(token);
 
-        // Validate that the UCI move is legal in the current position.
-        // Without this check, a malformed or corrupted `position` command
-        // (e.g. from a buggy GUI) will silently leave Enyo searching a
-        // bogus position. See: lichess-bot score_syzygy_moves leak.
+        // A malformed position command would otherwise leave a bogus position to
+        // search.
         const auto legal = b.side == white
             ? generate_legal_moves<white>(b)
             : generate_legal_moves<black>(b);
@@ -869,12 +853,7 @@ void Uci::go(std::istringstream & iss)
         })
         : std::nullopt;
 
-    // Always wait for search threads to complete before returning from 'go' command.
-    // This ensures bestmove is always printed before we start reading the next command.
-    // The original logic only waited for non-interactive (piped) stdin without time controls,
-    // but this caused the engine to not wait for bestmove output when time controls were set,
-    // leading to race conditions where the main thread could process new commands or exit
-    // before the search thread finished outputting the bestmove.
+    // bestmove must be out before the next command is read.
     thread::pool.wait();
     if (watchdog) {
         watchdog_stop.store(true, std::memory_order_relaxed);
@@ -882,11 +861,6 @@ void Uci::go(std::istringstream & iss)
     }
 }
 
-// bench 0 0 5 current perft
-// ===========================
-// Total time (ms) : 461
-// Nodes searched  : 11.906.0324
-// Nodes/second    : 2.58.265.344
 void Uci::bench(std::istringstream & iss)
 {
     int depth = 5;
