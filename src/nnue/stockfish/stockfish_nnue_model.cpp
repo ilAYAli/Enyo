@@ -584,7 +584,10 @@ bool Model::UpdateThreatFeatures(
             board, move, captured_piece, captured_square, deltas);
         return true;
     case FeatureVariant::current_with_pairs:
-        return false;
+        FullThreats::UpdateActiveFeaturesIncrementally(
+            board, move, captured_piece, captured_square, deltas);
+        PawnPairs::AppendIncrementalDeltas(board, move, captured_piece, captured_square, deltas);
+        return true;
     }
     return false;
 }

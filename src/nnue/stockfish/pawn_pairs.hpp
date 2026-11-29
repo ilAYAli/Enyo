@@ -18,4 +18,13 @@ using ActiveFeatures = FeatureList<max_active_features>;
 
 std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board);
 
+/// Adds the pair-feature changes of a move to `deltas` (`board` is after the
+/// move). Leaves them alone when no pawn moved, appeared or disappeared.
+void AppendIncrementalDeltas(
+    const enyo::Board & board,
+    enyo::Move move,
+    enyo::PieceType captured_piece,
+    enyo::square_t captured_square,
+    const std::array<DeltaList<256> *, 2> deltas);
+
 } // namespace NNUE::Stockfish::PawnPairs

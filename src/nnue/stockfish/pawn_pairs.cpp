@@ -49,15 +49,7 @@ uint64_t PawnPairMask(int square) {
     return mask;
 }
 
-} // namespace
-
-std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
-    const uint64_t white = board.pt_bb[enyo::white][enyo::pawn];
-    const uint64_t black = board.pt_bb[enyo::black][enyo::pawn];
-    const int king_square[2] = {
-        ToStockfishSquare(enyo::lsb(board.pt_bb[enyo::white][enyo::king])),
-        ToStockfishSquare(enyo::lsb(board.pt_bb[enyo::black][enyo::king])),
-    };
+std::array<ActiveFeatures, 2> FeaturesOf(uint64_t white, uint64_t black, const int (&king_square)[2]) {
     std::array<ActiveFeatures, 2> features;
 
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
@@ -89,6 +81,58 @@ std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
         active.sort();
     }
     return features;
+}
+
+void KingSquares(const enyo::Board & board, int (&out)[2]) {
+    out[0] = ToStockfishSquare(enyo::lsb(board.pt_bb[enyo::white][enyo::king]));
+    out[1] = ToStockfishSquare(enyo::lsb(board.pt_bb[enyo::black][enyo::king]));
+}
+
+} // namespace
+
+std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
+    int king_square[2];
+    KingSquares(board, king_square);
+    return FeaturesOf(board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn], king_square);
+}
+
+void AppendIncrementalDeltas(
+    const enyo::Board & board,
+    enyo::Move move,
+    enyo::PieceType captured_piece,
+    enyo::square_t captured_square,
+    const std::array<DeltaList<256> *, 2> deltas)
+{
+    const enyo::Color mover = move.src_color();
+    const bool pawn_moved = move.src_piece() == enyo::pawn;
+    if (!pawn_moved && captured_piece != enyo::pawn)
+        return;
+
+    uint64_t before[2] = {board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn]};
+    if (pawn_moved) {
+        before[mover] &= ~(uint64_t{1} << move.dst_sq());
+        before[mover] |= uint64_t{1} << move.src_sq();
+    }
+    if (captured_piece == enyo::pawn)
+        before[~mover] |= uint64_t{1} << captured_square;
+
+    int king_square[2];
+    KingSquares(board, king_square);
+    const auto old_features = FeaturesOf(before[enyo::white], before[enyo::black], king_square);
+    const auto new_features = GetActiveFeatures(board);
+    for (int side = enyo::white; side <= enyo::black; ++side) {
+        const auto & was = old_features[side];
+        const auto & now = new_features[side];
+        size_t i = 0, j = 0;
+        while (i < was.size || j < now.size) {
+            if (j == now.size || (i < was.size && was.values[i] < now.values[j]))
+                deltas[side]->remove(was.values[i++]);
+            else if (i == was.size || now.values[j] < was.values[i])
+                deltas[side]->add(now.values[j++]);
+            else
+                ++i, ++j;
+        }
+    }
 }
 
 } // namespace NNUE::Stockfish::PawnPairs
