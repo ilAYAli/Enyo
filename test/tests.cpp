@@ -1436,26 +1436,27 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     const std::string supported =
         "input_set=0|1 threats=1 hidden=1024|1280 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
         "bucket_scheme=0|1";
+    const uint32_t scheme = read_u32(good, payload + 28);
     bytes = good;
     patch_u32(bytes, payload + 8, 512);
     reseal(bytes);
     expect_invalid(bytes, std::format(
         "unsupported layout input_set=0 threats=1 hidden=512 psqt_buckets=8 stacks=8 fc0_out=32 "
-        "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
+        "fc1_out=32 bucket_scheme={} (this build supports {})", scheme, supported));
 
     bytes = good;
     patch_u32(bytes, payload, 2);
     reseal(bytes);
     expect_invalid(bytes, std::format(
         "unsupported layout input_set=2 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
-        "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
+        "fc1_out=32 bucket_scheme={} (this build supports {})", scheme, supported));
 
     bytes = good;
     patch_u32(bytes, payload + 20, 48);
     reseal(bytes);
     expect_invalid(bytes, std::format(
         "unsupported layout input_set=0 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=48 "
-        "fc1_out=32 bucket_scheme=0 (this build supports {})", supported));
+        "fc1_out=32 bucket_scheme={} (this build supports {})", scheme, supported));
 
     bytes = good;
     patch_u32(bytes, payload + 28, 2);
@@ -2300,9 +2301,9 @@ TEST(native_net, fc0_64_enyo_halfka_twin_evaluates_as_its_source) {
         ASSERT_EQ(actual[i], expected[i]) << fens[i];
 }
 
-// The default with bucket_scheme 1 picks other stacks, so it must evaluate as
-// the default exactly where both schemes pick the same bucket and differ
-// elsewhere; the same holds for its fc0-64 twin.
+// The default under the other bucket scheme picks other stacks, so it must
+// evaluate as the default exactly where both schemes pick the same bucket and
+// differ elsewhere; the same holds for its fc0-64 twin.
 TEST(native_net, phase_buckets_select_stack_and_psqt) {
     using NNUE::Stockfish::BucketScheme;
     using NNUE::Stockfish::LayerStackBucket;
@@ -2311,8 +2312,12 @@ TEST(native_net, phase_buckets_select_stack_and_psqt) {
     load_default_net();
     const auto expected = fresh_evaluations(fens);
 
-    const auto phase = with_bucket_scheme(embedded_net_bytes(), Network::BUCKET_SCHEME_PHASE);
-    for (const auto & net : {phase, widened_fc0(phase)}) {
+    const auto bytes = embedded_net_bytes();
+    const uint32_t other = read_u32(bytes, payload_offset(bytes) + 28) == Network::BUCKET_SCHEME_PHASE
+        ? Network::BUCKET_SCHEME_PIECE_COUNT
+        : Network::BUCKET_SCHEME_PHASE;
+    const auto switched = with_bucket_scheme(bytes, other);
+    for (const auto & net : {switched, widened_fc0(switched)}) {
         const auto loaded = load_net_bytes(net);
         ASSERT_EQ(loaded.status, NNUE::LoadStatus::loaded) << loaded.error;
         const auto actual = fresh_evaluations(fens);
