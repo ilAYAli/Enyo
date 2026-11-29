@@ -1285,18 +1285,19 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
 
     const NodeInfo ni(b, ss->keys);
 
+    int unadjusted_static_eval = Value::none;
     if (ss->in_check)
         best_value = futility_base = -Value::infinite;
     else {
         const int correction = correction_value(st, ni, Us, b, ss);
         if (ss->tt_hit) {
-            const int unadjusted_static_eval = clamped_evaluate<Us>(c);  // no eval slot in Enyo's TT
+            unadjusted_static_eval = is_valid(tt_data.eval) ? tt_data.eval : clamped_evaluate<Us>(c);
             ss->static_eval = best_value = to_corrected_static_eval(unadjusted_static_eval, correction);
             if (is_valid(tt_data.value) && !is_decisive(tt_data.value)
                 && (tt_data.bound & (tt_data.value > best_value ? bound_lower : bound_upper)))
                 best_value = tt_data.value;
         } else {
-            const int unadjusted_static_eval = clamped_evaluate<Us>(c);
+            unadjusted_static_eval = clamped_evaluate<Us>(c);
             ss->static_eval = best_value = to_corrected_static_eval(unadjusted_static_eval, correction);
         }
 
@@ -1304,7 +1305,8 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
             if (!is_decisive(best_value))
                 best_value = (441 * best_value + 583 * beta) / 1024;
             if (!ss->tt_hit)
-                tt::ttable.write(pos_key, Value::none, false, bound_lower, unsearched_depth, Move{});
+                tt::ttable.write(pos_key, Value::none, false, bound_lower, unsearched_depth, Move{},
+                                 unadjusted_static_eval);
             return best_value;
         }
         if (best_value > alpha)
@@ -1376,7 +1378,8 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
         best_value = (462 * best_value + 562 * beta) / 1024;
 
     tt::ttable.write(pos_key, value_to_tt(best_value, ss->ply), pv_hit,
-                        best_value >= beta ? bound_lower : bound_upper, qs_depth, best_move);
+                        best_value >= beta ? bound_lower : bound_upper, qs_depth, best_move,
+                        unadjusted_static_eval);
     return best_value;
 }
 
@@ -1514,16 +1517,16 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
     else if (excluded_move)
         unadjusted_static_eval = eval = ss->static_eval;
     else if (ss->tt_hit) {
-        unadjusted_static_eval = clamped_evaluate<Us>(c);  // Enyo's TT has no eval slot
+        unadjusted_static_eval = is_valid(tt_data.eval) ? tt_data.eval : clamped_evaluate<Us>(c);
         ss->static_eval = eval = to_corrected_static_eval(unadjusted_static_eval, correction);
         if (is_valid(tt_data.value) && (tt_data.bound & (tt_data.value > eval ? bound_lower : bound_upper)))
             eval = tt_data.value;
     } else {
         unadjusted_static_eval = clamped_evaluate<Us>(c);
         ss->static_eval = eval = to_corrected_static_eval(unadjusted_static_eval, correction);
-        tt::ttable.write(pos_key, Value::none, ss->tt_pv, bound_none, unsearched_depth, Move{});
+        tt::ttable.write(pos_key, Value::none, ss->tt_pv, bound_none, unsearched_depth, Move{},
+                         unadjusted_static_eval);
     }
-    (void)unadjusted_static_eval;
 
     improving = ss->static_eval > (ss - 2)->static_eval;
     opponent_worsening = ss->static_eval > -(ss - 1)->static_eval;
@@ -1634,7 +1637,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
                 undo_move<Us>(c);
                 if (value >= prob_cut_beta) {
                     tt::ttable.write(pos_key, value_to_tt(value, ss->ply), ss->tt_pv, bound_lower, prob_cut_depth + 1,
-                                        move);
+                                        move, unadjusted_static_eval);
                     if (!is_decisive(value))
                         return value - (prob_cut_beta - beta);
                 }
@@ -1970,7 +1973,8 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
                             best_value >= beta    ? bound_lower
                             : pv_node && best_move ? bound_exact
                                                  : bound_upper,
-                            move_count != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), best_move);
+                            move_count != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), best_move,
+                            unadjusted_static_eval);
 
     // Adjust correction history
     if (!ss->in_check && !(best_move && is_capture(best_move)) && (best_value > ss->static_eval) == bool(best_move)) {

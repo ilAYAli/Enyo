@@ -186,8 +186,17 @@ public:
     SMPentry * cluster(uint64_t poskey) const {
         return hash_table + (poskey & bucket_mask & ~uint64_t{cluster_size - 1});
     }
+    // The key word's low 16 bits carry the static eval; the other 48, with
+    // the index bits, still tell positions apart.
+    static constexpr uint64_t eval_bits = 0xFFFF;
     static bool holds(const SMPentry & entry, uint64_t poskey) {
-        return entry.data != 0 && (entry.key ^ entry.data) == poskey;
+        return entry.data != 0 && ((entry.key ^ entry.data ^ poskey) & ~eval_bits) == 0;
+    }
+    static uint64_t key_word(uint64_t poskey, uint64_t data, int eval) {
+        return ((poskey ^ data) & ~eval_bits) | static_cast<uint16_t>(static_cast<int16_t>(eval));
+    }
+    static int eval_of(const SMPentry & entry) {
+        return static_cast<int16_t>(entry.key & eval_bits);
     }
     const SMPentry * find(uint64_t poskey) const {
         const SMPentry * line = cluster(poskey);
@@ -233,16 +242,14 @@ public:
             && unpack_age(previous_data) == (current_age & age_mask)
             && unpack_entry(previous_data).depth > depth
             && flag != ExactBound
-            && (!replace_same_key_only || (entry.key ^ previous_data) == poskey)) {
+            && (!replace_same_key_only || holds(entry, poskey))) {
             return;
         }
 
         // A move-less bound (fail-low, stand-pat, TB probe) replacing an
         // entry for the same position would erase its move-ordering hint;
         // keep the previous move alongside the new bound.
-        if (move == enyo::Move::no_move
-            && previous_data != 0
-            && (entry.key ^ previous_data) == poskey) {
+        if (move == enyo::Move::no_move && holds(entry, poskey)) {
             move = unpack_entry(previous_data).move;
         }
 
@@ -254,8 +261,9 @@ public:
         // Pack wasPv into flag bit 2; the bound stays in bits 0-1.
         const int packed_flag = static_cast<int>(flag) | (was_pv ? was_pv_bit : 0);
         const auto data = pack_entry(move, value, packed_flag, depth, current_age);
+        const int eval = holds(entry, poskey) ? eval_of(entry) : static_cast<int>(enyo::Value::none);
         entry.data = data;
-        entry.key = poskey ^ data;
+        entry.key = key_word(poskey, data, eval);
     }
 
     // ---- Search interface ----
@@ -267,6 +275,7 @@ public:
         int depth = -3;
         int bound = 0;
         bool is_pv = false;
+        int eval = enyo::Value::none;
     };
     static constexpr int bound_from_flag(int enyo_bound) {
         return enyo_bound == LowerBound ? 2 : enyo_bound == UpperBound ? 1 : enyo_bound;
@@ -291,15 +300,19 @@ public:
         out.depth = he.depth;
         out.bound = bound_from_flag(bound_of(he.flag));
         out.is_pv = was_pv_of(he.flag);
+        out.eval = eval_of(*found);
         return true;
     }
 
-    void write(uint64_t poskey, int value, bool pv, int bound_code, int depth, enyo::Move move) {
+    void write(uint64_t poskey, int value, bool pv, int bound_code, int depth, enyo::Move move,
+               int eval = enyo::Value::none) {
         if (disabled)
             return;
         auto & entry = slot(poskey);
         const auto previous_data = entry.data;
-        const bool same_key = previous_data != 0 && (entry.key ^ previous_data) == poskey;
+        const bool same_key = holds(entry, poskey);
+        if (same_key && eval == enyo::Value::none)
+            eval = eval_of(entry);
         const HashEntry old = previous_data ? unpack_entry(previous_data) : HashEntry{Move{}, Value::none, 0, -3};
         const int old_depth = same_key ? old.depth : -3;
         // Preserve the old move if we don't have a new one.
@@ -322,7 +335,7 @@ public:
         else
             over_write++;
         entry.data = data;
-        entry.key = poskey ^ data;
+        entry.key = key_word(poskey, data, eval);
     }
 
     void penalize(uint64_t poskey) {
@@ -335,8 +348,9 @@ public:
         const auto data = entry.data;
         const auto he = unpack_entry(data);
         const auto nd = pack_entry(he.move, he.value, he.flag, std::max(he.depth - 1, -3), unpack_age(data));
+        const int eval = eval_of(entry);
         entry.data = nd;
-        entry.key = poskey ^ nd;
+        entry.key = key_word(poskey, nd, eval);
     }
 
     void prefetch(uint64_t poskey) const {
