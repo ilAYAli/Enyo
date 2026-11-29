@@ -177,10 +177,10 @@ endif()
 
 #---[ NNUE network ]-----------------------------------------------------------
 # The embedded default is the strongest Enyo net, which every host links as
-# ~/assets/nets/reference.net. It must be a format-1 Enyo net ("ENYONNUE"
+# ~/assets/nets/reference.nn. It must be a format-1 Enyo net ("ENYONNUE"
 # magic) of an architecture this build supports (u32 LE 26 to 28 at offset
 # 12); catch anything else here rather than at engine startup.
-set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.net" CACHE FILEPATH "Net embedded as the default")
+set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.nn" CACHE FILEPATH "Net embedded as the default")
 if(NOT EXISTS "${ENYO_EVAL_NET}")
     message(FATAL_ERROR "no default net: ${ENYO_EVAL_NET} does not exist (set ENYO_EVAL_NET)")
 endif()
