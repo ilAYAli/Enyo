@@ -19,20 +19,11 @@ It has been developed over several years — predating the generative-AI era.
 
 ## Evaluation
 
-The default evaluator is Enyo's own NNUE, embedded in the binary at build time
-from `~/assets/nets/reference.net` (override with `-DENYO_EVAL_NET=<file>`;
-Enyo net format 1, architecture 26): HalfKAv2_hm plus
-FullThreats inputs feed a 1024-wide accumulator per side with 8 PSQT outputs,
-followed by a pairwise clipped product and 8 layer stacks chosen by piece count
-(1024->32->32->1). It is trained from scratch; training uses self-play/generated positions and
-binpack datasets, with Stockfish used only as a labeling oracle.
+The default evaluator is Enyo's own NNUE.
+It is trained from scratch; training uses self-play/generated positions and
+binpack datasets.
 
-The `nnue_file` option also loads Stockfish NNUE files with HalfKAv2_hm inputs
-plus either the older FullThreats encoding (e.g. `nn-0ee0657fb25e.nnue`) or
-FullThreats with pawn pairs (e.g. `nn-1a298aa575a0.nnue`). An empty
-`nnue_file` selects the embedded net.
-
-Related project: [Enyo NNUE](https://github.com/ilAYAli/nnue).
+Sister project: [Enyo NNUE](https://github.com/ilAYAli/nnue).
 
 ## Board Representation
 
