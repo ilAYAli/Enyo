@@ -20,6 +20,7 @@
 #else
     #include <unistd.h>
 #endif
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -178,14 +179,52 @@ public:
     Transposition(const Transposition&) = delete;
     Transposition& operator=(const Transposition&) = delete;
 
+    // Four entries share a 64-byte line: a probe still costs one cache miss,
+    // and a new position no longer evicts the only entry its index owns.
+    static constexpr size_t cluster_size = 4;
+
+    SMPentry * cluster(uint64_t poskey) const {
+        return hash_table + (poskey & bucket_mask & ~uint64_t{cluster_size - 1});
+    }
+    static bool holds(const SMPentry & entry, uint64_t poskey) {
+        return entry.data != 0 && (entry.key ^ entry.data) == poskey;
+    }
+    const SMPentry * find(uint64_t poskey) const {
+        const SMPentry * line = cluster(poskey);
+        for (size_t i = 0; i < cluster_size; ++i)
+            if (holds(line[i], poskey))
+                return &line[i];
+        return nullptr;
+    }
+    // The entry a store of `poskey` lands in: its own, else an empty one,
+    // else the one worth least, shallow results of older searches first.
+    SMPentry & slot(uint64_t poskey) {
+        SMPentry * line = cluster(poskey);
+        for (size_t i = 0; i < cluster_size; ++i)
+            if (holds(line[i], poskey))
+                return line[i];
+        SMPentry * worst = line;
+        int worst_worth = std::numeric_limits<int>::max();
+        for (size_t i = 0; i < cluster_size; ++i) {
+            if (line[i].data == 0)
+                return line[i];
+            const int age_gap = (current_age - unpack_age(line[i].data)) & age_mask;
+            const int worth = unpack_entry(line[i].data).depth - 8 * age_gap;
+            if (worth < worst_worth) {
+                worst_worth = worth;
+                worst = &line[i];
+            }
+        }
+        return *worst;
+    }
+
     void store(uint64_t poskey, enyo::Move move, enyo::Value value, type flag,
                int depth, bool was_pv = false)
     {
         if (flag == NoneBound || disabled)
             return;
 
-        auto index = poskey & bucket_mask;
-        auto & entry = hash_table[index];
+        auto & entry = slot(poskey);
         const auto previous_data = entry.data;
 
         // age is stored in 7 bits; mask the counter so the comparison
@@ -240,10 +279,10 @@ public:
         out = Probe{};
         if (disabled)
             return false;
-        const auto & entry = hash_table[poskey & bucket_mask];
-        const auto data = entry.data;
-        if (data == 0 || (entry.key ^ data) != poskey)
+        const SMPentry * found = find(poskey);
+        if (!found)
             return false;
+        const auto data = found->data;
         const auto he = unpack_entry(data);
         if (he.depth <= -3)
             return false;
@@ -258,7 +297,7 @@ public:
     void write(uint64_t poskey, int value, bool pv, int bound_code, int depth, enyo::Move move) {
         if (disabled)
             return;
-        auto & entry = hash_table[poskey & bucket_mask];
+        auto & entry = slot(poskey);
         const auto previous_data = entry.data;
         const bool same_key = previous_data != 0 && (entry.key ^ previous_data) == poskey;
         const HashEntry old = previous_data ? unpack_entry(previous_data) : HashEntry{Move{}, Value::none, 0, -3};
@@ -289,10 +328,11 @@ public:
     void penalize(uint64_t poskey) {
         if (disabled)
             return;
-        auto & entry = hash_table[poskey & bucket_mask];
-        const auto data = entry.data;
-        if (data == 0 || (entry.key ^ data) != poskey)
+        const SMPentry * found = find(poskey);
+        if (!found)
             return;
+        auto & entry = const_cast<SMPentry &>(*found);
+        const auto data = entry.data;
         const auto he = unpack_entry(data);
         const auto nd = pack_entry(he.move, he.value, he.flag, std::max(he.depth - 1, -3), unpack_age(data));
         entry.data = nd;
@@ -301,24 +341,20 @@ public:
 
     void prefetch(uint64_t poskey) const {
 #if defined(__INTEL_COMPILER) || defined(_MSC_VER)
-        _mm_prefetch(reinterpret_cast<const char*>(&hash_table[poskey & bucket_mask]), _MM_HINT_T0);
+        _mm_prefetch(reinterpret_cast<const char*>(cluster(poskey)), _MM_HINT_T0);
 #else
-        __builtin_prefetch(&hash_table[poskey & bucket_mask]);
+        __builtin_prefetch(cluster(poskey));
 #endif
     }
 
     std::optional<HashEntry> probe(uint64_t poskey) {
         if (disabled)
             return std::nullopt;
-        auto index = poskey & bucket_mask;
-        auto & entry = hash_table[index];
-        const auto data = entry.data;
-
-        if (data == 0 || (entry.key ^ data) != poskey) {
+        const SMPentry * found = find(poskey);
+        if (!found)
             return std::nullopt;
-        }
 
-        auto he = unpack_entry(data);
+        auto he = unpack_entry(found->data);
         if (bound_of(he.flag) == NoneBound)
             return std::nullopt;
         return he;
