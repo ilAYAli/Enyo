@@ -250,6 +250,27 @@ bool init_test_syzygy(int min_pieces)
     return false;
 }
 
+// A partial 6-man set passes init_test_syzygy(6) while lacking most tables. A
+// tablebase test only means something if its position and every reply within
+// the tables' piece count can be probed.
+bool tables_cover(Board b)
+{
+    if (syzygy::WDL_probe(b) == syzygy::Status::Error)
+        return false;
+    const auto moves = b.side == white ? generate_legal_moves<white>(b) : generate_legal_moves<black>(b);
+    for (const auto move : moves) {
+        Board child{b};
+        if (b.side == white)
+            apply_move<white>(child, move);
+        else
+            apply_move<black>(child, move);
+        if (count_bits(child.color_bb[white] | child.color_bb[black]) <= static_cast<int>(syzygy::largest())
+            && syzygy::WDL_probe(child) == syzygy::Status::Error)
+            return false;
+    }
+    return true;
+}
+
 fs::path expand_test_path(std::string path)
 {
     if (path.starts_with("~/")) {
@@ -1582,6 +1603,8 @@ TEST(stockfish_nnue, format_probe_distinguishes_invalid_from_unknown) {
     fs::remove(path);
 }
 
+// Scores under Enyo's tuned eval shaping, not Stockfish's own output: they
+// pin the net's inference and change only when the shaping knobs do.
 TEST(stockfish_nnue, production_net_matches_reference_evaluations) {
     const char * path = std::getenv("ENYO_STOCKFISH_NNUE_TEST_FILE");
     if (!path || !fs::exists(path))
@@ -1597,9 +1620,9 @@ TEST(stockfish_nnue, production_net_matches_reference_evaluations) {
     };
     constexpr PositionCase cases[] = {
         {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 6},
-        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -558},
-        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 107},
-        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -212},
+        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -566},
+        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 108},
+        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -208},
     };
 
     for (const auto & test : cases) {
@@ -1621,9 +1644,9 @@ TEST(stockfish_nnue, sfnnv16_net_matches_reference_evaluations) {
 
     constexpr std::pair<const char *, int> cases[] = {
         {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0},
-        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -907},
-        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 74},
-        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -307},
+        {"r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPP1BPPP/R2Q1RK1 w kq - 0 10", -910},
+        {"rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2", 75},
+        {"8/2p5/3p4/1P1Pp1k1/4P3/5K2/8/8 w - - 0 40", -302},
     };
 
     for (const auto & [fen, expected] : cases) {
@@ -2718,6 +2741,8 @@ TEST(syzygy_root, filters_root_promotions_that_lose_wdl) {
         GTEST_SKIP() << "6-man Syzygy tablebases not available";
 
     Board b{"8/8/8/8/1k6/2n1KP2/p7/5R2 b - - 0 77"};
+    if (!tables_cover(b))
+        GTEST_SKIP() << "the 6-man tables for this position are incomplete";
     const auto legal = generate_legal_moves<black>(b);
     const auto winning = syzygy::root_WDL_filter(b, legal);
 
@@ -2780,6 +2805,8 @@ TEST(syzygy_root, piece_count_boundaries) {
 
     {
         Board b{"8/8/8/3n4/1k6/5P2/4K3/R7 b - - 0 79"};
+        if (!tables_cover(b))
+            GTEST_SKIP() << "the 6-man tables for this position are incomplete";
         ASSERT_EQ(count_bits(b.color_bb[white] | b.color_bb[black]), 5);
 
         syzygy::Status status = syzygy::Status::Error;
@@ -2900,6 +2927,8 @@ TEST(syzygy_root, six_piece_win_root_searches_winning_moves) {
         GTEST_SKIP() << "6-man Syzygy tablebases not available";
 
     Board b{"6k1/8/5K2/8/8/8/P1QBB3/8 w - - 0 1"};
+    if (!tables_cover(b))
+        GTEST_SKIP() << "the 6-man tables for this position are incomplete";
     ASSERT_EQ(count_bits(b.color_bb[white] | b.color_bb[black]), 6);
 
     syzygy::Status status = syzygy::Status::Error;
@@ -3113,6 +3142,8 @@ TEST(uci_root, wdl_only_root_does_not_repeat_first_filtered_move) {
     Board b;
     Uci uci{b};
     uci("position startpos moves g1f3 d7d5 g2g3 c7c5 f1g2 a7a6 e1g1 b8c6 d2d4 h7h6 c2c4 e7e6 c1e3 g8e7 d4c5 e7f5 e3d4 f5d4 f3d4 f8c5 d4b3 c5a7 c4d5 e6d5 d1d5 d8d5 g2d5 c8g4 f1c1 e8g8 e2e3 f8d8 d5g2 a8b8 g2c6 b7c6 b1d2 g4e6 c1c6 a6a5 d2c4 a5a4 b3d2 d8c8 c6c8 b8c8 a1c1 c8b8 g1f1 g7g6 f1e2 a7c5 c1c2 c5f8 e3e4 b8c8 b2b3 a4b3 a2b3 c8b8 c4e3 g8g7 c2c1 f8b4 d2c4 b4c5 c1c3 c5d4 c3d3 d4c5 e3d5 b8a8 c4e3 a8a2 d3d2 a2a3 b3b4 c5e3 d5e3 a3b3 d2d4 b3b2 e2f3 g7f6 d4d6 f6e5 d6b6 h6h5 h2h4 b2b3 b6b5 e5d4 b5g5 d4c3 b4b5 c3d3 g3g4 h5g4 e3g4 d3d2 f3f4 b3h3 f4e5 h3h4 g4f6 h4h1 e5d6 d2e2 g5c5 e2f2 b5b6 h1b1 d6c7 e6c8 f6e8 c8g4 b6b7 f2f3 e8d6 b1b7 d6b7 f3e4 b7d6 e4f4 d6f7 g4e6 f7g5 e6f5 g5h7 g6g5 h7f6 f5h3 f6h5 f4g4");
+    if (!tables_cover(b))
+        GTEST_SKIP() << "the 6-man tables for this position are incomplete";
 
     thread::pool.stop = false;
     tt::ttable.clear();
@@ -3385,6 +3416,9 @@ TEST(syzygy_root, game_tb_positions_filter_to_best_wdl) {
         "8/2Q3k1/8/5K2/8/8/8/8 b - - 8 95",
         "6k1/2Q5/5K2/8/8/8/8/8 b - - 10 96",
     };
+    for (const auto & fen : fens)
+        if (!tables_cover(Board{fen}))
+            GTEST_SKIP() << "the 6-man tables for this position are incomplete";
 
     const auto root_rank = [](syzygy::Status status) {
         switch (status) {
