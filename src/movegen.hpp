@@ -230,6 +230,35 @@ inline bitboard_t attackers_to(const Board & b, square_t sq, bitboard_t occ)
     return a & occ;
 }
 
+template <Color Us>
+inline bool has_legal_en_passant(const Board & b, square_t target)
+{
+    constexpr Color Them = ~Us;
+    constexpr bitboard_t target_rank = Us == white ? rank_6 : rank_3;
+    if (target >= square_nb || frtab[target][1] != target_rank)
+        return false;
+
+    bitboard_t sources = b.pt_bb[Us][pawn] & pawn_attack_table[Us][target];
+    if (!sources)
+        return false;
+
+    const auto captured = static_cast<square_t>(Us == white ? target - 8 : target + 8);
+    const bitboard_t captured_square = bitboard_t{1} << captured;
+    const bitboard_t target_square = bitboard_t{1} << target;
+    const bitboard_t occupied = b.color_bb[Us] | b.color_bb[Them];
+    if (!(b.pt_bb[Them][pawn] & captured_square) || (occupied & target_square) || !b.pt_bb[Us][king])
+        return false;
+
+    const square_t king_square = lsb(b.pt_bb[Us][king]);
+    const bitboard_t occupied_after_capture = (occupied & ~captured_square) | target_square;
+    while (sources) {
+        const bitboard_t source_square = bitboard_t{1} << pop_lsb(sources);
+        if (!(attackers_to(b, king_square, occupied_after_capture & ~source_square) & b.color_bb[Them]))
+            return true;
+    }
+    return false;
+}
+
 enum class CastleSide { Kingside, Queenside };
 
 template <Color Us, CastleSide Side, bool UpdateZobrist>
@@ -460,18 +489,6 @@ inline bool apply_move_generic(Board & b, Move mv)
                 }
                 break;
             }
-            case pawn: {
-                if ((frtab[src][1] == rank_2) && (frtab[dst][1] == rank_4)) {
-                    // Masked to dst's rank, so the a/h-file neighbour cannot wrap onto the next
-                    // rank (a2a4 with a pawn on h5 would look like an en passant).
-                    const auto enpassant_attack_mask =
-                        ((1ULL << (dst + 1)) | (1ULL << (dst - 1))) & rank_4;
-                    if (b.pt_bb[Them][pawn] & enpassant_attack_mask) {
-                        b.gamestate.enpassant_square = dst - 8;
-                    }
-                }
-                break;
-            }
             default: break;
         }
     } else { // black:
@@ -501,17 +518,6 @@ inline bool apply_move_generic(Board & b, Move mv)
                 }
                 break;
             }
-            case pawn: {
-                if ((frtab[src][1] == rank_7) && (frtab[dst][1] == rank_5)) {
-                    // Mask to dst's rank — see the white branch for why.
-                    const auto enpassant_attack_mask =
-                        ((1ULL << (dst + 1)) | (1ULL << (dst - 1))) & rank_5;
-                    if (b.pt_bb[Them][pawn] & enpassant_attack_mask) {
-                        b.gamestate.enpassant_square = dst + 8;
-                    }
-                }
-                break;
-            }
             default: break;
         }
 
@@ -523,6 +529,14 @@ inline bool apply_move_generic(Board & b, Move mv)
     if (dst_piece != no_piece_type)
         clr_piece<Them, UpdateZobrist>(b, dst_piece, dst);
     set_piece<Us, UpdateZobrist>(b, src_piece, dst);
+
+    constexpr bitboard_t start_rank = Us == white ? rank_2 : rank_7;
+    constexpr bitboard_t double_push_rank = Us == white ? rank_4 : rank_5;
+    if (src_piece == pawn && frtab[src][1] == start_rank && frtab[dst][1] == double_push_rank) {
+        const auto target = static_cast<square_t>(Us == white ? dst - 8 : dst + 8);
+        if (has_legal_en_passant<Them>(b, target))
+            b.gamestate.enpassant_square = target;
+    }
     return true;
 }
 

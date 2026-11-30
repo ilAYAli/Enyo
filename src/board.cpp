@@ -76,7 +76,6 @@ void Board::set(std::string_view fen) {
     clear_data();
 
     set_fen(*this, fen);
-    hash = zobrist::generate_hash(*this);
 
     static std::once_flag sliders_initialized;
     std::call_once(sliders_initialized, [] {
@@ -99,6 +98,14 @@ void Board::set(std::string_view fen) {
             }
         }
     });
+
+    if (const square_t target = gamestate.enpassant_square; target) {
+        const bool legal = side == white ? has_legal_en_passant<white>(*this, target)
+                                         : has_legal_en_passant<black>(*this, target);
+        if (!legal)
+            gamestate.enpassant_square = 0;
+    }
+    hash = zobrist::generate_hash(*this);
 
     // only needed for tests that don't use movegen
     init_pinner_blocker_bb<white>(*this);
