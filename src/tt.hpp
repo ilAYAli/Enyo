@@ -5,7 +5,10 @@
 #include <print>
 #include "config.hpp"
 #include "types.hpp"
+#include "zobrist.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <new>
 
@@ -52,6 +55,24 @@ namespace enyo {
 class Board;
 
 namespace tt {
+
+inline constexpr int rule50_key_start = 14;
+inline constexpr int rule50_key_step = 8;
+inline constexpr auto rule50_keys = [] {
+    std::array<uint64_t, (100 - rule50_key_start) / rule50_key_step + 1> keys{};
+    zobrist::PRNG rng(26788213);
+    for (auto & key : keys)
+        key = rng.rand<uint64_t>();
+    return keys;
+}();
+
+inline constexpr uint64_t position_key(uint64_t board_hash, int halfmoves)
+{
+    if (halfmoves < rule50_key_start)
+        return board_hash;
+    const auto index = static_cast<size_t>((halfmoves - rule50_key_start) / rule50_key_step);
+    return board_hash ^ rule50_keys[std::min(index, rule50_keys.size() - 1)];
+}
 
 enum type {
     NoneBound,

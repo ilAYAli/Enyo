@@ -12,18 +12,18 @@ namespace zobrist {
 
 class PRNG {
 public:
-    explicit PRNG(uint64_t seed)
+    constexpr explicit PRNG(uint64_t seed)
     : s(seed) {
         assert(seed);
     }
 
     template<typename T>
-    T rand() {
+    constexpr T rand() {
         return T(rand64());
     }
 
 private:
-    uint64_t rand64() {
+    constexpr uint64_t rand64() {
         s ^= s >> 12, s ^= s << 25, s ^= s >> 27;
         return s * 2685821657736338717LL;
     }

@@ -299,6 +299,11 @@ inline int rule50_count(const Board & b)
     return b.half_moves + static_cast<int>(b.gamestate.half_moves);
 }
 
+inline uint64_t tt_key(const Board & b)
+{
+    return tt::position_key(b.hash, rule50_count(b));
+}
+
 // Plies since the last null move (or since the first stored position),
 // capped at `limit`, without walking the whole game.
 inline int plies_from_null(const Board & b, int limit)
@@ -1138,7 +1143,7 @@ inline void do_move(Context & c, Move move, Stack * ss)
     ++c.w.si.nodes;
     (ss + 1)->keys = keys_after<Us>(ss->keys, c.b, move);
     apply_move<Us, true, true>(c.b, move, &c.w.si.nnue);
-    tt::ttable.prefetch(c.b.hash);
+    tt::ttable.prefetch(tt_key(c.b));
     const auto pc = static_cast<size_t>(piece_index(Us, move.src_piece()));
     ss->current_move = move;
     ss->continuation_history = &c.st.continuation_history[ss->in_check][capture][pc][move.dst_sq()];
@@ -1219,7 +1224,7 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
     if (is_draw<Us>(b, ss->ply, ss->in_check) || ss->ply >= MAX_PLY)
         return (ss->ply >= MAX_PLY && !ss->in_check) ? clamped_evaluate<Us>(c) : draw_bound(ss);
 
-    const uint64_t pos_key = b.hash;
+    const uint64_t pos_key = tt_key(b);
     tt::Transposition::Probe tt_data;
     const bool tt_hit = tt::ttable.read(pos_key, tt_data);
     ss->tt_hit = tt_hit;
@@ -1414,7 +1419,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
     const HistoryView hv = history_view(c, ss, Us, ni);
 
     const Move excluded_move = ss->excluded_move;
-    const uint64_t pos_key = b.hash;
+    const uint64_t pos_key = tt_key(b);
     tt::Transposition::Probe tt_data;
     const bool tt_hit = tt::ttable.read(pos_key, tt_data);
     ss->tt_hit = tt_hit;
@@ -1439,7 +1444,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
             if (rule50_count(b) < 96) {
                 if (depth >= 7 && tt_data.move && tt_move_legal<Us>(c, tt_data.move) && !is_decisive(tt_data.value)) {
                     apply_move<Us, true, false>(b, tt_data.move);
-                    const uint64_t next_pos_key = b.hash;
+                    const uint64_t next_pos_key = tt_key(b);
                     tt::Transposition::Probe tt_data_next;
                     const bool hit_next = tt::ttable.read(next_pos_key, tt_data_next);
                     revert_move<Us, true, false>(b);
