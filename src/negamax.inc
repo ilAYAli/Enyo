@@ -1894,7 +1894,8 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
     if (!move_count)
         best_value = excluded_move ? alpha : ss->in_check ? mated_in_ply(ss->ply) : Value::draw;
     else if (best_move) {
-        update_all_stats(c, ni, Us, ss, best_move, prev_sq, quiets_searched, captures_searched, depth, tt_data.move, pv_node);
+        const int history_depth = depth + (!ss->in_check && ss->static_eval <= best_value);
+        update_all_stats(c, ni, Us, ss, best_move, prev_sq, quiets_searched, captures_searched, history_depth, tt_data.move, pv_node);
         if (!pv_node)
             apply_bonus<8192>(st.tt_move_history, best_move == tt_data.move ? 918 : -747);
     } else if (!prior_capture && prev_sq != 64) {
