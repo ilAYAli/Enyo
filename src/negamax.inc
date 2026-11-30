@@ -702,9 +702,10 @@ public:
     {
         acquire();
         Movelist legal;
+        defer_captures = !in_check && ttm && is_normal(ttm) && !is_tactical(ttm);
         if (in_check)
             generate_legal_moves<Us>(c.b, legal);
-        else
+        else if (!defer_captures)
             generate_legal_tactical_moves<Us>(c.b, legal);
         bool tt_ok = false;
         if (ttm) {
@@ -721,10 +722,7 @@ public:
             n_capt = n_all;
             stage = evasion_tt + !tt_ok;
         } else {
-            for (const Move m : legal)
-                if (is_tactical(m))
-                    moves[n_all++] = {0, m};
-            n_capt = n_all;
+            append_captures(legal);
             stage = (depth > 0 ? main_tt : qsearch_tt) + !tt_ok;
         }
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
@@ -738,10 +736,7 @@ public:
         Movelist legal;
         generate_legal_tactical_moves<Us>(c.b, legal);
         const bool tt_ok = ttm && is_tactical(ttm) && std::ranges::find(legal, ttm) != legal.end();
-        for (const Move m : legal)
-            if (is_tactical(m))
-                moves[n_all++] = {0, m};
-        n_capt = n_all;
+        append_captures(legal);
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
         stage = probcut_tt + !tt_ok;
     }
@@ -767,6 +762,11 @@ public:
             case capture_init:
             case probcut_init:
             case qcapture_init:
+                if (defer_captures) {
+                    Movelist legal;
+                    generate_legal_tactical_moves<Us>(c.b, legal);
+                    append_captures(legal);
+                }
                 cur = end_bad_captures = moves;
                 end_cur = end_captures = score_captures();
                 partial_insertion_sort(cur, end_cur, std::numeric_limits<int>::min());
@@ -836,6 +836,14 @@ public:
     }
 
 private:
+    void append_captures(const Movelist & legal)
+    {
+        for (const Move move : legal)
+            if (is_tactical(move))
+                moves[n_all++] = {0, move};
+        n_capt = n_all;
+    }
+
     void acquire()
     {
         auto & st = c.st;
@@ -963,6 +971,7 @@ private:
     int depth;
     int ply;
     bool skip_quiets = false;
+    bool defer_captures = false;
 };
 
 // ------------------------------------------------------------- histories --
