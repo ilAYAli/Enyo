@@ -11,8 +11,8 @@ namespace Network {
 
 inline constexpr char     NET_MAGIC[8] = {'E', 'N', 'Y', 'O', 'N', 'N', 'U', 'E'};
 inline constexpr uint32_t NET_FORMAT_VERSION = 1;
-inline constexpr uint32_t ARCHITECTURE = 28;
-// Architectures 26 to 28 share this container; nets exported before the
+inline constexpr uint32_t ARCHITECTURE = 29;
+// Architectures 26 to 29 share this container; nets exported before the
 // header carried the lineage's number say 26.
 inline constexpr uint32_t OLDEST_ARCHITECTURE = 26;
 inline constexpr size_t   NET_HEADER_SIZE = 40;
