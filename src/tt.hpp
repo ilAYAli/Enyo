@@ -251,11 +251,6 @@ public:
             move = unpack_entry(previous_data).move;
         }
 
-        if (previous_data == 0)
-            new_write++;
-        else
-            over_write++;
-
         const int packed_flag = static_cast<int>(flag) | (was_pv ? was_pv_bit : 0);
         const auto data = pack_entry(move, value, packed_flag, depth, current_age);
         const int eval = holds(entry, poskey) ? eval_of(entry) : static_cast<int>(enyo::Value::none);
@@ -325,10 +320,6 @@ public:
                 d = std::max(d - 1, -3);
             data = pack_entry(new_move, old.value, old.flag, d, unpack_age(previous_data));
         }
-        if (previous_data == 0)
-            new_write++;
-        else
-            over_write++;
         entry.data = data;
         entry.key = key_word(poskey, data, eval);
     }
@@ -372,13 +363,17 @@ public:
     int get_hashfull() const {
         if (buckets == 0)
             return 0;
-        const int hashfull = static_cast<int>(ceil((new_write * 1000.0) / static_cast<double>(buckets)));
-        return hashfull > 1000 ? 1000 : hashfull;
+        // Sampled: a counter bumped by every store is one cache line that all
+        // search threads write.
+        const size_t sample = std::min<size_t>(buckets, 1000);
+        size_t used = 0;
+        for (size_t i = 0; i < sample; ++i)
+            used += hash_table[i].data != 0 && unpack_age(hash_table[i].data) == (current_age & age_mask);
+        return static_cast<int>(used * 1000 / sample);
     }
 
     void prepare() {
         current_age++;
-        over_write = 0;
         cut = 0;
         hit = 0;
         probes = ttmove_nodes = ttmove_best = qprobes = qhits = qcuts = 0;
@@ -388,8 +383,6 @@ public:
 
     void clear() {
         std::fill(hash_table, hash_table + buckets, SMPentry{});
-        new_write = 0;
-        over_write = 0;
         cut = 0;
     }
 
@@ -409,8 +402,6 @@ public:
     SMPentry * hash_table { nullptr };
 
     uint8_t current_age {};
-    int new_write {};
-    int over_write {};
     int cut {};
     int hit {};
     // Diagnostics (UCI tt_off, tt_stats): with `disabled` probes always miss
@@ -554,8 +545,6 @@ private:
     }
 
     void reset_stats() {
-        new_write = 0;
-        over_write = 0;
         cut = 0;
         hit = 0;
         current_age = 0;
