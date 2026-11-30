@@ -40,8 +40,7 @@ public:
     alignas(64) bitboard_t pt_bb[color_nb][piece_type_nb] {};
     bitboard_t color_bb[color_nb] { };
     bitboard_t checkers_bb[color_nb] { };
-    bitboard_t between_bb[square_nb][square_nb] {};
-    bitboard_t line_bb[square_nb][square_nb] {};
+    inline static bitboard_t between_bb[square_nb][square_nb] {};
     bitboard_t blockers_bb[color_nb] {};
     bitboard_t pinners_bb[color_nb] {} ;
     bitboard_t attacks_bb[color_nb][square_nb] {} ;

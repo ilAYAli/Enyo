@@ -24,8 +24,6 @@ void Board::swap_data(Board& other) {
     std::swap(pt_bb, other.pt_bb);
     std::swap(color_bb, other.color_bb);
     std::swap(checkers_bb, other.checkers_bb);
-    std::swap(between_bb, other.between_bb);
-    std::swap(line_bb, other.line_bb);
     std::swap(blockers_bb, other.blockers_bb);
     std::swap(pinners_bb, other.pinners_bb);
     std::swap(attacks_bb, other.attacks_bb);
@@ -45,8 +43,6 @@ void Board::copy_data(const Board& other) {
     std::memcpy(pt_bb, other.pt_bb, sizeof(pt_bb));
     std::memcpy(color_bb, other.color_bb, sizeof(color_bb));
     std::memcpy(checkers_bb, other.checkers_bb, sizeof(checkers_bb));
-    std::memcpy(between_bb, other.between_bb, sizeof(between_bb));
-    std::memcpy(line_bb, other.line_bb, sizeof(line_bb));
     std::memcpy(blockers_bb, other.blockers_bb, sizeof(blockers_bb));
     std::memcpy(pinners_bb, other.pinners_bb, sizeof(pinners_bb));
     std::memcpy(attacks_bb, other.attacks_bb, sizeof(attacks_bb));
@@ -59,8 +55,6 @@ void Board::clear_data() {
     std::memset(pt_bb, 0, sizeof(pt_bb));
     std::memset(color_bb, 0, sizeof(color_bb));
     std::memset(checkers_bb, 0, sizeof(checkers_bb));
-    std::memset(between_bb, 0, sizeof(between_bb));
-    std::memset(line_bb, 0, sizeof(line_bb));
     std::memset(blockers_bb, 0, sizeof(blockers_bb));
     std::memset(pinners_bb, 0, sizeof(pinners_bb));
     std::memset(attacks_bb, 0, sizeof(attacks_bb));
@@ -84,38 +78,21 @@ void Board::set(std::string_view fen) {
     set_fen(*this, fen);
     hash = zobrist::generate_hash(*this);
 
-    static std::once_flag sliders_initialized;
-    std::call_once(sliders_initialized, [] {
+    static std::once_flag attacks_initialized;
+    std::call_once(attacks_initialized, [] {
         init_sliders_attacks(bishop);
         init_sliders_attacks(rook);
-    });
-
-    for (square_t s1 = 0; s1 < 64; ++s1) {
-        for (square_t s2 = 0; s2 < 64; ++s2) {
-            if (get_bishop_attacks(s1, 0) & (1ULL << s2)) {
-                bitboard_t l1 = get_bishop_attacks(s1, 0) | 1ULL << s1;
-                bitboard_t l2 = get_bishop_attacks(s2, 0) | 1ULL << s2;
-                bitboard_t line = l1 & l2;
-                line_bb[s1][s2] = line;
-
-                bitboard_t b1 = get_bishop_attacks(s1, 1ULL << s2); // don't include b1 (king et al).
-                bitboard_t b2 = get_bishop_attacks(s2, 1ULL << s1);
-                bitboard_t between = b1 & b2;
-                between_bb[s1][s2] = between;
-            }
-            if (get_rook_attacks(s1, 0) & (1ULL << s2)) {
-                bitboard_t l1 = get_rook_attacks(s1, 0) | 1ULL << s1;
-                bitboard_t l2 = get_rook_attacks(s2, 0) | 1ULL << s2;
-                bitboard_t line = l1 & l2;
-                line_bb[s1][s2] = line;
-
-                bitboard_t b1 = get_rook_attacks(s1, 1ULL << s2);// | 1ULL << s1;
-                bitboard_t b2 = get_rook_attacks(s2, 1ULL << s1);// | 1ULL << s2;
-                bitboard_t between = b1 & b2;
-                between_bb[s1][s2] = between;
+        for (square_t from = 0; from < square_nb; ++from) {
+            for (square_t to = 0; to < square_nb; ++to) {
+                const bitboard_t from_square = bitboard_t{1} << from;
+                const bitboard_t to_square = bitboard_t{1} << to;
+                if (get_bishop_attacks(from, 0) & to_square)
+                    between_bb[from][to] = get_bishop_attacks(from, to_square) & get_bishop_attacks(to, from_square);
+                else if (get_rook_attacks(from, 0) & to_square)
+                    between_bb[from][to] = get_rook_attacks(from, to_square) & get_rook_attacks(to, from_square);
             }
         }
-    }
+    });
 
     // only needed for tests that don't use movegen
     init_pinner_blocker_bb<white>(*this);
