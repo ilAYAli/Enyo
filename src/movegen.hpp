@@ -740,7 +740,9 @@ inline void revert_null_move(Board & b)
 
 
 //----[ pawn moves ]-----------------------------------------------------------
-template <Color Us, bool TacticalOnly = false>
+enum class MoveGeneration { all, tactical, quiet };
+
+template <Color Us, MoveGeneration Generation>
 bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
 {
     constexpr auto Them = ~Us;
@@ -752,10 +754,10 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
     constexpr auto promo_rank  = (Us == white ? rank_7 : rank_2);
     const bitboard_t back_pawns = pieces<Us, pawn>(b) & ~promo_rank;
     const bitboard_t empty_squares = ~(b.color_bb[Us] | b.color_bb[Them]);
-    const bitboard_t enemies = b.color_bb[Them];
+    const bitboard_t enemies = Generation == MoveGeneration::quiet ? 0 : b.color_bb[Them];
 
     bitboard_t quiet_moves = 0;
-    if constexpr (!TacticalOnly) {
+    if constexpr (Generation != MoveGeneration::tactical) {
         constexpr bitboard_t double_step_rank = (Us == white ? rank_3 : rank_6);
 
         bitboard_t b1 = shift<Up>(back_pawns) & empty_squares;
@@ -799,7 +801,7 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
 
     bitboard_t enpassant_attacks = 0;
     { // en passant attack:
-        if (b.gamestate.enpassant_square) {
+        if (Generation != MoveGeneration::quiet && b.gamestate.enpassant_square) {
             constexpr bitboard_t ep_attack_rank = (Us == white ? rank_5 : rank_4);
             const bitboard_t ep_mask = 1ULL << b.gamestate.enpassant_square;
             const bitboard_t pawns_on_ep_attack_rank = pieces<Us, pawn>(b) & ep_attack_rank;
@@ -833,7 +835,9 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
         const bitboard_t promo_right = shift<UpRight>(pawns_on_trank_7) & enemies;
         const bitboard_t promo_push  = shift<Up>(pawns_on_trank_7) & empty_squares;
         promotion_moves |= promo_left | promo_right | promo_push;
-        for (const auto & promotion_piece : { knight, bishop, rook, queen }) {
+        for (const auto promotion_piece : { knight, bishop, rook, queen }) {
+            if (Generation == MoveGeneration::quiet && promotion_piece == queen)
+                continue;
             bitboard_t b1 = promo_left;
             bitboard_t b2 = promo_right;
             bitboard_t b3 = promo_push;
@@ -870,7 +874,7 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
 
 // Fills a caller-owned list: the by-value overload below costs a ~1 KB copy
 // per call on the search's hot path.
-template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true, bool TacticalOnly = false>
+template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true, MoveGeneration Generation = MoveGeneration::all>
 void generate_legal_moves(Board & b, Movelist & legal_moves)
 {
     constexpr Color Them = ~Us;
@@ -880,12 +884,14 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
 
     square_t const king_sq = lsb(b.pt_bb[Us][king]);
     const bool king_in_check = b.all_attacks_bb[Them] & (1ULL << king_sq);
-    const bitboard_t enemies = b.color_bb[Them];
+    const bitboard_t destinations = Generation == MoveGeneration::tactical ? b.color_bb[Them]
+                                 : Generation == MoveGeneration::quiet ? ~(b.color_bb[Us] | b.color_bb[Them])
+                                                                       : ~bitboard_t{0};
     legal_moves.clear();
 
     { // pawn:
         Movelist moves;
-        generate_pawn_moves<Us, TacticalOnly>(b, moves);
+        generate_pawn_moves<Us, Generation>(b, moves);
 
         if (!king_in_check) {
             for (auto mv : moves) {
@@ -932,9 +938,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             if (b.blockers_bb[Us] & (1ULL << src_sq)) {
                 continue; // can't move in pin direction
             }
-            bitboard_t dst_mask = knight_moves<Us>(b, src_sq);
-            if constexpr (TacticalOnly)
-                dst_mask &= enemies;
+            bitboard_t dst_mask = knight_moves<Us>(b, src_sq) & destinations;
             while (dst_mask) {
                 const auto dst_sq = pop_lsb(dst_mask);
                 const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -958,9 +962,8 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                 square_t const src_sq = pop_lsb(src_mask);
                 bitboard_t const src_sq_mask = 1ULL << src_sq;
                 bitboard_t mm = bishop_moves<Us>(b, src_sq);
-                if constexpr (TacticalOnly)
-                    mm &= enemies;
                 if (!(b.blockers_bb[Us] & src_sq_mask)) { // not blocker:
+                    mm &= destinations;
                     while (mm) {
                         square_t dst_sq = pop_lsb(mm);
                         const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -979,8 +982,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                                 blocker_move_mask |= bb & ~src_sq_mask;
                         }
                     }
-                    if constexpr (TacticalOnly)
-                        blocker_move_mask &= enemies;
+                    blocker_move_mask &= destinations;
                     while (blocker_move_mask) {
                         square_t dst_sq = pop_lsb(blocker_move_mask);
                         const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -993,9 +995,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             bitboard_t src_mask = b.pt_bb[Us][bishop];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
-                bitboard_t mm = bishop_moves<Us>(b, src_sq);
-                if constexpr (TacticalOnly)
-                    mm &= enemies;
+                bitboard_t mm = bishop_moves<Us>(b, src_sq) & destinations;
                 while (mm) {
                     const auto dst_sq = pop_lsb(mm);
                     const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1016,10 +1016,9 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                 square_t const src_sq = pop_lsb(src_mask);
                 bitboard_t const src_sq_mask = 1ULL << src_sq;
                 bitboard_t mm = rook_moves<Us>(b, src_sq);
-                if constexpr (TacticalOnly)
-                    mm &= enemies;
 
                 if (!(b.blockers_bb[Us] & src_sq_mask)) {
+                    mm &= destinations;
                     while (mm) {
                         square_t dst_sq = pop_lsb(mm);
                         const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1039,8 +1038,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                             }
                         }
                     }
-                    if constexpr (TacticalOnly)
-                        blocker_move_mask &= enemies;
+                    blocker_move_mask &= destinations;
                     while (blocker_move_mask) {
                         square_t dst_sq = pop_lsb(blocker_move_mask);
                         const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1053,9 +1051,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             bitboard_t src_mask = b.pt_bb[Us][rook];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
-                bitboard_t mm = rook_moves<Us>(b, src_sq);
-                if constexpr (TacticalOnly)
-                    mm &= enemies;
+                bitboard_t mm = rook_moves<Us>(b, src_sq) & destinations;
                 while (mm) {
                     const auto dst_sq = pop_lsb(mm);
                     const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1077,10 +1073,9 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                 square_t const src_sq = pop_lsb(src_mask);
                 bitboard_t const src_sq_mask = 1ULL << src_sq;
                 bitboard_t mm = queen_moves<Us>(b, src_sq);
-                if constexpr (TacticalOnly)
-                    mm &= enemies;
 
                 if (!(b.blockers_bb[Us] & src_sq_mask)) {
+                    mm &= destinations;
                     while (mm) {
                         square_t dst_sq = pop_lsb(mm);
                         const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1099,8 +1094,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                                 blocker_move_mask |= bb & ~src_sq_mask;
                         }
                     }
-                    if constexpr (TacticalOnly)
-                        blocker_move_mask &= enemies;
+                    blocker_move_mask &= destinations;
                     while (blocker_move_mask) {
                         square_t dst_sq = pop_lsb(blocker_move_mask);
                         const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1113,9 +1107,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             bitboard_t src_mask = b.pt_bb[Us][queen];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
-                bitboard_t mm = queen_moves<Us>(b, src_sq);
-                if constexpr (TacticalOnly)
-                    mm &= enemies;
+                bitboard_t mm = queen_moves<Us>(b, src_sq) & destinations;
                 while (mm) {
                     const auto dst_sq = pop_lsb(mm);
                     const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1139,9 +1131,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
         const bool can_castle_kingside  = !king_in_check && !(b.all_attacks_bb[Them] & kingside_castle_mask);
         const bool can_castle_queenside = !king_in_check && !(b.all_attacks_bb[Them] & queenside_castle_mask);
 
-        bitboard_t king_mask = king_moves<Us, true>(b, king_sq);
-        if constexpr (TacticalOnly)
-            king_mask &= enemies;
+        bitboard_t king_mask = king_moves<Us, true>(b, king_sq) & destinations;
         while (king_mask) {
             const auto dst_sq = pop_lsb(king_mask);
             const auto dst_mask = 1ULL << dst_sq;
@@ -1176,7 +1166,13 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true>
 void generate_legal_tactical_moves(Board & b, Movelist & legal_moves)
 {
-    generate_legal_moves<Us, UpdateZobrist, UpdateNNUE, true>(b, legal_moves);
+    generate_legal_moves<Us, UpdateZobrist, UpdateNNUE, MoveGeneration::tactical>(b, legal_moves);
+}
+
+template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true>
+void generate_legal_quiet_moves(Board & b, Movelist & legal_moves)
+{
+    generate_legal_moves<Us, UpdateZobrist, UpdateNNUE, MoveGeneration::quiet>(b, legal_moves);
 }
 
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true>

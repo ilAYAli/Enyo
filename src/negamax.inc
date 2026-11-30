@@ -787,10 +787,9 @@ public:
             case quiet_init:
                 if (!skip_quiets) {
                     Movelist all;
-                    generate_legal_moves<Us>(c.b, all);
+                    generate_legal_quiet_moves<Us>(c.b, all);
                     for (const Move m : all)
-                        if (!is_tactical(m))
-                            moves[n_all++] = {0, m};
+                        moves[n_all++] = {0, m};
                     end_cur = end_generated = score_quiets();
                     partial_insertion_sort(cur, end_cur, -3560 * depth);
                 }
