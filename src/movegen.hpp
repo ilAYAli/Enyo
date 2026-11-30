@@ -1,4 +1,6 @@
 #pragma once
+
+#include <bit>
 #include <format>
 #include <print>
 #include <cstdint>
@@ -210,6 +212,22 @@ static inline constexpr bool is_square_attacked(const Board & b, square_t sq)
     if (rook_moves<Us>(b, sq) & (b.pt_bb[Them][rook] | b.pt_bb[Them][queen]))
         return true;
     return false;
+}
+
+inline bitboard_t attackers_to(const Board & b, square_t sq, bitboard_t occ)
+{
+    bitboard_t a = 0;
+    a |= pawn_attack_table[white][sq] & b.pt_bb[white][pawn];
+    a |= pawn_attack_table[black][sq] & b.pt_bb[black][pawn];
+    a |= knight_attack_table[sq]       & (b.pt_bb[white][knight] | b.pt_bb[black][knight]);
+    a |= king_attack_table[sq]         & (b.pt_bb[white][king]   | b.pt_bb[black][king]);
+    const bitboard_t bishops_queens = b.pt_bb[white][bishop] | b.pt_bb[black][bishop]
+                                    | b.pt_bb[white][queen]  | b.pt_bb[black][queen];
+    const bitboard_t rooks_queens   = b.pt_bb[white][rook]   | b.pt_bb[black][rook]
+                                    | b.pt_bb[white][queen]  | b.pt_bb[black][queen];
+    a |= get_bishop_attacks(sq, occ) & bishops_queens;
+    a |= get_rook_attacks(sq, occ)   & rooks_queens;
+    return a & occ;
 }
 
 enum class CastleSide { Kingside, Queenside };
@@ -887,6 +905,13 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
     const bitboard_t destinations = Generation == MoveGeneration::tactical ? b.color_bb[Them]
                                  : Generation == MoveGeneration::quiet ? ~(b.color_bb[Us] | b.color_bb[Them])
                                                                        : ~bitboard_t{0};
+    bitboard_t evasion_targets = 0;
+    if (king_in_check) {
+        const bitboard_t enemies = b.color_bb[Them];
+        const bitboard_t checkers = attackers_to(b, king_sq, b.color_bb[Us] | enemies) & enemies;
+        if (std::has_single_bit(checkers))
+            evasion_targets = b.between_bb[king_sq][lsb(checkers)] | checkers;
+    }
     legal_moves.clear();
 
     { // pawn:
@@ -923,6 +948,8 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             }
         } else { // only consider moves that get the king out of check
             for (auto mv : moves) {
+                if (mv.flags() != Move::Flags::enpassant && !(evasion_targets & (1ULL << mv.dst_sq())))
+                    continue;
                 apply_move<Us>(b, mv);
                 if (!is_check<Us>(b))
                     legal_moves.emplace(mv);
@@ -939,6 +966,8 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
                 continue; // can't move in pin direction
             }
             bitboard_t dst_mask = knight_moves<Us>(b, src_sq) & destinations;
+            if (king_in_check)
+                dst_mask &= evasion_targets;
             while (dst_mask) {
                 const auto dst_sq = pop_lsb(dst_mask);
                 const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -995,7 +1024,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             bitboard_t src_mask = b.pt_bb[Us][bishop];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
-                bitboard_t mm = bishop_moves<Us>(b, src_sq) & destinations;
+                bitboard_t mm = bishop_moves<Us>(b, src_sq) & destinations & evasion_targets;
                 while (mm) {
                     const auto dst_sq = pop_lsb(mm);
                     const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1051,7 +1080,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             bitboard_t src_mask = b.pt_bb[Us][rook];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
-                bitboard_t mm = rook_moves<Us>(b, src_sq) & destinations;
+                bitboard_t mm = rook_moves<Us>(b, src_sq) & destinations & evasion_targets;
                 while (mm) {
                     const auto dst_sq = pop_lsb(mm);
                     const auto dst_piece = get_piece_type<~Us>(b, dst_sq);
@@ -1107,7 +1136,7 @@ void generate_legal_moves(Board & b, Movelist & legal_moves)
             bitboard_t src_mask = b.pt_bb[Us][queen];
             while (src_mask) {
                 square_t const src_sq = pop_lsb(src_mask);
-                bitboard_t mm = queen_moves<Us>(b, src_sq) & destinations;
+                bitboard_t mm = queen_moves<Us>(b, src_sq) & destinations & evasion_targets;
                 while (mm) {
                     const auto dst_sq = pop_lsb(mm);
                     const auto dst_piece = get_piece_type<~Us>(b, dst_sq);

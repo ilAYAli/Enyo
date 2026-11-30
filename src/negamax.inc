@@ -489,22 +489,6 @@ private:
     mutable bool pins_ready = false;
 };
 
-inline bitboard_t attackers_to(const Board & b, square_t sq, bitboard_t occ)
-{
-    bitboard_t a = 0;
-    a |= pawn_attack_table[white][sq] & b.pt_bb[white][pawn];
-    a |= pawn_attack_table[black][sq] & b.pt_bb[black][pawn];
-    a |= knight_attack_table[sq]       & (b.pt_bb[white][knight] | b.pt_bb[black][knight]);
-    a |= king_attack_table[sq]         & (b.pt_bb[white][king]   | b.pt_bb[black][king]);
-    const bitboard_t bishops_queens = b.pt_bb[white][bishop] | b.pt_bb[black][bishop]
-                                    | b.pt_bb[white][queen]  | b.pt_bb[black][queen];
-    const bitboard_t rooks_queens   = b.pt_bb[white][rook]   | b.pt_bb[black][rook]
-                                    | b.pt_bb[white][queen]  | b.pt_bb[black][queen];
-    a |= get_bishop_attacks(sq, occ) & bishops_queens;
-    a |= get_rook_attacks(sq, occ)   & rooks_queens;
-    return a & occ;
-}
-
 template <Color Us>
 bool see_ge(const Board & b, const NodeInfo & ni, Move m, int threshold)
 {
