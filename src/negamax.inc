@@ -1274,12 +1274,12 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
 
     Move move;
     while ((move = mp.next_move())) {
-        const bool gives_check = move_gives_check<Us>(b, &c.w.si.nnue, move);
         const bool capture = is_tactical(move);
         move_count++;
 
         if (!is_loss(best_value)) {
-            if (!gives_check && move.dst_sq() != prev_sq && !is_loss(futility_base) && !is_promotion(move)) {
+            if (move.dst_sq() != prev_sq && !is_loss(futility_base) && !is_promotion(move)
+                && !move_gives_check<Us>(b, &c.w.si.nnue, move)) {
                 if (move_count > 2)
                     continue;
                 const int futility_value = futility_base + PieceValueE[victim(move)];
