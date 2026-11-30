@@ -1,4 +1,5 @@
 #include <format>
+#include <mutex>
 #include <string>
 #include "board.hpp"
 #include "fen.hpp"
@@ -83,8 +84,11 @@ void Board::set(std::string_view fen) {
     set_fen(*this, fen);
     hash = zobrist::generate_hash(*this);
 
-    init_sliders_attacks(bishop);
-    init_sliders_attacks(rook);
+    static std::once_flag sliders_initialized;
+    std::call_once(sliders_initialized, [] {
+        init_sliders_attacks(bishop);
+        init_sliders_attacks(rook);
+    });
 
     for (square_t s1 = 0; s1 < 64; ++s1) {
         for (square_t s2 = 0; s2 < 64; ++s2) {
