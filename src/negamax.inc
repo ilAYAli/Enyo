@@ -165,7 +165,8 @@ struct RootMove {
 };
 
 struct CorrBundle {
-    int16_t pawn, minor, non_pawn_white, non_pawn_black;
+    int16_t pawn[2];
+    int16_t minor, non_pawn_white, non_pawn_black;
 };
 
 struct SearchState {
@@ -196,7 +197,7 @@ struct SearchState {
     {
         for (auto & c : main_history) c.fill(-5);
         for (auto & a : capture_history) for (auto & b : a) b.fill(-742);
-        for (auto & a : correction_history) for (auto & b : a) b = {-5, -5, -5, -5};
+        for (auto & a : correction_history) for (auto & b : a) b = {{-5, -5}, -5, -5, -5};
         for (auto & a : pawn_history) for (auto & b : a) b.fill(-1338);
         for (auto & a : continuation_history)
             for (auto & b : a)
@@ -1003,10 +1004,17 @@ inline int value_from_tt(int v, int ply, int r50c)
     return v;
 }
 
+template <typename State>
+inline auto & pawn_correction(State & st, const NodeInfo & ni, Color us, const Board & b)
+{
+    const bool queen_present = (b.pt_bb[white][queen] | b.pt_bb[black][queen]) != 0;
+    return st.correction_history[ni.pawn_key & (correction_history_size - 1)][us].pawn[queen_present];
+}
+
 inline int correction_value(const SearchState & st, const NodeInfo & ni, Color us, const Board & b, const Stack * ss)
 {
     const Move m = (ss - 1)->current_move;
-    const int pcv = st.correction_history[ni.pawn_key & (correction_history_size - 1)][us].pawn;
+    const int pcv = pawn_correction(st, ni, us, b);
     const int micv = st.correction_history[ni.minor_key & (correction_history_size - 1)][us].minor;
     const int wnpcv = st.correction_history[ni.non_pawn_key[white] & (correction_history_size - 1)][us].non_pawn_white;
     const int bnpcv = st.correction_history[ni.non_pawn_key[black] & (correction_history_size - 1)][us].non_pawn_black;
@@ -1030,7 +1038,7 @@ inline void update_correction_history(SearchState & st, const NodeInfo & ni, Col
 {
     const Move m = (ss - 1)->current_move;
     constexpr int non_pawn_weight = 186;
-    apply_bonus<correction_history_limit>(st.correction_history[ni.pawn_key & (correction_history_size - 1)][us].pawn, bonus);
+    apply_bonus<correction_history_limit>(pawn_correction(st, ni, us, b), bonus);
     apply_bonus<correction_history_limit>(st.correction_history[ni.minor_key & (correction_history_size - 1)][us].minor, bonus * 150 / 128);
     apply_bonus<correction_history_limit>(st.correction_history[ni.non_pawn_key[white] & (correction_history_size - 1)][us].non_pawn_white,
                                   bonus * non_pawn_weight / 128);
