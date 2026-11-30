@@ -1736,38 +1736,40 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
 
         new_depth += extension;
 
-        if (ss->tt_pv)
-            r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt_data.value > alpha) * 885
-               + (tt_data.depth >= depth) * (816 + cut_node * 940);
+        if (pv_node || depth > 1) {
+            if (ss->tt_pv)
+                r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt_data.value > alpha) * 885
+                   + (tt_data.depth >= depth) * (816 + cut_node * 940);
 
-        r += params::lmr_base;
-        r -= move_count * params::lmr_move_count;
-        r -= std::abs(correction) / 26310;
+            r += params::lmr_base;
+            r -= move_count * params::lmr_move_count;
+            r -= std::abs(correction) / 26310;
 
-        if (cut_node)
-            r += params::lmr_cut + params::lmr_cut_no_tt * !tt_data.move;
+            if (cut_node)
+                r += params::lmr_cut + params::lmr_cut_no_tt * !tt_data.move;
 
-        if (tt_capture)
-            r += params::lmr_tt_capture;
+            if (tt_capture)
+                r += params::lmr_tt_capture;
 
-        if ((ss + 1)->cutoff_count > 1)
-            r += params::lmr_cutoff + params::lmr_cutoff_cnt * ((ss + 1)->cutoff_count > 2) + params::lmr_all_node * all_node;
-        else if (move == tt_data.move)
-            r -= params::lmr_tt_move;
+            if ((ss + 1)->cutoff_count > 1)
+                r += params::lmr_cutoff + params::lmr_cutoff_cnt * ((ss + 1)->cutoff_count > 2) + params::lmr_all_node * all_node;
+            else if (move == tt_data.move)
+                r -= params::lmr_tt_move;
 
-        if (capture) {
-            const PieceType captured = move.dst_piece();  // the piece the move captured
-            ss->stat_score = 873 * PieceValueInternal[captured] / 128 + hv.capt(move, captured);
-        } else
-            ss->stat_score = (2252 * hv.main(move) + 1126 * hv.cont(0, move) + 1093 * hv.cont(1, move)) / 1024;
+            if (capture) {
+                const PieceType captured = move.dst_piece();  // the piece the move captured
+                ss->stat_score = 873 * PieceValueInternal[captured] / 128 + hv.capt(move, captured);
+            } else
+                ss->stat_score = (2252 * hv.main(move) + 1126 * hv.cont(0, move) + 1093 * hv.cont(1, move)) / 1024;
 
-        r -= ss->stat_score * params::lmr_stat_div / 4096;
+            r -= ss->stat_score * params::lmr_stat_div / 4096;
 
-        if (!capture && !is_decisive(alpha))
-            r += 3 * std::clamp(to_internal(alpha - eval), -64, 96);
+            if (!capture && !is_decisive(alpha))
+                r += 3 * std::clamp(to_internal(alpha - eval), -64, 96);
 
-        if (all_node)
-            r += r * 276 / (256 * depth + 268);
+            if (all_node)
+                r += r * 276 / (256 * depth + 268);
+        }
 
         if (depth >= 2 && move_count > 1) {
             const int d = std::max(1, std::min(new_depth - r / 1024, new_depth + 2)) + pv_node;
