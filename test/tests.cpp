@@ -1368,6 +1368,31 @@ size_t payload_offset(const std::vector<unsigned char> & net) {
     return nnue::NET_HEADER_SIZE + read_u32(net, 16);
 }
 
+// A field of the layout block (input_set, threats, hidden, psqt_buckets,
+// stacks, fc0_out, fc1_out, bucket_scheme): the tests follow whichever net is
+// embedded instead of assuming its width.
+uint32_t layout_field(const std::vector<unsigned char> & net, size_t index) {
+    return read_u32(net, payload_offset(net) + 4 * index);
+}
+
+size_t hidden_of(const std::vector<unsigned char> & net) {
+    return layout_field(net, 2);
+}
+
+// The widening tests turn a 1024-wide net into a 1280-wide one.
+bool embedded_is_narrow() {
+    return hidden_of(embedded_net_bytes()) == nnue::hidden_size;
+}
+
+std::string layout_text(const std::vector<unsigned char> & net, size_t index, uint32_t value) {
+    static constexpr const char * names[] = {
+        "input_set", "threats", "hidden", "psqt_buckets", "stacks", "fc0_out", "fc1_out", "bucket_scheme"};
+    std::string text;
+    for (size_t i = 0; i < std::size(names); ++i)
+        text += std::format("{}{}={}", i ? " " : "", names[i], i == index ? value : layout_field(net, i));
+    return text;
+}
+
 void reseal(std::vector<unsigned char> & net) {
     const size_t payload = payload_offset(net);
     patch_u32(net, 20, static_cast<uint32_t>(net.size() - payload));
@@ -1379,7 +1404,7 @@ nnue::LoadResult load_net_bytes(const std::vector<unsigned char> & bytes) {
     return nnue::load_enyo_network(bytes.data(), bytes.size());
 }
 
-TEST(network_loader, embedded_default_is_architecture_26) {
+TEST(network_loader, embedded_default_loads) {
     const RestoreDefaultNet restore;
     const auto bytes = embedded_net_bytes();
     EXPECT_GE(read_u32(bytes, 12), nnue::OLDEST_ARCHITECTURE);
@@ -1411,10 +1436,10 @@ TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
     EXPECT_EQ(peeked->name, "test-net");
 }
 
-// Architectures 26 to 28 share the container; the header's number is reported.
+// Every supported architecture shares the container; the header's number is reported.
 TEST(network_loader, loads_every_architecture_of_the_container) {
     const RestoreDefaultNet restore;
-    for (const uint32_t architecture : {26u, 27u, 28u}) {
+    for (uint32_t architecture = nnue::OLDEST_ARCHITECTURE; architecture <= nnue::ARCHITECTURE; ++architecture) {
         auto bytes = embedded_net_bytes();
         patch_u32(bytes, 12, architecture);
         ASSERT_EQ(load_net_bytes(bytes).status, nnue::LoadStatus::loaded) << architecture;
@@ -1441,12 +1466,14 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     expect_invalid(bytes, "unsupported net format version 2");
 
     bytes = good;
-    patch_u32(bytes, 12, 25);
-    expect_invalid(bytes, "net architecture 25 is too old (this build supports 26-28)");
+    patch_u32(bytes, 12, nnue::OLDEST_ARCHITECTURE - 1);
+    expect_invalid(bytes, std::format("net architecture {} is too old (this build supports {}-{})",
+                                      nnue::OLDEST_ARCHITECTURE - 1, nnue::OLDEST_ARCHITECTURE, nnue::ARCHITECTURE));
 
     bytes = good;
-    patch_u32(bytes, 12, 29);
-    expect_invalid(bytes, "net architecture 29 is newer than this build (supports 26-28)");
+    patch_u32(bytes, 12, nnue::ARCHITECTURE + 1);
+    expect_invalid(bytes, std::format("net architecture {} is newer than this build (supports {}-{})",
+                                      nnue::ARCHITECTURE + 1, nnue::OLDEST_ARCHITECTURE, nnue::ARCHITECTURE));
 
     bytes = good;
     bytes[bytes.size() / 2] ^= 0x40;
@@ -1469,45 +1496,30 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     const std::string supported =
         "input_set=0|1 threats=1 hidden=1024|1280 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
         "bucket_scheme=0|1";
-    const uint32_t scheme = read_u32(good, payload + 28);
-    bytes = good;
-    patch_u32(bytes, payload + 8, 512);
-    reseal(bytes);
-    expect_invalid(bytes, std::format(
-        "unsupported layout input_set=0 threats=1 hidden=512 psqt_buckets=8 stacks=8 fc0_out=32 "
-        "fc1_out=32 bucket_scheme={} (this build supports {})", scheme, supported));
-
-    bytes = good;
-    patch_u32(bytes, payload, 2);
-    reseal(bytes);
-    expect_invalid(bytes, std::format(
-        "unsupported layout input_set=2 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
-        "fc1_out=32 bucket_scheme={} (this build supports {})", scheme, supported));
-
-    bytes = good;
-    patch_u32(bytes, payload + 20, 48);
-    reseal(bytes);
-    expect_invalid(bytes, std::format(
-        "unsupported layout input_set=0 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=48 "
-        "fc1_out=32 bucket_scheme={} (this build supports {})", scheme, supported));
-
-    bytes = good;
-    patch_u32(bytes, payload + 28, 2);
-    reseal(bytes);
-    expect_invalid(bytes, std::format(
-        "unsupported layout input_set=0 threats=1 hidden=1024 psqt_buckets=8 stacks=8 fc0_out=32 "
-        "fc1_out=32 bucket_scheme=2 (this build supports {})", supported));
+    const auto expect_unsupported = [&](size_t field, uint32_t value) {
+        bytes = good;
+        patch_u32(bytes, payload + 4 * field, value);
+        reseal(bytes);
+        expect_invalid(bytes, std::format("unsupported layout {} (this build supports {})",
+                                          layout_text(good, field, value), supported));
+    };
+    expect_unsupported(2, 512);
+    expect_unsupported(0, 2);
+    expect_unsupported(5, 48);
+    expect_unsupported(7, 2);
 
     // A 32-wide payload declared 64 wide runs out in the fifth stack.
-    bytes = good;
-    patch_u32(bytes, payload + 20, 64);
-    reseal(bytes);
-    expect_invalid(bytes, "net payload is truncated in fc0 weights");
+    if (layout_field(good, 5) == 32) {
+        bytes = good;
+        patch_u32(bytes, payload + 20, 64);
+        reseal(bytes);
+        expect_invalid(bytes, "net payload is truncated in fc0 weights");
+    }
 
-    // A 1024-wide payload declared 1280 wide reads its biases into the HalfKA
-    // stream.
+    // A payload declared with the other supported width reads its biases into
+    // the HalfKA stream, or the HalfKA stream into its biases.
     bytes = good;
-    patch_u32(bytes, payload + 8, 1280);
+    patch_u32(bytes, payload + 8, hidden_of(good) == 1024 ? 1280 : 1024);
     reseal(bytes);
     EXPECT_EQ(load_net_bytes(bytes).status, nnue::LoadStatus::invalid);
     EXPECT_EQ(nnue::generation(), generation);
@@ -1527,7 +1539,7 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     expect_invalid(bytes, "net payload has 1 bytes after the last layer stack");
 
     // The HalfKA weights follow the layout block and the int16 biases.
-    const size_t leb = payload + nnue::NET_LAYOUT_SIZE + 2 * 1024;
+    const size_t leb = payload + nnue::NET_LAYOUT_SIZE + 2 * hidden_of(good);
     const uint32_t leb_size = read_u32(good, leb);
 
     bytes = good;
@@ -2073,9 +2085,9 @@ void append_leb128(std::vector<unsigned char> & out, const std::vector<T> & valu
 // same function, so the twin must evaluate every position as its source.
 const std::vector<unsigned char> & enyo_halfka_twin_of_default() {
     static const std::vector<unsigned char> twin = [] {
-        constexpr size_t hidden = nnue::hidden_size;
         constexpr size_t buckets = nnue::output_buckets;
         const auto good = embedded_net_bytes();
+        const size_t hidden = hidden_of(good);
         const size_t layout = payload_offset(good);
         const size_t biases = layout + nnue::NET_LAYOUT_SIZE;
         size_t offset = biases + 2 * hidden;
@@ -2240,7 +2252,7 @@ namespace {
 // new column. A zero output contributes nothing, so the wide net computes the
 // same function as its source.
 std::vector<unsigned char> widened_fc0(const std::vector<unsigned char> & source) {
-    constexpr size_t hidden = nnue::hidden_size;
+    const size_t hidden = hidden_of(source);
     constexpr size_t narrow = nnue::LayerStack::fc0_out;
     constexpr size_t wide = nnue::WideLayerStack::fc0_out;
     constexpr size_t fc1_out = nnue::LayerStack::fc1_out;
@@ -2478,6 +2490,8 @@ std::vector<unsigned char> widened_hidden(const std::vector<unsigned char> & sou
 } // namespace
 
 TEST(native_net, hidden_1280_twin_evaluates_as_its_source) {
+    if (!embedded_is_narrow())
+        GTEST_SKIP() << "the embedded net is already 1280 wide, so every other test runs the 1280 path";
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
     load_default_net();
@@ -2508,6 +2522,8 @@ TEST(native_net, hidden_1280_twin_evaluates_as_its_source) {
 // Every lane of the filled twin is live, so the new lanes go through the
 // incremental updates, the pairwise product and fc0 too.
 TEST(native_net, hidden_1280_all_lanes_incremental_matches_refresh) {
+    if (!embedded_is_narrow())
+        GTEST_SKIP() << "the embedded net is already 1280 wide, so every other test runs the 1280 path";
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
     load_default_net();
@@ -2527,6 +2543,8 @@ TEST(native_net, hidden_1280_all_lanes_incremental_matches_refresh) {
 // Switching between nets of both widths in one State reallocates its plies
 // and evaluates each net as a fresh State does.
 TEST(native_net, hidden_switch_reuses_state) {
+    if (!embedded_is_narrow())
+        GTEST_SKIP() << "the embedded net is already 1280 wide, so every other test runs the 1280 path";
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
     const auto wide_net = widened_hidden(embedded_net_bytes(), true);
@@ -2625,13 +2643,12 @@ int walk_king_lines(nnue::Net & live, unsigned seed) {
 // would show.
 TEST(native_net, refresh_cache_matches_uncached_evaluation) {
     const RestoreDefaultNet restore;
-    const std::vector<std::vector<unsigned char>> nets = {
-        embedded_net_bytes(),
-        enyo_halfka_twin_of_default(),
-        widened_hidden(embedded_net_bytes(), true),
-        widened_hidden(enyo_halfka_twin_of_default(), true),
-        embedded_net_bytes(),
-    };
+    std::vector<std::vector<unsigned char>> nets = {embedded_net_bytes(), enyo_halfka_twin_of_default()};
+    if (embedded_is_narrow()) {
+        nets.push_back(widened_hidden(embedded_net_bytes(), true));
+        nets.push_back(widened_hidden(enyo_halfka_twin_of_default(), true));
+    }
+    nets.push_back(embedded_net_bytes());
     const auto live = std::make_unique<nnue::Net>();
     live->refresh();
     unsigned seed = 1;
@@ -2715,15 +2732,15 @@ TEST(syzygy_bbconv, krvk_winning_position) {
     EXPECT_TRUE(p.turn);
 }
 
+// The board keeps an en-passant square only when a capture there is legal,
+// so the d4 pawn is needed for e3 to reach the tablebase position.
 TEST(syzygy_bbconv, ep_square_conversion) {
-    // After 1.e4, the en-passant square is e3 (file e, rank 3) = A1-layout index
-    // 4*8? No — rank 3 means rank_index=2, so bit = 2*8 + 4 = 20.
-    Board b{"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"};
-    auto p = syzygy::board2pos(b);
+    Board capture{"rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 3"};
+    // e3 in the tablebase's A1=0 layout: rank index 2, file 4.
+    EXPECT_EQ(syzygy::board2pos(capture).ep, 20u);
 
-    // sqconv() maps the board's H1=0 square index to the tablebase A1=0 index.
-    // We don't compare the raw square_t here — just the probe-ready uint8_t.
-    EXPECT_EQ(p.ep, 20u);  // e3 in A1=0 layout
+    Board no_capture{"rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"};
+    EXPECT_EQ(syzygy::board2pos(no_capture).ep, 0u);
 }
 
 TEST(syzygy_bbconv, no_ep_square_stays_tablebase_sentinel) {
