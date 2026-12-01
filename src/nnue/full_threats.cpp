@@ -181,9 +181,12 @@ struct IndexTables {
     }
 };
 
+// At namespace scope: make_index runs twice per threat change, and a
+// function-local static would cost an initialisation-guard check each time.
+const IndexTables index_tables_at_startup;
+
 const IndexTables & index_tables() {
-    static const IndexTables tables;
-    return tables;
+    return index_tables_at_startup;
 }
 
 bool is_threat_target(enyo::PieceType attacker, enyo::PieceType attacked) {

@@ -41,29 +41,43 @@ struct PieceOnSquare {
 
 // ray_beyond()[from][through]: `through` and every square past it on the
 // line from `from` (empty when the squares are not aligned).
-inline const std::array<std::array<uint64_t, 64>, 64> & ray_beyond() {
-    static const auto table = [] {
-        std::array<std::array<uint64_t, 64>, 64> rays{};
-        for (int from = 0; from < 64; ++from) {
-            for (int through = 0; through < 64; ++through) {
-                if (from == through)
-                    continue;
-                const int df = through % 8 - from % 8;
-                const int dr = through / 8 - from / 8;
-                if (df != 0 && dr != 0 && std::abs(df) != std::abs(dr))
-                    continue;
-                const int sf = (df > 0) - (df < 0);
-                const int sr = (dr > 0) - (dr < 0);
-                for (int file = through % 8, rank = through / 8;
-                     file >= 0 && file < 8 && rank >= 0 && rank < 8;
-                     file += sf, rank += sr)
-                    rays[from][through] |= uint64_t{1} << (rank * 8 + file);
-            }
+// At namespace scope, like target_table below: a function-local static would
+// cost an initialisation-guard check on every slider step.
+inline const auto ray_beyond_table = [] {
+    std::array<std::array<uint64_t, 64>, 64> rays{};
+    for (int from = 0; from < 64; ++from) {
+        for (int through = 0; through < 64; ++through) {
+            if (from == through)
+                continue;
+            const int df = through % 8 - from % 8;
+            const int dr = through / 8 - from / 8;
+            if (df != 0 && dr != 0 && std::abs(df) != std::abs(dr))
+                continue;
+            const int sf = (df > 0) - (df < 0);
+            const int sr = (dr > 0) - (dr < 0);
+            for (int file = through % 8, rank = through / 8;
+                 file >= 0 && file < 8 && rank >= 0 && rank < 8;
+                 file += sf, rank += sr)
+                rays[from][through] |= uint64_t{1} << (rank * 8 + file);
         }
-        return rays;
-    }();
-    return table;
+    }
+    return rays;
+}();
+
+inline const std::array<std::array<uint64_t, 64>, 64> & ray_beyond() {
+    return ray_beyond_table;
 }
+
+// target_table<Rules>[attacker][target], so whole target sets can be masked.
+template <typename Rules>
+inline const auto target_table = [] {
+    std::array<std::array<bool, enyo::piece_type_nb>, enyo::piece_type_nb> table{};
+    for (int a = enyo::pawn; a <= int{enyo::king}; ++a)
+        for (int t = enyo::pawn; t <= int{enyo::king}; ++t)
+            table[a][t] = a != enyo::king && t != enyo::king
+                && Rules::is_target(static_cast<enyo::PieceType>(a), static_cast<enyo::PieceType>(t));
+    return table;
+}();
 
 template <typename Rules>
 void update_threats_incrementally(
@@ -140,15 +154,7 @@ void update_threats_incrementally(
         return (by_color[enyo::black] >> sq) & 1 ? enyo::black : enyo::white;
     };
 
-    // is_target[attacker][target], so whole target sets can be masked.
-    static const auto is_target = [] {
-        std::array<std::array<bool, enyo::piece_type_nb>, enyo::piece_type_nb> table{};
-        for (int a = enyo::pawn; a <= int{enyo::king}; ++a)
-            for (int t = enyo::pawn; t <= int{enyo::king}; ++t)
-                table[a][t] = a != enyo::king && t != enyo::king
-                    && Rules::is_target(static_cast<enyo::PieceType>(a), static_cast<enyo::PieceType>(t));
-        return table;
-    }();
+    const auto & is_target = target_table<Rules>;
     const auto targets_of = [&](enyo::PieceType attacker) {
         uint64_t mask = 0;
         for (int t = enyo::pawn; t < int{enyo::king}; ++t)

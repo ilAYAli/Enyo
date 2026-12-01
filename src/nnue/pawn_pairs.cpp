@@ -4,6 +4,7 @@
 #include "util.hpp"
 
 #include <algorithm>
+#include <array>
 
 namespace nnue::pawn_pairs {
 namespace {
@@ -35,18 +36,24 @@ FeatureIndex make_index(
     return static_cast<FeatureIndex>(index_base + hi * (hi - 1) / 2 + lo);
 }
 
-uint64_t pawn_pair_mask(int square) {
-    const int file = square % 8;
-    uint64_t mask = 0;
-    for (int rank = 1; rank < 7; ++rank) {
-        for (int adjacent_file = std::max(0, file - 1);
-             adjacent_file <= std::min(7, file + 1); ++adjacent_file) {
-            const int target = rank * 8 + adjacent_file;
-            if (target != square)
-                mask |= uint64_t{1} << target;
+constexpr auto pawn_pair_masks = [] {
+    std::array<uint64_t, 64> masks{};
+    for (int square = 0; square < 64; ++square) {
+        const int file = square % 8;
+        for (int rank = 1; rank < 7; ++rank) {
+            for (int adjacent_file = std::max(0, file - 1);
+                 adjacent_file <= std::min(7, file + 1); ++adjacent_file) {
+                const int target = rank * 8 + adjacent_file;
+                if (target != square)
+                    masks[square] |= uint64_t{1} << target;
+            }
         }
     }
-    return mask;
+    return masks;
+}();
+
+uint64_t pawn_pair_mask(int square) {
+    return pawn_pair_masks[square];
 }
 
 std::array<ActiveFeatures, 2> features_of(uint64_t white, uint64_t black, const int (&king_square)[2]) {
