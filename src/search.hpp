@@ -40,7 +40,7 @@ struct SearchInfo {
     }
 
     Board board{};
-    NNUE::Net nnue = NNUE::Net{};
+    nnue::Net nnue = nnue::Net{};
 
     std::chrono::high_resolution_clock::time_point starttime;
     std::chrono::high_resolution_clock::time_point stoptime;      // hard limit

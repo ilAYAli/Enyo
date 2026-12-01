@@ -9,7 +9,7 @@
 #include <string>
 #include <type_traits>
 
-namespace NNUE {
+namespace nnue {
 
 class BinaryReader {
 public:
@@ -77,7 +77,7 @@ public:
         return true;
     }
 
-    template<typename T>
+    template <typename T>
     bool read_little_endian(T & value, const char * label) {
         static_assert(std::is_integral_v<T>);
         std::uint8_t bytes[sizeof(T)];
@@ -109,4 +109,4 @@ private:
     std::string error_;
 };
 
-} // namespace NNUE
+} // namespace nnue

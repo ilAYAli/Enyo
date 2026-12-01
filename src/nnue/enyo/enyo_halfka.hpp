@@ -19,27 +19,26 @@
 // orientation (d1-e1 keeps the bucket but flips the files) and so rewrites
 // all of that perspective's features; the incremental update recomputes them.
 
-#include "nnue/stockfish/stockfish_types.hpp"
+#include "nnue/feature_types.hpp"
 
 namespace enyo {
 class Board;
 }
 
-namespace NNUE::Enyo::HalfKa {
+namespace nnue::enyo_halfka {
 
-using Stockfish::FeatureIndex;
 
 inline constexpr FeatureIndex dimensions = 32 * 12 * 64;
 inline constexpr size_t max_active_features = 32;
-using ActiveFeatures = Stockfish::FeatureList<max_active_features>;
+using ActiveFeatures = FeatureList<max_active_features>;
 
-FeatureIndex MakeIndex(
+FeatureIndex make_index(
     enyo::Color perspective,
     enyo::square_t square,
     enyo::PieceType piece,
     enyo::Color piece_color,
     enyo::square_t king_square);
 
-ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspective);
+ActiveFeatures get_active_features(const enyo::Board & board, enyo::Color perspective);
 
-} // namespace NNUE::Enyo::HalfKa
+} // namespace nnue::enyo_halfka

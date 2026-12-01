@@ -7,7 +7,7 @@
 #include <optional>
 #include <string>
 
-namespace Network {
+namespace nnue {
 
 inline constexpr char     NET_MAGIC[8] = {'E', 'N', 'Y', 'O', 'N', 'N', 'U', 'E'};
 inline constexpr uint32_t NET_FORMAT_VERSION = 1;
@@ -47,7 +47,7 @@ inline constexpr uint32_t  FC0_OUT_64 = 64;
 // (pieces - 1) / 4, as in .nnue nets.
 inline constexpr uint32_t  BUCKET_SCHEME_PIECE_COUNT = 0;
 // min(7, phase * 8 / 25) with phase = N + B + 2 R + 4 Q of both sides, at
-// most 24 (NNUE::Stockfish::BucketScheme::phase).
+// most 24 (nnue::BucketScheme::phase).
 inline constexpr uint32_t  BUCKET_SCHEME_PHASE = 1;
 
 struct NetMetadata {
@@ -60,17 +60,17 @@ struct NetMetadata {
 // not_recognized when the file does not carry the Enyo magic, invalid (with a
 // reason) for any other problem. A failed load leaves the active network
 // untouched.
-NNUE::LoadResult LoadEnyoNetwork(const char * path);
-NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size);
+nnue::LoadResult load_enyo_network(const char * path);
+nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size);
 
 // Metadata of the most recently loaded native network.
-const NetMetadata & LoadedNetMetadata();
+const NetMetadata & loaded_net_metadata();
 
 // Reads only the header and metadata of a format-1 net, without loading or
 // validating the weights. Empty when the bytes are not an Enyo net.
-std::optional<NetMetadata> PeekNetMetadata(const unsigned char * data, size_t size);
-std::optional<NetMetadata> PeekNetMetadata(const char * path);
+std::optional<NetMetadata> peek_net_metadata(const unsigned char * data, size_t size);
+std::optional<NetMetadata> peek_net_metadata(const char * path);
 
-uint64_t NetChecksum(const unsigned char * data, size_t size);
+uint64_t net_checksum(const unsigned char * data, size_t size);
 
-} // namespace Network
+} // namespace nnue

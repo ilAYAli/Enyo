@@ -606,7 +606,7 @@ inline void reset_halfmove_clock(Board & b) {
 }
 
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = false>
-inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue = nullptr)
+inline void apply_move(Board & b, Move move, [[maybe_unused]] nnue::Net * nnue = nullptr)
 {
     const auto src_piece = move.src_piece();
     const auto dst_piece = move.dst_piece();
@@ -672,7 +672,7 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] NNUE::Net * nnue =
 }
 
 template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = false>
-inline void revert_move(Board & b, [[maybe_unused]] NNUE::Net * nnue = nullptr)
+inline void revert_move(Board & b, [[maybe_unused]] nnue::Net * nnue = nullptr)
 {
     b.side = ~Us;
     auto & undo = b.history[--b.histply];

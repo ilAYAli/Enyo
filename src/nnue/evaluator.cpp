@@ -1,11 +1,11 @@
-#include "stockfish_nnue.hpp"
+#include "evaluator.hpp"
 
 #include "board.hpp"
 #include "config.hpp"
 #include "full_threats.hpp"
 #include "halfka_v2_hm.hpp"
 #include "nnue/enyo/enyo_halfka.hpp"
-#include "stockfish_nnue_model.hpp"
+#include "model.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -18,18 +18,18 @@
 #include <utility>
 #include <vector>
 
-namespace NNUE::Stockfish {
+namespace nnue {
 namespace {
 
 std::unique_ptr<Model> active_model;
 uint64_t model_generation = 0;
 
-static_assert(std::is_same_v<HalfKAv2Hm::ActiveFeatures, Enyo::HalfKa::ActiveFeatures>);
+static_assert(std::is_same_v<halfka_v2_hm::ActiveFeatures, enyo_halfka::ActiveFeatures>);
 
-// The HalfKA feature set, fixed per net: chosen once per Prepare so the
+// The HalfKA feature set, fixed per net: chosen once per prepare so the
 // update paths are compiled for each set without a per-feature branch.
-template<KingInputs Inputs>
-FeatureIndex KingFeature(
+template <KingInputs Inputs>
+FeatureIndex king_feature(
     enyo::Color perspective,
     enyo::square_t square,
     enyo::PieceType piece,
@@ -37,21 +37,21 @@ FeatureIndex KingFeature(
     enyo::square_t king_square)
 {
     if constexpr (Inputs == KingInputs::halfkav2_hm)
-        return HalfKAv2Hm::MakeIndex(perspective, square, piece, piece_color, king_square);
+        return halfka_v2_hm::make_index(perspective, square, piece, piece_color, king_square);
     else
-        return Enyo::HalfKa::MakeIndex(perspective, square, piece, piece_color, king_square);
+        return enyo_halfka::make_index(perspective, square, piece, piece_color, king_square);
 }
 
-template<KingInputs Inputs>
-HalfKAv2Hm::ActiveFeatures KingFeatures(const enyo::Board & board, enyo::Color perspective) {
+template <KingInputs Inputs>
+halfka_v2_hm::ActiveFeatures king_features(const enyo::Board & board, enyo::Color perspective) {
     if constexpr (Inputs == KingInputs::halfkav2_hm)
-        return HalfKAv2Hm::GetActiveFeatures(board, perspective);
+        return halfka_v2_hm::get_active_features(board, perspective);
     else
-        return Enyo::HalfKa::GetActiveFeatures(board, perspective);
+        return enyo_halfka::get_active_features(board, perspective);
 }
 
 struct PerspectiveFeatures {
-    HalfKAv2Hm::ActiveFeatures halfka;
+    halfka_v2_hm::ActiveFeatures halfka;
     ThreatFeatures threats;
 };
 
@@ -59,16 +59,16 @@ struct PerspectiveFeatures {
 // evaluation needs it: most positions searched are never evaluated
 // themselves nor have an evaluated descendant.
 struct PendingUpdate {
-    DeltaList<HalfKAv2Hm::max_active_features> halfka;
-    FullThreats::IncrementalDelta threats;
-    // Rebuild from this ply's own feature lists instead.
+    DeltaList<halfka_v2_hm::max_active_features> halfka;
+    full_threats::IncrementalDelta threats;
+    // rebuild from this ply's own feature lists instead.
     bool refresh = false;
     // This perspective's king moved: its HalfKA rows come from the refresh
     // cache instead of `halfka`, which is left empty.
     bool king = false;
 };
 
-template<size_t Hidden>
+template <size_t Hidden>
 struct PlyState {
     std::array<Accumulator<Hidden>, 2> accumulators;
     std::array<PerspectiveFeatures, 2> features;
@@ -86,7 +86,7 @@ struct PlyState {
     // only needs the changes, so it leaves them stale.
     bool threats_listed = false;
     // features[c].halfka holds this position's list. Only king moves and
-    // refreshes read the lists, so ordinary moves leave them to EnsureHalfka.
+    // refreshes read the lists, so ordinary moves leave them to ensure_halfka.
     std::array<bool, 2> halfka_listed{};
 };
 
@@ -94,24 +94,24 @@ struct PlyState {
 // pieces last seen with the king there, so a king move or refresh applies only
 // the rows that differ. Threat rows see the king only through its board half
 // and are not cached.
-template<size_t Hidden>
+template <size_t Hidden>
 struct CacheEntry {
     Accumulator<Hidden> accumulator;
-    HalfKAv2Hm::ActiveFeatures features;
+    halfka_v2_hm::ActiveFeatures features;
 };
 
-template<size_t Hidden>
+template <size_t Hidden>
 struct Stack {
     std::vector<PlyState<Hidden>> plies;
     // [perspective * 64 + king square]; empty until first used.
     std::vector<CacheEntry<Hidden>> cache;
     uint64_t cache_generation = 0;
 
-    CacheEntry<Hidden> & Entry(enyo::Color perspective, enyo::square_t king) {
+    CacheEntry<Hidden> & entry(enyo::Color perspective, enyo::square_t king) {
         if (cache_generation != model_generation) {
             cache.resize(2 * square_count);
             for (CacheEntry<Hidden> & entry : cache) {
-                active_model->Reset(entry.accumulator);
+                active_model->reset(entry.accumulator);
                 entry.features.size = 0;
             }
             cache_generation = model_generation;
@@ -120,8 +120,8 @@ struct Stack {
     }
 };
 
-template<size_t Capacity, typename Update>
-void ApplyFeatureDifference(
+template <size_t Capacity, typename Update>
+void apply_feature_difference(
     const FeatureList<Capacity> & previous,
     const FeatureList<Capacity> & current,
     Update update)
@@ -143,46 +143,46 @@ void ApplyFeatureDifference(
     }
 }
 
-template<KingInputs Inputs>
-void GetFeatures(
+template <KingInputs Inputs>
+void get_features(
     const enyo::Board & board, std::array<PerspectiveFeatures, 2> & features)
 {
     std::array<ThreatFeatures, 2> threats;
-    active_model->GetThreatFeatures(board, threats);
+    active_model->get_threat_features(board, threats);
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
         const auto color = static_cast<enyo::Color>(perspective);
-        features[color].halfka = KingFeatures<Inputs>(board, color);
+        features[color].halfka = king_features<Inputs>(board, color);
         features[color].threats = threats[color];
     }
 }
 
-template<size_t Capacity>
-void CopyFeatures(FeatureList<Capacity> & dest, const FeatureList<Capacity> & src) {
+template <size_t Capacity>
+void copy_features(FeatureList<Capacity> & dest, const FeatureList<Capacity> & src) {
     dest.size = src.size;
     std::copy_n(src.values.begin(), src.size, dest.values.begin());
 }
 
 // The rows that take a cache entry to `features`, which it then holds.
-template<size_t Hidden>
-DeltaList<HalfKAv2Hm::max_active_features> CacheDifference(
-    CacheEntry<Hidden> & entry, const HalfKAv2Hm::ActiveFeatures & features)
+template <size_t Hidden>
+DeltaList<halfka_v2_hm::max_active_features> cache_difference(
+    CacheEntry<Hidden> & entry, const halfka_v2_hm::ActiveFeatures & features)
 {
-    DeltaList<HalfKAv2Hm::max_active_features> delta;
-    ApplyFeatureDifference(entry.features, features, [&](FeatureIndex index, int sign) {
+    DeltaList<halfka_v2_hm::max_active_features> delta;
+    apply_feature_difference(entry.features, features, [&](FeatureIndex index, int sign) {
         sign > 0 ? delta.add(index) : delta.remove(index);
     });
-    CopyFeatures(entry.features, features);
+    copy_features(entry.features, features);
     return delta;
 }
 
 // Rebuilds one perspective of `state` from its feature lists: the HalfKA
 // rows from the refresh cache, every threat row from scratch.
-template<size_t Hidden>
-void RefreshPerspective(Stack<Hidden> & stack, PlyState<Hidden> & state, enyo::Color perspective) {
+template <size_t Hidden>
+void refresh_perspective(Stack<Hidden> & stack, PlyState<Hidden> & state, enyo::Color perspective) {
     const PerspectiveFeatures & features = state.features[perspective];
-    CacheEntry<Hidden> & entry = stack.Entry(perspective, state.kings[perspective]);
-    const auto halfka = CacheDifference(entry, features.halfka);
-    active_model->ApplyCachedKing<Hidden>(
+    CacheEntry<Hidden> & entry = stack.entry(perspective, state.kings[perspective]);
+    const auto halfka = cache_difference(entry, features.halfka);
+    active_model->apply_cached_king<Hidden>(
         nullptr, state.accumulators[perspective], nullptr, DeltaView{{}, {}},
         entry.accumulator, halfka,
         DeltaView{{features.threats.values.data(), features.threats.size}, {}});
@@ -190,31 +190,31 @@ void RefreshPerspective(Stack<Hidden> & stack, PlyState<Hidden> & state, enyo::C
 
 // `state` = `parent` with this perspective's king moved: the HalfKA rows
 // swap through the cache entries of both king squares.
-template<size_t Hidden>
-void UpdateKingPerspective(
+template <size_t Hidden>
+void update_king_perspective(
     Stack<Hidden> & stack,
     PlyState<Hidden> & state,
     const PlyState<Hidden> & parent,
     enyo::Color perspective,
     DeltaView threats)
 {
-    CacheEntry<Hidden> & from = stack.Entry(perspective, parent.kings[perspective]);
-    CacheEntry<Hidden> & to = stack.Entry(perspective, state.kings[perspective]);
-    const auto from_halfka = CacheDifference(from, parent.features[perspective].halfka);
-    const auto to_halfka = CacheDifference(to, state.features[perspective].halfka);
-    active_model->ApplyCachedKing<Hidden>(
+    CacheEntry<Hidden> & from = stack.entry(perspective, parent.kings[perspective]);
+    CacheEntry<Hidden> & to = stack.entry(perspective, state.kings[perspective]);
+    const auto from_halfka = cache_difference(from, parent.features[perspective].halfka);
+    const auto to_halfka = cache_difference(to, state.features[perspective].halfka);
+    active_model->apply_cached_king<Hidden>(
         &parent.accumulators[perspective], state.accumulators[perspective],
         &from.accumulator, from_halfka, to.accumulator, to_halfka, threats);
 }
 
-template<size_t Hidden>
-void Refresh(Stack<Hidden> & stack, PlyState<Hidden> & state) {
+template <size_t Hidden>
+void refresh(Stack<Hidden> & stack, PlyState<Hidden> & state) {
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective)
-        RefreshPerspective(stack, state, static_cast<enyo::Color>(perspective));
+        refresh_perspective(stack, state, static_cast<enyo::Color>(perspective));
 }
 
-template<size_t Hidden>
-void UpdateFromParent(
+template <size_t Hidden>
+void update_from_parent(
     Stack<Hidden> & stack,
     PlyState<Hidden> & state,
     const PlyState<Hidden> & parent)
@@ -222,25 +222,25 @@ void UpdateFromParent(
     const auto & features = state.features;
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
         FeatureDeltaList threats;
-        ApplyFeatureDifference(
+        apply_feature_difference(
             parent.features[perspective].threats,
             features[perspective].threats,
             [&](FeatureIndex index, int sign) {
                 sign > 0 ? threats.add(index) : threats.remove(index);
             });
         if (state.kings[perspective] != parent.kings[perspective]) {
-            UpdateKingPerspective(
+            update_king_perspective(
                 stack, state, parent, static_cast<enyo::Color>(perspective), threats);
             continue;
         }
         FeatureDeltaList halfka;
-        ApplyFeatureDifference(
+        apply_feature_difference(
             parent.features[perspective].halfka,
             features[perspective].halfka,
             [&](FeatureIndex index, int sign) {
                 sign > 0 ? halfka.add(index) : halfka.remove(index);
             });
-        active_model->ApplyDeltas(
+        active_model->apply_deltas(
             &parent.accumulators[perspective],
             state.accumulators[perspective],
             halfka, threats);
@@ -248,8 +248,8 @@ void UpdateFromParent(
 }
 
 // dest = (src - removed) + added, all sorted; removed must all be in src.
-template<size_t Capacity>
-void PatchFeatures(
+template <size_t Capacity>
+void patch_features(
     FeatureList<Capacity> & dest,
     const FeatureList<Capacity> & src,
     const FeatureIndex * removed, size_t removed_size,
@@ -278,8 +278,8 @@ void PatchFeatures(
 // evaluation needs them. A king move that flips its perspective's orientation
 // is refreshed instead. Returns false, leaving `state` alone, for a feature set
 // without a move-driven threat update.
-template<KingInputs Inputs, size_t Hidden>
-bool UpdateFromMove(
+template <KingInputs Inputs, size_t Hidden>
+bool update_from_move(
     const enyo::Board & board, PlyState<Hidden> & state, const PlyState<Hidden> & parent)
 {
     if (board.histply < 1)
@@ -290,7 +290,7 @@ bool UpdateFromMove(
         for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
             state.halfka_listed[perspective] = false;
             if (parent.threats_listed)
-                CopyFeatures(state.features[perspective].threats, parent.features[perspective].threats);
+                copy_features(state.features[perspective].threats, parent.features[perspective].threats);
             auto & pending = state.pending[perspective];
             pending.halfka.added_size = pending.halfka.removed_size = 0;
             pending.threats.added_size = pending.threats.removed_size = 0;
@@ -305,7 +305,7 @@ bool UpdateFromMove(
     // Threat indices depend on a king only through which half of the board
     // (files a-d or e-h) it stands on.
     const bool reoriented = king_move
-        && (ToStockfishSquare(move.src_sq()) % 8 < 4) != (ToStockfishSquare(move.dst_sq()) % 8 < 4);
+        && (to_nnue_square(move.src_sq()) % 8 < 4) != (to_nnue_square(move.dst_sq()) % 8 < 4);
 
     const bool en_passant = move.flags() == enyo::Move::Flags::enpassant;
     const enyo::PieceType captured_piece = en_passant ? enyo::pawn : move.dst_piece();
@@ -314,7 +314,7 @@ bool UpdateFromMove(
         : static_cast<enyo::square_t>(
             move.src_color() == enyo::white ? move.dst_sq() - 8 : move.dst_sq() + 8);
 
-    if (!active_model->UpdateThreatFeatures(
+    if (!active_model->update_threat_features(
             board, move, captured_piece, captured_square,
             {&state.pending[enyo::white].threats, &state.pending[enyo::black].threats}))
         return false;
@@ -334,7 +334,7 @@ bool UpdateFromMove(
             ? (kingside ? enyo::f1 : enyo::d1)
             : (kingside ? enyo::f8 : enyo::d8);
     }
-    const auto order = [](std::array<FeatureIndex, HalfKAv2Hm::max_active_features> & values, size_t size) {
+    const auto order = [](std::array<FeatureIndex, halfka_v2_hm::max_active_features> & values, size_t size) {
         if (size == 2 && values[1] < values[0])
             std::swap(values[0], values[1]);
     };
@@ -347,30 +347,30 @@ bool UpdateFromMove(
         pending.king = king_move && color == mover && !reoriented;
         if (pending.refresh) {
             std::array<ThreatFeatures, 2> threats;
-            active_model->GetThreatFeatures(board, threats);
-            state.features[color].halfka = KingFeatures<Inputs>(board, color);
+            active_model->get_threat_features(board, threats);
+            state.features[color].halfka = king_features<Inputs>(board, color);
             state.features[color].threats = threats[color];
             state.halfka_listed[color] = true;
         } else if (pending.king) {
             // This perspective's king bucket changed: every piece-square
             // feature does.
-            state.features[color].halfka = KingFeatures<Inputs>(board, color);
+            state.features[color].halfka = king_features<Inputs>(board, color);
             state.halfka_listed[color] = true;
         } else {
             // This perspective's king did not move: at most two pieces leave
             // a square and two arrive.
             const auto king_square = static_cast<enyo::square_t>(
                 enyo::lsb(board.pt_bb[color][enyo::king]));
-            halfka.remove(KingFeature<Inputs>(
+            halfka.remove(king_feature<Inputs>(
                 color, move.src_sq(), move.src_piece(), mover, king_square));
             if (captured_piece != enyo::no_piece_type)
-                halfka.remove(KingFeature<Inputs>(
+                halfka.remove(king_feature<Inputs>(
                     color, captured_square, captured_piece, ~mover, king_square));
             if (rook_from != enyo::nosquare)
-                halfka.remove(KingFeature<Inputs>(color, rook_from, enyo::rook, mover, king_square));
-            halfka.add(KingFeature<Inputs>(color, move.dst_sq(), arrived, mover, king_square));
+                halfka.remove(king_feature<Inputs>(color, rook_from, enyo::rook, mover, king_square));
+            halfka.add(king_feature<Inputs>(color, move.dst_sq(), arrived, mover, king_square));
             if (rook_to != enyo::nosquare)
-                halfka.add(KingFeature<Inputs>(color, rook_to, enyo::rook, mover, king_square));
+                halfka.add(king_feature<Inputs>(color, rook_to, enyo::rook, mover, king_square));
             order(halfka.removed, halfka.removed_size);
             order(halfka.added, halfka.added_size);
             state.halfka_listed[color] = false;
@@ -381,8 +381,8 @@ bool UpdateFromMove(
 
 // Brings plies[ply]'s HalfKA list for `color` up to date from the nearest
 // listed ancestor and the pending changes of the plies after it.
-template<size_t Hidden>
-void EnsureHalfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
+template <size_t Hidden>
+void ensure_halfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
     std::vector<PlyState<Hidden>> & plies = stack.plies;
     size_t first = ply;
     while (!plies[first].halfka_listed[color]) {
@@ -391,7 +391,7 @@ void EnsureHalfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
     }
     for (size_t p = first + 1; p <= ply; ++p) {
         const auto & delta = plies[p].pending[color].halfka;
-        PatchFeatures(
+        patch_features(
             plies[p].features[color].halfka, plies[p - 1].features[color].halfka,
             delta.removed.data(), delta.removed_size, delta.added.data(), delta.added_size);
         plies[p].halfka_listed[color] = true;
@@ -401,8 +401,8 @@ void EnsureHalfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
 // Brings plies[ply]'s accumulators up to date, applying the pending updates
 // of it and of every ancestor not yet computed. Every ply up to `ply` holds
 // the current line.
-template<size_t Hidden>
-void Materialize(Stack<Hidden> & stack, size_t ply) {
+template <size_t Hidden>
+void materialize(Stack<Hidden> & stack, size_t ply) {
     std::vector<PlyState<Hidden>> & plies = stack.plies;
     size_t first = ply;
     while (!plies[first].computed) {
@@ -415,13 +415,13 @@ void Materialize(Stack<Hidden> & stack, size_t ply) {
             const auto color = static_cast<enyo::Color>(perspective);
             const PendingUpdate & pending = state.pending[color];
             if (pending.refresh)
-                RefreshPerspective(stack, state, color);
+                refresh_perspective(stack, state, color);
             else if (pending.king) {
-                EnsureHalfka(stack, p - 1, color);
-                UpdateKingPerspective(stack, state, plies[p - 1], color, pending.threats);
+                ensure_halfka(stack, p - 1, color);
+                update_king_perspective(stack, state, plies[p - 1], color, pending.threats);
             }
             else
-                active_model->ApplyDeltas(
+                active_model->apply_deltas(
                     &plies[p - 1].accumulators[perspective], state.accumulators[perspective],
                     pending.halfka, pending.threats);
         }
@@ -429,20 +429,20 @@ void Materialize(Stack<Hidden> & stack, size_t ply) {
     }
 }
 
-template<size_t Hidden>
-uint64_t ExpectedParentHash(const enyo::Board & board, const PlyState<Hidden> & root) {
+template <size_t Hidden>
+uint64_t expected_parent_hash(const enyo::Board & board, const PlyState<Hidden> & root) {
     if (board.histply >= 2)
         return board.history[board.histply - 2].hash;
     return root.hash;
 }
 
-constexpr double stockfish_pawn_value = 208.0;
+constexpr double net_pawn_value = 208.0;
 
-// Raw net output to search score: weight the two terms, damp positions where
+// raw net output to search score: weight the two terms, damp positions where
 // they disagree and scale with material. Optimism, the search's bias toward
 // its root score, grows with the disagreement. The knobs are UCI options for
 // SPSA.
-int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int optimism) {
+int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimism) {
     using enyo::white, enyo::black;
     const auto & cfg = enyo::cfgmgr;
     const int64_t weighted =
@@ -450,7 +450,7 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int optimism
          + int64_t{cfg.eval_positional_weight} * output.positional) / 128;
     const int64_t disagreement = std::abs(output.psqt - output.positional);
     const int64_t damped = weighted - weighted * disagreement / cfg.eval_complexity_div;
-    int64_t bias = std::llround(optimism * stockfish_pawn_value / 100.0);
+    int64_t bias = std::llround(optimism * net_pawn_value / 100.0);
     bias += bias * disagreement / cfg.optimism_complexity_div;
     const auto count = [&](enyo::PieceType p) {
         return enyo::count_bits(board.pt_bb[white][p] | board.pt_bb[black][p]);
@@ -461,13 +461,13 @@ int ScaleNetOutput(NetworkOutput output, const enyo::Board & board, int optimism
     const int64_t v = (damped * (cfg.eval_material_base + material)
                        + bias * (cfg.optimism_material_base + material))
         / cfg.eval_material_base;
-    return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / stockfish_pawn_value));
+    return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / net_pawn_value));
 }
 
 // Brings plies[ply] up to date with `board`: from its parent when that holds
 // the previous position, from scratch otherwise.
-template<KingInputs Inputs, size_t Hidden>
-void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+template <KingInputs Inputs, size_t Hidden>
+void rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     std::vector<PlyState<Hidden>> & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
     // A child still pending, or without its own HalfKA lists, holds changes
@@ -487,15 +487,15 @@ void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
         const PlyState<Hidden> & root = plies[0];
         if (parent.valid
             && parent.generation == model_generation
-            && parent.hash == ExpectedParentHash(board, root)) {
-            updated = UpdateFromMove<Inputs>(board, state, parent);
+            && parent.hash == expected_parent_hash(board, root)) {
+            updated = update_from_move<Inputs>(board, state, parent);
             if (!updated && parent.threats_listed) {
-                Materialize(stack, ply - 1);
-                EnsureHalfka(stack, ply - 1, enyo::white);
-                EnsureHalfka(stack, ply - 1, enyo::black);
-                GetFeatures<Inputs>(board, state.features);
+                materialize(stack, ply - 1);
+                ensure_halfka(stack, ply - 1, enyo::white);
+                ensure_halfka(stack, ply - 1, enyo::black);
+                get_features<Inputs>(board, state.features);
                 state.halfka_listed = {true, true};
-                UpdateFromParent(stack, state, parent);
+                update_from_parent(stack, state, parent);
                 state.computed = true;
                 state.threats_listed = true;
                 updated = true;
@@ -503,9 +503,9 @@ void Rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
         }
     }
     if (!updated) {
-        GetFeatures<Inputs>(board, state.features);
+        get_features<Inputs>(board, state.features);
         state.halfka_listed = {true, true};
-        Refresh(stack, state);
+        refresh(stack, state);
         state.computed = true;
         state.threats_listed = true;
     }
@@ -520,8 +520,8 @@ constexpr size_t initial_plies = 512;
 
 // The stack of the active net's accumulator width; a net of the other width
 // releases the stack it does not use.
-template<size_t Hidden, size_t Other>
-Stack<Hidden> & StackFor(Stack<Hidden> & stack, Stack<Other> & other, size_t ply) {
+template <size_t Hidden, size_t Other>
+Stack<Hidden> & stack_for(Stack<Hidden> & stack, Stack<Other> & other, size_t ply) {
     if (ply >= stack.plies.size()) {
         stack.plies.resize(std::max(ply + 1, initial_plies));
         other = {};
@@ -529,27 +529,27 @@ Stack<Hidden> & StackFor(Stack<Hidden> & stack, Stack<Other> & other, size_t ply
     return stack;
 }
 
-template<size_t Hidden>
-void PrepareIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+template <size_t Hidden>
+void prepare_in(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     const PlyState<Hidden> & state = stack.plies[ply];
     if (state.valid && state.generation == model_generation && state.hash == board.hash)
         return;
 
     if (active_model->king_inputs() == KingInputs::halfkav2_hm)
-        Rebuild<KingInputs::halfkav2_hm>(stack, board, ply);
+        rebuild<KingInputs::halfkav2_hm>(stack, board, ply);
     else
-        Rebuild<KingInputs::enyo_halfka>(stack, board, ply);
+        rebuild<KingInputs::enyo_halfka>(stack, board, ply);
 }
 
 // The terms are cached rather than the score: the score also depends on the
 // search's optimism, which changes between iterations.
-template<size_t Hidden>
-NetworkOutput EvaluateTermsIn(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
-    PrepareIn(stack, board, ply);
+template <size_t Hidden>
+NetworkOutput evaluate_terms_in(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+    prepare_in(stack, board, ply);
     PlyState<Hidden> & state = stack.plies[ply];
     if (!state.eval_valid) {
-        Materialize(stack, ply);
-        state.output = active_model->Evaluate(state.accumulators, board);
+        materialize(stack, ply);
+        state.output = active_model->evaluate(state.accumulators, board);
         state.eval_valid = true;
     }
     return state.output;
@@ -562,45 +562,45 @@ struct State::Impl {
     Stack<hidden_size> stack;
     Stack<hidden_size_1280> stack_1280;
 
-    Stack<hidden_size> & Plies(size_t ply) {
-        return StackFor(stack, stack_1280, ply);
+    Stack<hidden_size> & plies(size_t ply) {
+        return stack_for(stack, stack_1280, ply);
     }
-    Stack<hidden_size_1280> & Plies1280(size_t ply) {
-        return StackFor(stack_1280, stack, ply);
+    Stack<hidden_size_1280> & plies1280(size_t ply) {
+        return stack_for(stack_1280, stack, ply);
     }
 };
 
-LoadResult LoadNetwork(const char * path) {
+LoadResult load_network(const char * path) {
     auto candidate = std::make_unique<Model>();
-    const LoadResult result = candidate->Load(path);
+    const LoadResult result = candidate->load(path);
     if (result.status != LoadStatus::loaded)
         return result;
 
-    Activate(std::move(candidate));
+    activate(std::move(candidate));
     return result;
 }
 
-void Activate(std::unique_ptr<Model> model) {
+void activate(std::unique_ptr<Model> model) {
     active_model = std::move(model);
     ++model_generation;
 }
 
-bool Enabled() {
+bool enabled() {
     return active_model != nullptr;
 }
 
-bool UsesPawnPairs() {
+bool uses_pawn_pairs() {
     return active_model && active_model->uses_pawn_pairs();
 }
 
-uint64_t Generation() {
+uint64_t generation() {
     return model_generation;
 }
 
-int Scale(std::array<int, 2> terms, const enyo::Board & board, int optimism) {
+int scale(std::array<int, 2> terms, const enyo::Board & board, int optimism) {
     if (!active_model)
         return 0;
-    return ScaleNetOutput({terms[0], terms[1]}, board, optimism);
+    return scale_net_output({terms[0], terms[1]}, board, optimism);
 }
 
 State::State() = default;
@@ -619,34 +619,34 @@ State & State::operator=(const State & other) {
 State::State(State && other) noexcept = default;
 State & State::operator=(State && other) noexcept = default;
 
-void State::Prepare(const enyo::Board & board, size_t ply) {
+void State::prepare(const enyo::Board & board, size_t ply) {
     if (!active_model)
         return;
     if (!impl_)
         impl_ = std::make_unique<Impl>();
     if (active_model->hidden() == hidden_size)
-        PrepareIn(impl_->Plies(ply), board, ply);
+        prepare_in(impl_->plies(ply), board, ply);
     else
-        PrepareIn(impl_->Plies1280(ply), board, ply);
+        prepare_in(impl_->plies1280(ply), board, ply);
 }
 
-int State::Evaluate(const enyo::Board & board, size_t ply, int optimism) {
-    return Scale(EvaluateTerms(board, ply), board, optimism);
+int State::evaluate(const enyo::Board & board, size_t ply, int optimism) {
+    return scale(evaluate_terms(board, ply), board, optimism);
 }
 
-std::array<int, 2> State::EvaluateTerms(const enyo::Board & board, size_t ply) {
+std::array<int, 2> State::evaluate_terms(const enyo::Board & board, size_t ply) {
     if (!active_model)
         return {};
     if (!impl_)
         impl_ = std::make_unique<Impl>();
     const NetworkOutput output = active_model->hidden() == hidden_size
-        ? EvaluateTermsIn(impl_->Plies(ply), board, ply)
-        : EvaluateTermsIn(impl_->Plies1280(ply), board, ply);
+        ? evaluate_terms_in(impl_->plies(ply), board, ply)
+        : evaluate_terms_in(impl_->plies1280(ply), board, ply);
     return {output.psqt, output.positional};
 }
 
-void State::Clear() {
+void State::clear() {
     impl_.reset();
 }
 
-} // namespace NNUE::Stockfish
+} // namespace nnue

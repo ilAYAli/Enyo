@@ -2,7 +2,7 @@
 
 #include <string>
 
-namespace NNUE {
+namespace nnue {
 
 enum class LoadStatus {
     not_recognized,
@@ -15,4 +15,4 @@ struct LoadResult {
     std::string error;
 };
 
-} // namespace NNUE
+} // namespace nnue

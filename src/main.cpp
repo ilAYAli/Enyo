@@ -33,8 +33,8 @@ using namespace enyo;
 static std::string describe_native_net(const std::string & path)
 {
     const auto metadata = path.empty()
-        ? Network::PeekNetMetadata(NNUE::EmbeddedNetworkData(), NNUE::EmbeddedNetworkSize())
-        : Network::PeekNetMetadata(path.c_str());
+        ? nnue::peek_net_metadata(nnue::embedded_network_data(), nnue::embedded_network_size())
+        : nnue::peek_net_metadata(path.c_str());
     if (!metadata)
         return {};
     std::string text = " using net: " + (metadata->name.empty() ? std::string{"unnamed"} : metadata->name);

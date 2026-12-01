@@ -7,7 +7,7 @@
 
 #include <array>
 
-namespace NNUE::Stockfish::HalfKAv2Hm {
+namespace nnue::halfka_v2_hm {
 namespace {
 
 constexpr int piece_square_index[2][16] = {
@@ -32,24 +32,24 @@ constexpr int orientation(int king_square) {
 
 } // namespace
 
-FeatureIndex MakeIndex(
+FeatureIndex make_index(
     enyo::Color perspective,
     enyo::square_t square,
     enyo::PieceType piece,
     enyo::Color piece_color,
     enyo::square_t king_square)
 {
-    const int stockfish_square = ToStockfishSquare(square);
-    const int stockfish_king = ToStockfishSquare(king_square);
+    const int net_square = to_nnue_square(square);
+    const int net_king = to_nnue_square(king_square);
     const int flip = 56 * static_cast<int>(perspective);
-    const uint8_t stockfish_piece = ToStockfishPiece(piece_color, piece);
+    const uint8_t net_piece = to_nnue_piece(piece_color, piece);
     return static_cast<FeatureIndex>(
-        (stockfish_square ^ orientation(stockfish_king) ^ flip)
-        + piece_square_index[perspective][stockfish_piece]
-        + king_buckets[stockfish_king ^ flip]);
+        (net_square ^ orientation(net_king) ^ flip)
+        + piece_square_index[perspective][net_piece]
+        + king_buckets[net_king ^ flip]);
 }
 
-ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspective) {
+ActiveFeatures get_active_features(const enyo::Board & board, enyo::Color perspective) {
     ActiveFeatures features;
     const auto king_square = static_cast<enyo::square_t>(
         enyo::lsb(board.pt_bb[perspective][enyo::king]));
@@ -59,7 +59,7 @@ ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspect
             uint64_t pieces = board.pt_bb[color][piece];
             while (pieces) {
                 const auto square = static_cast<enyo::square_t>(enyo::pop_lsb(pieces));
-                features.values[features.size++] = MakeIndex(
+                features.values[features.size++] = make_index(
                     perspective,
                     square,
                     static_cast<enyo::PieceType>(piece),
@@ -73,4 +73,4 @@ ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspect
     return features;
 }
 
-} // namespace NNUE::Stockfish::HalfKAv2Hm
+} // namespace nnue::halfka_v2_hm

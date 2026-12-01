@@ -35,7 +35,7 @@
 #include "probe.hpp"
 #include "nnue.hpp"
 #include "nnue/enyo/enyo_nn_loader.hpp"
-#include "nnue/stockfish/stockfish_nnue.hpp"
+#include "nnue/evaluator.hpp"
 #include "pgn.hpp"
 
 using namespace enyo;
@@ -88,9 +88,9 @@ std::string proven_path(const fs::path & path)
     return ec ? path.string() : result.lexically_normal().string();
 }
 
-Value active_static_eval(Board & b, NNUE::Net & nnue)
+Value active_static_eval(Board & b, nnue::Net & nnue)
 {
-    return static_cast<Value>(nnue.Evaluate(b));
+    return static_cast<Value>(nnue.evaluate(b));
 }
 
 // Shown even without debug logging, unlike ucilog's other info strings.
@@ -109,7 +109,7 @@ std::string active_net_info;
 
 void note_native_net()
 {
-    const auto & metadata = Network::LoadedNetMetadata();
+    const auto & metadata = nnue::loaded_net_metadata();
     active_net_info = std::format("evaluator=enyo-nnue net={} trained={} architecture={}",
         metadata.name.empty() ? "unnamed" : metadata.name,
         metadata.trained.empty() ? "unknown" : metadata.trained,
@@ -118,10 +118,10 @@ void note_native_net()
 
 void load_embedded_default_eval()
 {
-    const auto * data = NNUE::EmbeddedNetworkData();
-    const auto   size = NNUE::EmbeddedNetworkSize();
-    const auto enyo = Network::LoadEnyoNetwork(data, size);
-    if (enyo.status == NNUE::LoadStatus::loaded) {
+    const auto * data = nnue::embedded_network_data();
+    const auto   size = nnue::embedded_network_size();
+    const auto enyo = nnue::load_enyo_network(data, size);
+    if (enyo.status == nnue::LoadStatus::loaded) {
         note_native_net();
         return;
     }
@@ -139,7 +139,7 @@ bool reject_eval_file(const std::string & path, std::string_view reason)
     print_info(std::format(
         "info string ERROR: nnue_file '{}': {}; keeping the current net\n",
         path, reason), eventlog::Log::error);
-    if (!NNUE::Stockfish::Enabled())
+    if (!nnue::enabled())
         load_embedded_default_eval();
     return false;
 }
@@ -159,22 +159,22 @@ bool load_eval_file(const std::string & value)
         return reject_eval_file(path, "not found/readable");
 
 
-    const auto enyo = Network::LoadEnyoNetwork(path.c_str());
-    if (enyo.status == NNUE::LoadStatus::loaded) {
+    const auto enyo = nnue::load_enyo_network(path.c_str());
+    if (enyo.status == nnue::LoadStatus::loaded) {
         note_native_net();
         return true;
     }
-    if (enyo.status == NNUE::LoadStatus::invalid)
+    if (enyo.status == nnue::LoadStatus::invalid)
         return reject_eval_file(path, enyo.error);
 
-    const auto stockfish = NNUE::Stockfish::LoadNetwork(path.c_str());
-    if (stockfish.status == NNUE::LoadStatus::loaded) {
-        active_net_info = std::format("evaluator=stockfish-nnue net={}",
+    const auto nnue_file = nnue::load_network(path.c_str());
+    if (nnue_file.status == nnue::LoadStatus::loaded) {
+        active_net_info = std::format("evaluator=nnue_file-nnue net={}",
             raw_path.filename().string());
         return true;
     }
-    if (stockfish.status == NNUE::LoadStatus::invalid)
-        return reject_eval_file(path, stockfish.error);
+    if (nnue_file.status == nnue::LoadStatus::invalid)
+        return reject_eval_file(path, nnue_file.error);
 
     return reject_eval_file(path, enyo.error.empty()
         ? std::string("not an Enyo net")
@@ -483,15 +483,15 @@ int Uci::operator()(const std::string& command)
             // Network evaluation from fresh accumulators, bypassing the
             // incremental path and the eval cache: a cross-check for `eval`.
             ensure_eval_loaded();
-            NNUE::Stockfish::State fresh;
-            std::print("evalnet {} cp (stm={})\n", fresh.Evaluate(b, 0),
+            nnue::State fresh;
+            std::print("evalnet {} cp (stm={})\n", fresh.evaluate(b, 0),
                        b.side == white ? "white" : "black");
         } else if (token == "evalraw") {
             // The unscaled net terms, comparable with the trainer's graph
             // output times 600 (tools/bullet/train eval).
             ensure_eval_loaded();
-            NNUE::Stockfish::State fresh;
-            const auto [psqt, positional] = fresh.EvaluateTerms(b, 0);
+            nnue::State fresh;
+            const auto [psqt, positional] = fresh.evaluate_terms(b, 0);
             std::print("evalraw psqt {} positional {} (stm={})\n", psqt, positional,
                        b.side == white ? "white" : "black");
         } else if (token == "pgn") {

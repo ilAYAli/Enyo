@@ -1,6 +1,6 @@
 // Current Stockfish NNUE serialization and inference, adapted from e4a63548 (GPLv3).
 
-#include "stockfish_nnue_model.hpp"
+#include "model.hpp"
 
 #include "board.hpp"
 #include "nnue/binary_reader.hpp"
@@ -25,29 +25,29 @@
 #include <arm_neon.h>
 #endif
 
-namespace NNUE::Stockfish {
+namespace nnue {
 namespace {
 
 constexpr char leb128_magic[] = "COMPRESSED_LEB128";
 constexpr size_t leb128_magic_size = sizeof(leb128_magic) - 1;
 
-constexpr uint32_t RotateLeft(uint32_t value) {
+constexpr uint32_t rotate_left(uint32_t value) {
     return (value << 1) | (value >> 31);
 }
 
-constexpr uint32_t AffineHash(uint32_t previous, uint32_t outputs) {
+constexpr uint32_t affine_hash(uint32_t previous, uint32_t outputs) {
     uint32_t hash = 0xCC03DAE4u + outputs;
     hash ^= previous >> 1;
     hash ^= previous << 31;
     return hash;
 }
 
-constexpr uint32_t ActivationHash(uint32_t previous) {
+constexpr uint32_t activation_hash(uint32_t previous) {
     return 0x538D24C7u + previous;
 }
 
-template<typename T>
-bool ReadLeb128(BinaryReader & reader, std::span<T> output, std::string & error) {
+template <typename T>
+bool read_leb128(BinaryReader & reader, std::span<T> output, std::string & error) {
     static_assert(std::is_signed_v<T> && sizeof(T) <= 4);
 
     std::array<char, leb128_magic_size> magic{};
@@ -104,7 +104,7 @@ bool ReadLeb128(BinaryReader & reader, std::span<T> output, std::string & error)
     return true;
 }
 
-bool ReadSectionHash(BinaryReader & reader, uint32_t expected, const char * label, std::string & error) {
+bool read_section_hash(BinaryReader & reader, uint32_t expected, const char * label, std::string & error) {
     const size_t offset = reader.position();
     uint32_t actual;
     if (!reader.read_little_endian(actual, label)) {
@@ -127,7 +127,7 @@ bool ReadSectionHash(BinaryReader & reader, uint32_t expected, const char * labe
     return true;
 }
 
-bool ReadLayer(BinaryReader & reader, LayerStack & layer, std::string & error)
+bool read_layer(BinaryReader & reader, LayerStack & layer, std::string & error)
 {
     for (int32_t & bias : layer.fc0_biases)
         if (!reader.read_little_endian(bias, "fc0 bias")) {
@@ -139,7 +139,7 @@ bool ReadLayer(BinaryReader & reader, LayerStack & layer, std::string & error)
         error = reader.error();
         return false;
     }
-    SetFc0Weights(layer, fc0_weights);
+    set_fc0_weights(layer, fc0_weights);
 
     for (int32_t & bias : layer.fc1_biases)
         if (!reader.read_little_endian(bias, "fc1 bias")) {
@@ -162,8 +162,8 @@ bool ReadLayer(BinaryReader & reader, LayerStack & layer, std::string & error)
 #if defined(__AVX2__)
 // Eight int32 partial sums of input . weights. Inputs are at most 127, so
 // maddubs's int16 pair sums cannot saturate.
-template<size_t Inputs>
-__m256i DotLanes(const uint8_t * input, const int8_t * weights) {
+template <size_t Inputs>
+__m256i dot_lanes(const uint8_t * input, const int8_t * weights) {
     const __m256i ones = _mm256_set1_epi16(1);
     __m256i sum = _mm256_setzero_si256();
     for (size_t in = 0; in < Inputs; in += 32) {
@@ -174,7 +174,7 @@ __m256i DotLanes(const uint8_t * input, const int8_t * weights) {
     return sum;
 }
 
-int32_t HorizontalSum(__m256i v) {
+int32_t horizontal_sum(__m256i v) {
     __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
     sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0b01001110));
     sum = _mm_add_epi32(sum, _mm_shuffle_epi32(sum, 0b10110001));
@@ -182,8 +182,8 @@ int32_t HorizontalSum(__m256i v) {
 }
 #endif
 
-template<size_t Inputs, size_t Outputs>
-std::array<int32_t, Outputs> Affine(
+template <size_t Inputs, size_t Outputs>
+std::array<int32_t, Outputs> affine(
     const std::array<uint8_t, Inputs> & input,
     const std::array<int8_t, Inputs * Outputs> & weights,
     const std::array<int32_t, Outputs> & biases)
@@ -194,10 +194,10 @@ std::array<int32_t, Outputs> Affine(
         for (size_t out = 0; out < Outputs; out += 4) {
             const int8_t * rows = weights.data() + out * Inputs;
             const __m256i s01 = _mm256_hadd_epi32(
-                DotLanes<Inputs>(input.data(), rows), DotLanes<Inputs>(input.data(), rows + Inputs));
+                dot_lanes<Inputs>(input.data(), rows), dot_lanes<Inputs>(input.data(), rows + Inputs));
             const __m256i s23 = _mm256_hadd_epi32(
-                DotLanes<Inputs>(input.data(), rows + 2 * Inputs),
-                DotLanes<Inputs>(input.data(), rows + 3 * Inputs));
+                dot_lanes<Inputs>(input.data(), rows + 2 * Inputs),
+                dot_lanes<Inputs>(input.data(), rows + 3 * Inputs));
             const __m256i s = _mm256_hadd_epi32(s01, s23);
             const __m128i sums = _mm_add_epi32(
                 _mm256_castsi256_si128(s), _mm256_extracti128_si256(s, 1));
@@ -218,7 +218,7 @@ std::array<int32_t, Outputs> Affine(
 // Bit i set when 4-byte input chunk base+i is non-zero (64 chunks). Looping
 // over set bits instead of testing each chunk avoids a hard-to-predict branch
 // per chunk; the activations are sparse but their pattern is not.
-uint64_t NonZeroChunks(const uint8_t * input, size_t base) {
+uint64_t non_zero_chunks(const uint8_t * input, size_t base) {
     uint64_t mask = 0;
 #if defined(__AVX512BW__)
     for (size_t q = 0; q < 64; q += 16) {
@@ -251,8 +251,8 @@ uint64_t NonZeroChunks(const uint8_t * input, size_t base) {
     return mask;
 }
 
-template<size_t Fc0Out, size_t Hidden>
-std::array<int32_t, Fc0Out> AffineFc0(
+template <size_t Fc0Out, size_t Hidden>
+std::array<int32_t, Fc0Out> affine_fc0(
     const std::array<uint8_t, Hidden> & input,
     const BasicLayerStack<Fc0Out, Hidden> & layer)
 {
@@ -269,7 +269,7 @@ std::array<int32_t, Fc0Out> AffineFc0(
     const __m512i ones = _mm512_set1_epi16(1);
 #endif
     for (size_t base = 0; base < Hidden / 4; base += 64)
-    for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
+    for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
         const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
@@ -298,7 +298,7 @@ std::array<int32_t, Fc0Out> AffineFc0(
     const __m256i ones = _mm256_set1_epi16(1);
 #endif
     for (size_t base = 0; base < Hidden / 4; base += 64)
-    for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
+    for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
         const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
@@ -326,7 +326,7 @@ std::array<int32_t, Fc0Out> AffineFc0(
     for (size_t block = 0; block < blocks; ++block)
         accumulators[block] = vld1q_s32(layer.fc0_biases.data() + block * 4);
     for (size_t base = 0; base < Hidden / 4; base += 64)
-    for (uint64_t live = NonZeroChunks(input.data(), base); live; live &= live - 1) {
+    for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
         const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
@@ -357,45 +357,45 @@ std::array<int32_t, Fc0Out> AffineFc0(
     return output;
 }
 
-uint8_t ClippedRelu(int32_t value, int shift) {
+uint8_t clipped_relu(int32_t value, int shift) {
     return static_cast<uint8_t>(std::clamp(value >> shift, 0, 127));
 }
 
 // Any |value| >= 2^(shift + 7) saturates, so clamping there first keeps the
 // square in 32 bits (and the loop vectorisable) without changing the result.
-uint8_t SquaredClippedRelu(int32_t value, int shift) {
+uint8_t squared_clipped_relu(int32_t value, int shift) {
     const uint32_t magnitude = std::min(
         value < 0 ? 0u - static_cast<uint32_t>(value) : static_cast<uint32_t>(value),
         uint32_t{1} << (shift + 7));
     return static_cast<uint8_t>(std::min(127u, (magnitude * magnitude) >> (2 * shift + 7)));
 }
 
-template<size_t Fc0Out, size_t Hidden>
-int32_t Propagate(
+template <size_t Fc0Out, size_t Hidden>
+int32_t propagate(
     const BasicLayerStack<Fc0Out, Hidden> & layer,
     const std::array<uint8_t, Hidden> & input)
 {
     using Layer = BasicLayerStack<Fc0Out, Hidden>;
-    const auto fc0 = AffineFc0(input, layer);
+    const auto fc0 = affine_fc0(input, layer);
     std::array<uint8_t, Layer::fc1_in> fc1_input{};
     for (size_t i = 0; i < Fc0Out; ++i) {
-        fc1_input[i] = SquaredClippedRelu(fc0[i], 7);
-        fc1_input[Fc0Out + i] = ClippedRelu(fc0[i], 7);
+        fc1_input[i] = squared_clipped_relu(fc0[i], 7);
+        fc1_input[Fc0Out + i] = clipped_relu(fc0[i], 7);
     }
 
-    const auto fc1 = Affine<Layer::fc1_in, Layer::fc1_out>(
+    const auto fc1 = affine<Layer::fc1_in, Layer::fc1_out>(
         fc1_input, layer.fc1_weights, layer.fc1_biases);
     std::array<uint8_t, Layer::fc2_in> fc2_input{};
     std::copy(fc1_input.begin(), fc1_input.end(), fc2_input.begin());
     for (size_t i = 0; i < Layer::fc1_out; ++i) {
-        fc2_input[Layer::fc1_in + i] = SquaredClippedRelu(fc1[i], 6);
-        fc2_input[Layer::fc1_in + Layer::fc1_out + i] = ClippedRelu(fc1[i], 6);
+        fc2_input[Layer::fc1_in + i] = squared_clipped_relu(fc1[i], 6);
+        fc2_input[Layer::fc1_in + Layer::fc1_out + i] = clipped_relu(fc1[i], 6);
     }
 
     int32_t output = layer.fc2_bias;
 #if defined(__AVX2__)
     static_assert(Layer::fc2_in % 32 == 0);
-    output += HorizontalSum(DotLanes<Layer::fc2_in>(fc2_input.data(), layer.fc2_weights.data()));
+    output += horizontal_sum(dot_lanes<Layer::fc2_in>(fc2_input.data(), layer.fc2_weights.data()));
 #else
     for (size_t i = 0; i < fc2_input.size(); ++i)
         output += static_cast<int32_t>(layer.fc2_weights[i]) * fc2_input[i];
@@ -404,54 +404,54 @@ int32_t Propagate(
     return static_cast<int32_t>((static_cast<int64_t>(output) * 9600) / 16384);
 }
 
-void AddWrapped(int16_t & destination, int value) {
+void add_wrapped(int16_t & destination, int value) {
     uint16_t bits = std::bit_cast<uint16_t>(destination);
     bits = static_cast<uint16_t>(bits + value);
     destination = std::bit_cast<int16_t>(bits);
 }
 
 // The accumulator update's vector ops, one register tile at a time.
-namespace Simd {
+namespace simd {
 #if defined(__AVX512BW__)
 using Vec = __m512i;
 constexpr size_t lanes = 32;
-inline Vec Load(const int16_t * p) { return _mm512_loadu_si512(p); }
-inline Vec LoadWiden(const int8_t * p) {
+inline Vec load(const int16_t * p) { return _mm512_loadu_si512(p); }
+inline Vec load_widen(const int8_t * p) {
     return _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)));
 }
-inline Vec Add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
-inline Vec Sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
-inline void Store(int16_t * p, Vec v) { _mm512_storeu_si512(p, v); }
+inline Vec add(Vec a, Vec b) { return _mm512_add_epi16(a, b); }
+inline Vec sub(Vec a, Vec b) { return _mm512_sub_epi16(a, b); }
+inline void store(int16_t * p, Vec v) { _mm512_storeu_si512(p, v); }
 #elif defined(__AVX2__)
 using Vec = __m256i;
 constexpr size_t lanes = 16;
-inline Vec Load(const int16_t * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); }
-inline Vec LoadWiden(const int8_t * p) {
+inline Vec load(const int16_t * p) { return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p)); }
+inline Vec load_widen(const int8_t * p) {
     return _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(p)));
 }
-inline Vec Add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
-inline Vec Sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
-inline void Store(int16_t * p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i *>(p), v); }
+inline Vec add(Vec a, Vec b) { return _mm256_add_epi16(a, b); }
+inline Vec sub(Vec a, Vec b) { return _mm256_sub_epi16(a, b); }
+inline void store(int16_t * p, Vec v) { _mm256_storeu_si256(reinterpret_cast<__m256i *>(p), v); }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
 using Vec = int16x8_t;
 constexpr size_t lanes = 8;
-inline Vec Load(const int16_t * p) { return vld1q_s16(p); }
-inline Vec LoadWiden(const int8_t * p) { return vmovl_s8(vld1_s8(p)); }
-inline Vec Add(Vec a, Vec b) { return vaddq_s16(a, b); }
-inline Vec Sub(Vec a, Vec b) { return vsubq_s16(a, b); }
-inline void Store(int16_t * p, Vec v) { vst1q_s16(p, v); }
+inline Vec load(const int16_t * p) { return vld1q_s16(p); }
+inline Vec load_widen(const int8_t * p) { return vmovl_s8(vld1_s8(p)); }
+inline Vec add(Vec a, Vec b) { return vaddq_s16(a, b); }
+inline Vec sub(Vec a, Vec b) { return vsubq_s16(a, b); }
+inline void store(int16_t * p, Vec v) { vst1q_s16(p, v); }
 #endif
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
 constexpr size_t tile_regs = 8;
 constexpr size_t tile = lanes * tile_regs;
 static_assert(hidden_size % tile == 0 && hidden_size_1280 % tile == 0);
 #endif
-} // namespace Simd
+} // namespace simd
 
 } // namespace
 
-template<size_t Fc0Out, size_t Hidden>
-void SetFc0Weights(
+template <size_t Fc0Out, size_t Hidden>
+void set_fc0_weights(
     BasicLayerStack<Fc0Out, Hidden> & layer, std::span<const int8_t, Fc0Out * Hidden> rows)
 {
     for (size_t output = 0; output < Fc0Out; ++output)
@@ -461,12 +461,12 @@ void SetFc0Weights(
         }
 }
 
-template void SetFc0Weights(LayerStack &, std::span<const int8_t, 32 * hidden_size>);
-template void SetFc0Weights(WideLayerStack &, std::span<const int8_t, 64 * hidden_size>);
-template void SetFc0Weights(LayerStack1280 &, std::span<const int8_t, 32 * hidden_size_1280>);
-template void SetFc0Weights(WideLayerStack1280 &, std::span<const int8_t, 64 * hidden_size_1280>);
+template void set_fc0_weights(LayerStack &, std::span<const int8_t, 32 * hidden_size>);
+template void set_fc0_weights(WideLayerStack &, std::span<const int8_t, 64 * hidden_size>);
+template void set_fc0_weights(LayerStack1280 &, std::span<const int8_t, 32 * hidden_size_1280>);
+template void set_fc0_weights(WideLayerStack1280 &, std::span<const int8_t, 64 * hidden_size_1280>);
 
-size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board) {
+size_t layer_stack_bucket(BucketScheme scheme, const enyo::Board & board) {
     using enyo::white, enyo::black;
     if (scheme == BucketScheme::phase) {
         const auto both = [&board](enyo::PieceType pt) {
@@ -480,54 +480,54 @@ size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board) {
     return static_cast<size_t>(std::clamp((pieces - 1) / 4, 0, output_buckets - 1));
 }
 
-uint32_t FeatureTransformerHash() {
-    uint32_t hash = RotateLeft(FullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
+uint32_t feature_transformer_hash() {
+    uint32_t hash = rotate_left(full_threats::hash_value) ^ halfka_v2_hm::hash_value;
     return hash ^ (hidden_size * 2);
 }
 
-uint32_t LegacyFeatureTransformerHash() {
-    uint32_t hash = RotateLeft(LegacyFullThreats::hash_value) ^ HalfKAv2Hm::hash_value;
+uint32_t legacy_feature_transformer_hash() {
+    uint32_t hash = rotate_left(legacy_full_threats::hash_value) ^ halfka_v2_hm::hash_value;
     return hash ^ (hidden_size * 2);
 }
 
-uint32_t ArchitectureHash() {
+uint32_t architecture_hash() {
     uint32_t hash = 0xEC42E90Du ^ (hidden_size * 2);
-    hash = AffineHash(hash, 32);
-    hash = ActivationHash(hash);
-    hash = AffineHash(hash, 32);
-    hash = ActivationHash(hash);
-    return AffineHash(hash, 1);
+    hash = affine_hash(hash, 32);
+    hash = activation_hash(hash);
+    hash = affine_hash(hash, 32);
+    hash = activation_hash(hash);
+    return affine_hash(hash, 1);
 }
 
-uint32_t NetworkHash() {
-    return FeatureTransformerHash() ^ ArchitectureHash();
+uint32_t network_hash() {
+    return feature_transformer_hash() ^ architecture_hash();
 }
 
-uint32_t LegacyNetworkHash() {
-    return LegacyFeatureTransformerHash() ^ ArchitectureHash();
+uint32_t legacy_network_hash() {
+    return legacy_feature_transformer_hash() ^ architecture_hash();
 }
 
-uint32_t PawnPairFeatureTransformerHash() {
+uint32_t pawn_pair_feature_transformer_hash() {
     auto rotate_left = [](uint32_t value) {
         return (value << 1) | (value >> 31);
     };
     uint32_t hash = 0;
-    hash = rotate_left(hash) ^ FullThreats::hash_value;
-    hash = rotate_left(hash) ^ PawnPairs::hash_value;
-    hash = rotate_left(hash) ^ HalfKAv2Hm::hash_value;
+    hash = rotate_left(hash) ^ full_threats::hash_value;
+    hash = rotate_left(hash) ^ pawn_pairs::hash_value;
+    hash = rotate_left(hash) ^ halfka_v2_hm::hash_value;
     return hash ^ (hidden_size * 2);
 }
 
-uint32_t PawnPairNetworkHash() {
-    return PawnPairFeatureTransformerHash() ^ ArchitectureHash();
+uint32_t pawn_pair_network_hash() {
+    return pawn_pair_feature_transformer_hash() ^ architecture_hash();
 }
 
-void Model::GetThreatFeatures(
+void Model::get_threat_features(
     const enyo::Board & board,
     std::array<ThreatFeatures, 2> & features) const
 {
     if (feature_variant_ == FeatureVariant::current) {
-        const auto current = FullThreats::GetActiveFeatures(board);
+        const auto current = full_threats::get_active_features(board);
         for (size_t perspective = 0; perspective < features.size(); ++perspective) {
             features[perspective].size = current[perspective].size;
             std::copy(
@@ -540,8 +540,8 @@ void Model::GetThreatFeatures(
     }
 
     if (feature_variant_ == FeatureVariant::current_with_pairs) {
-        const auto current = FullThreats::GetActiveFeatures(board);
-        const auto pairs = PawnPairs::GetActiveFeatures(board);
+        const auto current = full_threats::get_active_features(board);
+        const auto pairs = pawn_pairs::get_active_features(board);
         for (size_t perspective = 0; perspective < features.size(); ++perspective) {
             features[perspective].size = current[perspective].size;
             std::copy(
@@ -556,7 +556,7 @@ void Model::GetThreatFeatures(
         return;
     }
 
-    const auto legacy = LegacyFullThreats::GetActiveFeatures(board);
+    const auto legacy = legacy_full_threats::get_active_features(board);
     for (size_t perspective = 0; perspective < features.size(); ++perspective) {
         features[perspective].size = legacy[perspective].size;
         std::copy(
@@ -567,7 +567,7 @@ void Model::GetThreatFeatures(
     }
 }
 
-bool Model::UpdateThreatFeatures(
+bool Model::update_threat_features(
     const enyo::Board & board,
     enyo::Move move,
     enyo::PieceType captured_piece,
@@ -576,17 +576,17 @@ bool Model::UpdateThreatFeatures(
 {
     switch (feature_variant_) {
     case FeatureVariant::current:
-        FullThreats::UpdateActiveFeaturesIncrementally(
+        full_threats::update_active_features_incrementally(
             board, move, captured_piece, captured_square, deltas);
         return true;
     case FeatureVariant::legacy:
-        LegacyFullThreats::UpdateActiveFeaturesIncrementally(
+        legacy_full_threats::update_active_features_incrementally(
             board, move, captured_piece, captured_square, deltas);
         return true;
     case FeatureVariant::current_with_pairs:
-        FullThreats::UpdateActiveFeaturesIncrementally(
+        full_threats::update_active_features_incrementally(
             board, move, captured_piece, captured_square, deltas);
-        PawnPairs::AppendIncrementalDeltas(board, move, captured_piece, captured_square, deltas);
+        pawn_pairs::append_incremental_deltas(board, move, captured_piece, captured_square, deltas);
         return true;
     }
     return false;
@@ -596,109 +596,109 @@ bool Model::uses_pawn_pairs() const {
     return feature_variant_ == FeatureVariant::current_with_pairs;
 }
 
-LoadResult Model::Load(const char * path) {
+LoadResult Model::load(const char * path) {
     BinaryReader reader(path);
     if (!reader)
         return {LoadStatus::invalid, reader.error()};
 
     uint32_t version;
-    uint32_t network_hash;
+    uint32_t stored_hash;
     uint32_t description_size;
-    if (!reader.read_little_endian(version, "Stockfish version"))
+    if (!reader.read_little_endian(version, ".nnue version"))
         return {LoadStatus::not_recognized, reader.error()};
     if (version != format_version)
         return {LoadStatus::not_recognized, {}};
-    if (!reader.read_little_endian(network_hash, "Stockfish network hash")
-        || !reader.read_little_endian(description_size, "Stockfish description size"))
+    if (!reader.read_little_endian(stored_hash, ".nnue network hash")
+        || !reader.read_little_endian(description_size, ".nnue description size"))
         return {LoadStatus::invalid, reader.error()};
-    if (network_hash == NetworkHash())
+    if (stored_hash == network_hash())
         feature_variant_ = FeatureVariant::current;
-    else if (network_hash == LegacyNetworkHash())
+    else if (stored_hash == legacy_network_hash())
         feature_variant_ = FeatureVariant::legacy;
-    else if (network_hash == PawnPairNetworkHash())
+    else if (stored_hash == pawn_pair_network_hash())
         feature_variant_ = FeatureVariant::current_with_pairs;
     else
-        return {LoadStatus::invalid, "unsupported Stockfish NNUE architecture hash"};
+        return {LoadStatus::invalid, "unsupported .nnue architecture hash"};
     if (description_size > 1 << 20)
-        return {LoadStatus::invalid, "Stockfish NNUE description is too large"};
+        return {LoadStatus::invalid, ".nnue description is too large"};
 
     std::string description(description_size, '\0');  // read and discarded
-    if (!reader.read(description.data(), description.size(), "Stockfish description"))
+    if (!reader.read(description.data(), description.size(), ".nnue description"))
         return {LoadStatus::invalid, reader.error()};
 
     std::string error;
     const uint32_t feature_hash = feature_variant_ == FeatureVariant::current
-        ? FeatureTransformerHash()
+        ? feature_transformer_hash()
         : feature_variant_ == FeatureVariant::legacy
-            ? LegacyFeatureTransformerHash() : PawnPairFeatureTransformerHash();
+            ? legacy_feature_transformer_hash() : pawn_pair_feature_transformer_hash();
     const size_t threat_dimensions = feature_variant_ == FeatureVariant::current
-        ? FullThreats::dimensions
+        ? full_threats::dimensions
         : feature_variant_ == FeatureVariant::legacy
-            ? LegacyFullThreats::dimensions
-            : FullThreats::dimensions + PawnPairs::dimensions;
-    if (!ReadSectionHash(reader, feature_hash, "feature transformer hash", error))
+            ? legacy_full_threats::dimensions
+            : full_threats::dimensions + pawn_pairs::dimensions;
+    if (!read_section_hash(reader, feature_hash, "feature transformer hash", error))
         return {LoadStatus::invalid, error};
 
-    halfka_weights_.resize(static_cast<size_t>(HalfKAv2Hm::dimensions) * hidden_size);
+    halfka_weights_.resize(static_cast<size_t>(halfka_v2_hm::dimensions) * hidden_size);
     threat_weights_.resize(threat_dimensions * hidden_size);
-    halfka_psqt_weights_.resize(static_cast<size_t>(HalfKAv2Hm::dimensions) * output_buckets);
+    halfka_psqt_weights_.resize(static_cast<size_t>(halfka_v2_hm::dimensions) * output_buckets);
     threat_psqt_weights_.resize(threat_dimensions * output_buckets);
 
-    if (!ReadLeb128<int16_t>(reader, std::span{biases_}.first<hidden_size>(), error))
+    if (!read_leb128<int16_t>(reader, std::span{biases_}.first<hidden_size>(), error))
         return {LoadStatus::invalid, error};
 
     if (feature_variant_ == FeatureVariant::current_with_pairs) {
-        const size_t threat_size = FullThreats::dimensions * hidden_size;
-        const size_t pair_size = PawnPairs::dimensions * hidden_size;
+        const size_t threat_size = full_threats::dimensions * hidden_size;
+        const size_t pair_size = pawn_pairs::dimensions * hidden_size;
         if (!reader.read(threat_weights_.data(), threat_size, "threat weights"))
             return {LoadStatus::invalid, reader.error()};
-        if (!ReadLeb128<int32_t>(
+        if (!read_leb128<int32_t>(
                 reader,
                 std::span<int32_t>{
-                    threat_psqt_weights_.data(), FullThreats::dimensions * output_buckets},
+                    threat_psqt_weights_.data(), full_threats::dimensions * output_buckets},
                 error))
             return {LoadStatus::invalid, "threat PSQT weights: " + error};
         if (!reader.read(threat_weights_.data() + threat_size, pair_size, "pawn-pair weights"))
             return {LoadStatus::invalid, reader.error()};
-        if (!ReadLeb128<int32_t>(
+        if (!read_leb128<int32_t>(
                 reader,
                 std::span<int32_t>{
-                    threat_psqt_weights_.data() + FullThreats::dimensions * output_buckets,
-                    PawnPairs::dimensions * output_buckets},
+                    threat_psqt_weights_.data() + full_threats::dimensions * output_buckets,
+                    pawn_pairs::dimensions * output_buckets},
                 error))
             return {LoadStatus::invalid, "pawn-pair PSQT weights: " + error};
-        if (!ReadLeb128<int16_t>(reader, halfka_weights_, error))
+        if (!read_leb128<int16_t>(reader, halfka_weights_, error))
             return {LoadStatus::invalid, "halfka weights: " + error};
-        if (!ReadLeb128<int32_t>(reader, halfka_psqt_weights_, error))
+        if (!read_leb128<int32_t>(reader, halfka_psqt_weights_, error))
             return {LoadStatus::invalid, "halfka PSQT weights: " + error};
     } else if (!reader.read(threat_weights_.data(), threat_weights_.size(), "threat weights")
-               || !ReadLeb128<int32_t>(reader, threat_psqt_weights_, error)
-               || !ReadLeb128<int16_t>(reader, halfka_weights_, error)
-               || !ReadLeb128<int32_t>(reader, halfka_psqt_weights_, error))
+               || !read_leb128<int32_t>(reader, threat_psqt_weights_, error)
+               || !read_leb128<int16_t>(reader, halfka_weights_, error)
+               || !read_leb128<int32_t>(reader, halfka_psqt_weights_, error))
         return {LoadStatus::invalid, error.empty() ? reader.error() : error};
 
     constexpr size_t layer_bytes = 35208;
     if (reader.size() - reader.position() != layer_bytes * output_buckets)
-        return {LoadStatus::invalid, "unsupported Stockfish NNUE layer-stack layout"};
+        return {LoadStatus::invalid, "unsupported .nnue layer-stack layout"};
 
     for (LayerStack & layer : layers_) {
-        if (!ReadSectionHash(reader, ArchitectureHash(), "network architecture hash", error)
-            || !ReadLayer(reader, layer, error))
+        if (!read_section_hash(reader, architecture_hash(), "network architecture hash", error)
+            || !read_layer(reader, layer, error))
             return {LoadStatus::invalid, error};
     }
     if (!reader.at_end())
-        return {LoadStatus::invalid, "trailing bytes after Stockfish NNUE payload"};
+        return {LoadStatus::invalid, "trailing bytes after the .nnue payload"};
     return {LoadStatus::loaded, {}};
 }
 
-template<size_t Hidden>
-void Model::Reset(Accumulator<Hidden> & accumulator) const {
+template <size_t Hidden>
+void Model::reset(Accumulator<Hidden> & accumulator) const {
     std::copy_n(biases_.begin(), Hidden, accumulator.values.begin());
     accumulator.psqt.fill(0);
 }
 
-template<size_t Hidden>
-void Model::UpdateHalfKa(
+template <size_t Hidden>
+void Model::update_half_ka(
     Accumulator<Hidden> & accumulator, FeatureIndex index, int sign) const
 {
     const size_t base = static_cast<size_t>(index) * Hidden;
@@ -735,14 +735,14 @@ void Model::UpdateHalfKa(
     }
 #endif
     for (; i < accumulator.values.size(); ++i)
-        AddWrapped(accumulator.values[i], sign * halfka_weights_[base + i]);
+        add_wrapped(accumulator.values[i], sign * halfka_weights_[base + i]);
     const size_t psqt_base = static_cast<size_t>(index) * output_buckets;
     for (size_t bucket = 0; bucket < accumulator.psqt.size(); ++bucket)
         accumulator.psqt[bucket] += sign * halfka_psqt_weights_[psqt_base + bucket];
 }
 
-template<size_t Hidden>
-void Model::UpdateThreat(
+template <size_t Hidden>
+void Model::update_threat(
     Accumulator<Hidden> & accumulator, FeatureIndex index, int sign) const
 {
     const size_t base = static_cast<size_t>(index) * Hidden;
@@ -782,14 +782,14 @@ void Model::UpdateThreat(
     }
 #endif
     for (; i < accumulator.values.size(); ++i)
-        AddWrapped(accumulator.values[i], sign * threat_weights_[base + i]);
+        add_wrapped(accumulator.values[i], sign * threat_weights_[base + i]);
     const size_t psqt_base = static_cast<size_t>(index) * output_buckets;
     for (size_t bucket = 0; bucket < accumulator.psqt.size(); ++bucket)
         accumulator.psqt[bucket] += sign * threat_psqt_weights_[psqt_base + bucket];
 }
 
-template<size_t Hidden>
-void Model::ApplyDeltas(
+template <size_t Hidden>
+void Model::apply_deltas(
     const Accumulator<Hidden> * parent,
     Accumulator<Hidden> & result,
     DeltaView halfka,
@@ -801,25 +801,25 @@ void Model::ApplyDeltas(
     // accumulator per row.
     const int16_t * source = parent ? parent->values.data() : biases_.data();
     const auto apply_tiles = [&](const auto & apply_halfka) {
-        for (size_t i = 0; i < Hidden; i += Simd::tile) {
-            Simd::Vec v[Simd::tile_regs];
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Load(source + i + Simd::lanes * k);
+        for (size_t i = 0; i < Hidden; i += simd::tile) {
+            simd::Vec v[simd::tile_regs];
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                v[k] = simd::load(source + i + simd::lanes * k);
             apply_halfka(v, i);
             for (const FeatureIndex index : threats.added) {
                 const int8_t * row =
                     threat_weights_.data() + size_t{index} * Hidden + i;
-                for (size_t k = 0; k < Simd::tile_regs; ++k)
-                    v[k] = Simd::Add(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+                for (size_t k = 0; k < simd::tile_regs; ++k)
+                    v[k] = simd::add(v[k], simd::load_widen(row + simd::lanes * k));
             }
             for (const FeatureIndex index : threats.removed) {
                 const int8_t * row =
                     threat_weights_.data() + size_t{index} * Hidden + i;
-                for (size_t k = 0; k < Simd::tile_regs; ++k)
-                    v[k] = Simd::Sub(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+                for (size_t k = 0; k < simd::tile_regs; ++k)
+                    v[k] = simd::sub(v[k], simd::load_widen(row + simd::lanes * k));
             }
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                Simd::Store(result.values.data() + i + Simd::lanes * k, v[k]);
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                simd::store(result.values.data() + i + simd::lanes * k, v[k]);
         }
     };
     const auto apply_fixed = [&]<size_t Added, size_t Removed>() {
@@ -835,13 +835,13 @@ void Model::ApplyDeltas(
             removed1 = halfka_weights_.data() + size_t{halfka.removed[1]} * Hidden;
 
         apply_tiles([&](auto & v, size_t i) {
-            for (size_t k = 0; k < Simd::tile_regs; ++k) {
-                v[k] = Simd::Add(v[k], Simd::Load(added0 + i + Simd::lanes * k));
+            for (size_t k = 0; k < simd::tile_regs; ++k) {
+                v[k] = simd::add(v[k], simd::load(added0 + i + simd::lanes * k));
                 if constexpr (Added == 2)
-                    v[k] = Simd::Add(v[k], Simd::Load(added1 + i + Simd::lanes * k));
-                v[k] = Simd::Sub(v[k], Simd::Load(removed0 + i + Simd::lanes * k));
+                    v[k] = simd::add(v[k], simd::load(added1 + i + simd::lanes * k));
+                v[k] = simd::sub(v[k], simd::load(removed0 + i + simd::lanes * k));
                 if constexpr (Removed == 2)
-                    v[k] = Simd::Sub(v[k], Simd::Load(removed1 + i + Simd::lanes * k));
+                    v[k] = simd::sub(v[k], simd::load(removed1 + i + simd::lanes * k));
             }
         });
     };
@@ -850,14 +850,14 @@ void Model::ApplyDeltas(
             for (const FeatureIndex index : halfka.added) {
                 const int16_t * row =
                     halfka_weights_.data() + size_t{index} * Hidden + i;
-                for (size_t k = 0; k < Simd::tile_regs; ++k)
-                    v[k] = Simd::Add(v[k], Simd::Load(row + Simd::lanes * k));
+                for (size_t k = 0; k < simd::tile_regs; ++k)
+                    v[k] = simd::add(v[k], simd::load(row + simd::lanes * k));
             }
             for (const FeatureIndex index : halfka.removed) {
                 const int16_t * row =
                     halfka_weights_.data() + size_t{index} * Hidden + i;
-                for (size_t k = 0; k < Simd::tile_regs; ++k)
-                    v[k] = Simd::Sub(v[k], Simd::Load(row + Simd::lanes * k));
+                for (size_t k = 0; k < simd::tile_regs; ++k)
+                    v[k] = simd::sub(v[k], simd::load(row + simd::lanes * k));
             }
         });
     };
@@ -895,21 +895,21 @@ void Model::ApplyDeltas(
         if (&result != parent)
             result = *parent;
     } else {
-        Reset(result);
+        reset(result);
     }
     for (const FeatureIndex index : halfka.added)
-        UpdateHalfKa(result, index, 1);
+        update_half_ka(result, index, 1);
     for (const FeatureIndex index : halfka.removed)
-        UpdateHalfKa(result, index, -1);
+        update_half_ka(result, index, -1);
     for (const FeatureIndex index : threats.added)
-        UpdateThreat(result, index, 1);
+        update_threat(result, index, 1);
     for (const FeatureIndex index : threats.removed)
-        UpdateThreat(result, index, -1);
+        update_threat(result, index, -1);
 #endif
 }
 
-template<size_t Hidden>
-void Model::ApplyCachedKing(
+template <size_t Hidden>
+void Model::apply_cached_king(
     const Accumulator<Hidden> * parent,
     Accumulator<Hidden> & result,
     Accumulator<Hidden> * from,
@@ -920,70 +920,70 @@ void Model::ApplyCachedKing(
 {
     assert((parent == nullptr) == (from == nullptr));
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
-    const auto fold_halfka = [&](Simd::Vec (&v)[Simd::tile_regs], DeltaView deltas, size_t i) {
+    const auto fold_halfka = [&](simd::Vec (&v)[simd::tile_regs], DeltaView deltas, size_t i) {
         for (const FeatureIndex index : deltas.added) {
             const int16_t * row = halfka_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Add(v[k], Simd::Load(row + Simd::lanes * k));
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                v[k] = simd::add(v[k], simd::load(row + simd::lanes * k));
         }
         for (const FeatureIndex index : deltas.removed) {
             const int16_t * row = halfka_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Sub(v[k], Simd::Load(row + Simd::lanes * k));
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                v[k] = simd::sub(v[k], simd::load(row + simd::lanes * k));
         }
     };
-    for (size_t i = 0; i < Hidden; i += Simd::tile) {
-        Simd::Vec v[Simd::tile_regs];
+    for (size_t i = 0; i < Hidden; i += simd::tile) {
+        simd::Vec v[simd::tile_regs];
         int16_t * to_tile = to.values.data() + i;
-        for (size_t k = 0; k < Simd::tile_regs; ++k)
-            v[k] = Simd::Load(to_tile + Simd::lanes * k);
+        for (size_t k = 0; k < simd::tile_regs; ++k)
+            v[k] = simd::load(to_tile + simd::lanes * k);
         fold_halfka(v, to_halfka, i);
-        for (size_t k = 0; k < Simd::tile_regs; ++k)
-            Simd::Store(to_tile + Simd::lanes * k, v[k]);
+        for (size_t k = 0; k < simd::tile_regs; ++k)
+            simd::store(to_tile + simd::lanes * k, v[k]);
 
         if (from) {
             int16_t * from_tile = from->values.data() + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Load(from_tile + Simd::lanes * k);
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                v[k] = simd::load(from_tile + simd::lanes * k);
             fold_halfka(v, from_halfka, i);
             const int16_t * parent_tile = parent->values.data() + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k) {
-                Simd::Store(from_tile + Simd::lanes * k, v[k]);
-                v[k] = Simd::Add(
-                    Simd::Sub(Simd::Load(parent_tile + Simd::lanes * k), v[k]),
-                    Simd::Load(to_tile + Simd::lanes * k));
+            for (size_t k = 0; k < simd::tile_regs; ++k) {
+                simd::store(from_tile + simd::lanes * k, v[k]);
+                v[k] = simd::add(
+                    simd::sub(simd::load(parent_tile + simd::lanes * k), v[k]),
+                    simd::load(to_tile + simd::lanes * k));
             }
         }
 
         for (const FeatureIndex index : threats.added) {
             const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Add(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                v[k] = simd::add(v[k], simd::load_widen(row + simd::lanes * k));
         }
         for (const FeatureIndex index : threats.removed) {
             const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Sub(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+            for (size_t k = 0; k < simd::tile_regs; ++k)
+                v[k] = simd::sub(v[k], simd::load_widen(row + simd::lanes * k));
         }
-        for (size_t k = 0; k < Simd::tile_regs; ++k)
-            Simd::Store(result.values.data() + i + Simd::lanes * k, v[k]);
+        for (size_t k = 0; k < simd::tile_regs; ++k)
+            simd::store(result.values.data() + i + simd::lanes * k, v[k]);
     }
 #else
     // Values only: the PSQT terms follow below for every build.
     const auto fold_rows = [&](int16_t * values, const auto & weights, DeltaView deltas) {
         for (const FeatureIndex index : deltas.added)
             for (size_t i = 0; i < Hidden; ++i)
-                AddWrapped(values[i], weights[size_t{index} * Hidden + i]);
+                add_wrapped(values[i], weights[size_t{index} * Hidden + i]);
         for (const FeatureIndex index : deltas.removed)
             for (size_t i = 0; i < Hidden; ++i)
-                AddWrapped(values[i], -weights[size_t{index} * Hidden + i]);
+                add_wrapped(values[i], -weights[size_t{index} * Hidden + i]);
     };
     fold_rows(to.values.data(), halfka_weights_, to_halfka);
     if (from) {
         fold_rows(from->values.data(), halfka_weights_, from_halfka);
         for (size_t i = 0; i < Hidden; ++i) {
             result.values[i] = parent->values[i];
-            AddWrapped(result.values[i], to.values[i] - from->values[i]);
+            add_wrapped(result.values[i], to.values[i] - from->values[i]);
         }
     } else {
         result.values = to.values;
@@ -1015,8 +1015,8 @@ void Model::ApplyCachedKing(
     result.psqt = psqt;
 }
 
-template<size_t Hidden>
-NetworkOutput Model::Evaluate(
+template <size_t Hidden>
+NetworkOutput Model::evaluate(
     const std::array<Accumulator<Hidden>, 2> & accumulators,
     const enyo::Board & board) const
 {
@@ -1050,7 +1050,7 @@ NetworkOutput Model::Evaluate(
 #endif
     }
 
-    const size_t bucket = LayerStackBucket(bucket_scheme_, board);
+    const size_t bucket = layer_stack_bucket(bucket_scheme_, board);
     const size_t us = static_cast<size_t>(side);
     const size_t them = static_cast<size_t>(~side);
     const int psqt = (
@@ -1058,37 +1058,37 @@ NetworkOutput Model::Evaluate(
     int32_t positional;
     if constexpr (Hidden == hidden_size)
         positional = wide_layers_.empty()
-            ? Propagate(layers_[bucket], transformed)
-            : Propagate(wide_layers_[bucket], transformed);
+            ? propagate(layers_[bucket], transformed)
+            : propagate(wide_layers_[bucket], transformed);
     else
         positional = wide_layers_1280_.empty()
-            ? Propagate(layers_1280_[bucket], transformed)
-            : Propagate(wide_layers_1280_[bucket], transformed);
+            ? propagate(layers_1280_[bucket], transformed)
+            : propagate(wide_layers_1280_[bucket], transformed);
     return {psqt / 16, positional / 16};
 }
 
-template void Model::Reset(Accumulator<hidden_size> &) const;
-template void Model::Reset(Accumulator<hidden_size_1280> &) const;
-template void Model::UpdateHalfKa(Accumulator<hidden_size> &, FeatureIndex, int) const;
-template void Model::UpdateHalfKa(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
-template void Model::UpdateThreat(Accumulator<hidden_size> &, FeatureIndex, int) const;
-template void Model::UpdateThreat(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
-template void Model::ApplyDeltas(
+template void Model::reset(Accumulator<hidden_size> &) const;
+template void Model::reset(Accumulator<hidden_size_1280> &) const;
+template void Model::update_half_ka(Accumulator<hidden_size> &, FeatureIndex, int) const;
+template void Model::update_half_ka(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
+template void Model::update_threat(Accumulator<hidden_size> &, FeatureIndex, int) const;
+template void Model::update_threat(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
+template void Model::apply_deltas(
     const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
     DeltaView, DeltaView) const;
-template void Model::ApplyDeltas(
+template void Model::apply_deltas(
     const Accumulator<hidden_size_1280> *, Accumulator<hidden_size_1280> &,
     DeltaView, DeltaView) const;
-template void Model::ApplyCachedKing(
+template void Model::apply_cached_king(
     const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
     Accumulator<hidden_size> *, DeltaView, Accumulator<hidden_size> &, DeltaView, DeltaView) const;
-template void Model::ApplyCachedKing(
+template void Model::apply_cached_king(
     const Accumulator<hidden_size_1280> *, Accumulator<hidden_size_1280> &,
     Accumulator<hidden_size_1280> *, DeltaView, Accumulator<hidden_size_1280> &, DeltaView,
     DeltaView) const;
-template NetworkOutput Model::Evaluate(
+template NetworkOutput Model::evaluate(
     const std::array<Accumulator<hidden_size>, 2> &, const enyo::Board &) const;
-template NetworkOutput Model::Evaluate(
+template NetworkOutput Model::evaluate(
     const std::array<Accumulator<hidden_size_1280>, 2> &, const enyo::Board &) const;
 
-} // namespace NNUE::Stockfish
+} // namespace nnue

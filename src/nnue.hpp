@@ -1,6 +1,6 @@
 #pragma once
 #include "types.hpp"
-#include "nnue/stockfish/stockfish_nnue.hpp"
+#include "nnue/evaluator.hpp"
 
 #include <array>
 #include <cassert>
@@ -12,7 +12,7 @@ namespace enyo {
     class Board;
 }
 
-namespace NNUE {
+namespace nnue {
 
 struct Net {
     // Holds the net's terms, not the score: the score also depends on the
@@ -33,15 +33,15 @@ struct Net {
     size_t ply = 0;
 
     std::vector<NetworkEvalCacheEntry> network_eval_cache;
-    Stockfish::State state;
+    State state;
     uint64_t eval_cache_generation = 0;
     void ensure_eval_cache_current();
 
     Net();
 
     inline void push(const enyo::Board & board) {
-        if (Stockfish::Enabled())
-            state.Prepare(board, ply);
+        if (enabled())
+            state.prepare(board, ply);
         ply++;
         assert(ply < max_ply && "ply >= max_ply");
     }
@@ -54,11 +54,11 @@ struct Net {
 
     // Centipawns for the side to move; `optimism` biases the score toward the
     // search's root score.
-    int Evaluate(const enyo::Board & board, int optimism = 0);
+    int evaluate(const enyo::Board & board, int optimism = 0);
 };
 
 // The net embedded at build time: ~/assets/nets/reference.nn (ENYO_EVAL_NET).
-const unsigned char * EmbeddedNetworkData();
-size_t EmbeddedNetworkSize();
+const unsigned char * embedded_network_data();
+size_t embedded_network_size();
 
-} // namespace NNUE
+} // namespace nnue

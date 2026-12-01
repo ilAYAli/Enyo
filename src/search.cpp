@@ -32,7 +32,7 @@ namespace {
 
 // Castling and en passant are too rare to be worth their own bitboard case.
 template <Color Us>
-bool move_gives_check(Board & b, NNUE::Net * nnue, Move move)
+bool move_gives_check(Board & b, nnue::Net * nnue, Move move)
 {
     if (move.flags() & (Move::Flags::castle | Move::Flags::enpassant)) {
         apply_move<Us, true, true>(b, move, nnue);
@@ -222,7 +222,7 @@ Value evaluate(Board & b, Worker & worker)
     if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
         return scale_by_halfmove_clock(b, known);
     return scale_by_halfmove_clock(
-        b, static_cast<Value>(worker.si.nnue.Evaluate(b, worker.optimism[Us])));
+        b, static_cast<Value>(worker.si.nnue.evaluate(b, worker.optimism[Us])));
 }
 
 int tablebase_status_rank(syzygy::Status status)

@@ -5,7 +5,7 @@
 #include "legacy_full_threats.hpp"
 #include "nnue/load_result.hpp"
 #include "pawn_pairs.hpp"
-#include "stockfish_types.hpp"
+#include "feature_types.hpp"
 
 #include <array>
 #include <cstddef>
@@ -14,11 +14,11 @@
 #include <string>
 #include <vector>
 
-namespace NNUE::Stockfish {
+namespace nnue {
 
-using ThreatFeatures = FeatureList<FullThreats::max_active_features>;
+using ThreatFeatures = FeatureList<full_threats::max_active_features>;
 
-template<size_t Hidden>
+template <size_t Hidden>
 struct Accumulator {
     alignas(64) std::array<int16_t, Hidden> values{};
     std::array<int32_t, output_buckets> psqt{};
@@ -35,7 +35,7 @@ struct NetworkOutput {
 // two also feeding the output directly (fc0[Fc0Out - 2] - fc0[Fc0Out - 1]);
 // fc1 reads [sqr(fc0), crelu(fc0)] and fc2 reads fc1's input followed by
 // [sqr(fc1), crelu(fc1)].
-template<size_t Fc0Out, size_t Hidden = hidden_size>
+template <size_t Fc0Out, size_t Hidden = hidden_size>
 struct BasicLayerStack {
     static constexpr size_t hidden = Hidden;
     static constexpr size_t fc0_out = Fc0Out;
@@ -59,10 +59,10 @@ using WideLayerStack = BasicLayerStack<64>;
 using LayerStack1280 = BasicLayerStack<32, hidden_size_1280>;
 using WideLayerStack1280 = BasicLayerStack<64, hidden_size_1280>;
 
-// Stores fc0 weights given as [output][input] rows in the order AffineFc0
+// Stores fc0 weights given as [output][input] rows in the order affine_fc0
 // reads them. Instantiated for the four layer stacks above.
-template<size_t Fc0Out, size_t Hidden>
-void SetFc0Weights(
+template <size_t Fc0Out, size_t Hidden>
+void set_fc0_weights(
     BasicLayerStack<Fc0Out, Hidden> & layer, std::span<const int8_t, Fc0Out * Hidden> rows);
 
 // What picks the layer stack and the PSQT bucket of a position.
@@ -77,10 +77,10 @@ enum class BucketScheme : uint8_t {
     phase,
 };
 
-size_t LayerStackBucket(BucketScheme scheme, const enyo::Board & board);
+size_t layer_stack_bucket(BucketScheme scheme, const enyo::Board & board);
 
 // One node's accumulator changes for one feature family.
-using FeatureDeltaList = FullThreats::IncrementalDelta;
+using FeatureDeltaList = full_threats::IncrementalDelta;
 
 // The piece-square features of the HalfKA rows.
 enum class KingInputs : uint8_t {
@@ -90,11 +90,11 @@ enum class KingInputs : uint8_t {
 
 class Model {
 public:
-    LoadResult Load(const char * path);
+    LoadResult load(const char * path);
     // The weights of a native architecture-26 net, after its layout block.
     // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
     // hidden is 1024 or 1280, fc0_out 32 or 64.
-    LoadResult LoadArchitecture26(
+    LoadResult load_architecture26(
         KingInputs king_inputs,
         size_t hidden,
         size_t fc0_out,
@@ -107,14 +107,14 @@ public:
     // with this width.
     size_t hidden() const { return hidden_; }
 
-    void GetThreatFeatures(
+    void get_threat_features(
         const enyo::Board & board,
         std::array<ThreatFeatures, 2> & features) const;
 
     // The threat-feature changes of one move (`board` is after the move);
     // false when the feature set has no move-driven update (pawn pairs).
     // A perspective whose king changed orientation gets meaningless changes.
-    bool UpdateThreatFeatures(
+    bool update_threat_features(
         const enyo::Board & board,
         enyo::Move move,
         enyo::PieceType captured_piece,
@@ -123,18 +123,18 @@ public:
 
     bool uses_pawn_pairs() const;
 
-    template<size_t Hidden>
-    void Reset(Accumulator<Hidden> & accumulator) const;
-    template<size_t Hidden>
-    void UpdateHalfKa(
+    template <size_t Hidden>
+    void reset(Accumulator<Hidden> & accumulator) const;
+    template <size_t Hidden>
+    void update_half_ka(
         Accumulator<Hidden> & accumulator, FeatureIndex index, int sign) const;
-    template<size_t Hidden>
-    void UpdateThreat(
+    template <size_t Hidden>
+    void update_threat(
         Accumulator<Hidden> & accumulator, FeatureIndex index, int sign) const;
     // Applies all of a node's row updates in one pass over the accumulator
     // (parent == nullptr starts from the bias row, i.e. a full refresh).
-    template<size_t Hidden>
-    void ApplyDeltas(
+    template <size_t Hidden>
+    void apply_deltas(
         const Accumulator<Hidden> * parent,
         Accumulator<Hidden> & result,
         DeltaView halfka,
@@ -144,8 +144,8 @@ public:
     // `to_halfka` and, if given, `from` gets `from_halfka`, both stored back.
     // Then result = (*parent - *from) + *to + threats with a parent, or
     // *to + threats without one (a refresh: `threats` lists them all).
-    template<size_t Hidden>
-    void ApplyCachedKing(
+    template <size_t Hidden>
+    void apply_cached_king(
         const Accumulator<Hidden> * parent,
         Accumulator<Hidden> & result,
         Accumulator<Hidden> * from,
@@ -153,8 +153,8 @@ public:
         Accumulator<Hidden> & to,
         DeltaView to_halfka,
         DeltaView threats) const;
-    template<size_t Hidden>
-    NetworkOutput Evaluate(
+    template <size_t Hidden>
+    NetworkOutput evaluate(
         const std::array<Accumulator<Hidden>, 2> & accumulators,
         const enyo::Board & board) const;
 
@@ -188,12 +188,12 @@ private:
 };
 
 inline constexpr uint32_t format_version = 0x6A448AFAu;
-uint32_t FeatureTransformerHash();
-uint32_t LegacyFeatureTransformerHash();
-uint32_t ArchitectureHash();
-uint32_t NetworkHash();
-uint32_t LegacyNetworkHash();
-uint32_t PawnPairFeatureTransformerHash();
-uint32_t PawnPairNetworkHash();
+uint32_t feature_transformer_hash();
+uint32_t legacy_feature_transformer_hash();
+uint32_t architecture_hash();
+uint32_t network_hash();
+uint32_t legacy_network_hash();
+uint32_t pawn_pair_feature_transformer_hash();
+uint32_t pawn_pair_network_hash();
 
-} // namespace NNUE::Stockfish
+} // namespace nnue

@@ -8,7 +8,7 @@
 #include <array>
 #include <cstdint>
 
-namespace NNUE::Enyo::HalfKa {
+namespace nnue::enyo_halfka {
 namespace {
 
 constexpr int planes = 12;
@@ -25,30 +25,30 @@ constexpr std::array<uint8_t, 64> king_buckets = {
      3,  2,  1,  0,  0,  1,  2,  3,
 };
 
-constexpr int ToNetSquare(enyo::square_t square) {
+constexpr int to_net_square(enyo::square_t square) {
     return static_cast<int>(square) ^ 63;
 }
 
 } // namespace
 
-FeatureIndex MakeIndex(
+FeatureIndex make_index(
     enyo::Color perspective,
     enyo::square_t square,
     enyo::PieceType piece,
     enyo::Color piece_color,
     enyo::square_t king_square)
 {
-    const int king = ToNetSquare(king_square);
+    const int king = to_net_square(king_square);
     const int orient = ((king & 4) ? 0 : 7) ^ (56 * static_cast<int>(perspective));
     const int plane = 6 * static_cast<int>(piece_color != perspective)
         + static_cast<int>(piece) - static_cast<int>(enyo::pawn);
     return static_cast<FeatureIndex>(
-        king_buckets[static_cast<size_t>(orient ^ king)] * planes * Stockfish::square_count
-        + plane * Stockfish::square_count
-        + (orient ^ ToNetSquare(square)));
+        king_buckets[static_cast<size_t>(orient ^ king)] * planes * square_count
+        + plane * square_count
+        + (orient ^ to_net_square(square)));
 }
 
-ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspective) {
+ActiveFeatures get_active_features(const enyo::Board & board, enyo::Color perspective) {
     ActiveFeatures features;
     const auto king_square = static_cast<enyo::square_t>(
         enyo::lsb(board.pt_bb[perspective][enyo::king]));
@@ -58,7 +58,7 @@ ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspect
             uint64_t pieces = board.pt_bb[color][piece];
             while (pieces) {
                 const auto square = static_cast<enyo::square_t>(enyo::pop_lsb(pieces));
-                features.values[features.size++] = MakeIndex(
+                features.values[features.size++] = make_index(
                     perspective,
                     square,
                     static_cast<enyo::PieceType>(piece),
@@ -72,4 +72,4 @@ ActiveFeatures GetActiveFeatures(const enyo::Board & board, enyo::Color perspect
     return features;
 }
 
-} // namespace NNUE::Enyo::HalfKa
+} // namespace nnue::enyo_halfka

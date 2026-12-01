@@ -40,10 +40,10 @@
 #include "enyo_nn_loader.hpp"
 
 #include "enyo_halfka.hpp"
-#include "nnue/stockfish/full_threats.hpp"
-#include "nnue/stockfish/halfka_v2_hm.hpp"
-#include "nnue/stockfish/stockfish_nnue.hpp"
-#include "nnue/stockfish/stockfish_nnue_model.hpp"
+#include "nnue/full_threats.hpp"
+#include "nnue/halfka_v2_hm.hpp"
+#include "nnue/evaluator.hpp"
+#include "nnue/model.hpp"
 
 #include <array>
 #include <bit>
@@ -58,7 +58,7 @@
 #include <string_view>
 #include <vector>
 
-namespace Network {
+namespace nnue {
 namespace {
 
 static_assert(std::endian::native == std::endian::little,
@@ -66,28 +66,28 @@ static_assert(std::endian::native == std::endian::little,
 
 NetMetadata loaded_metadata;
 
-template<typename T>
-T ReadLE(const unsigned char * p) {
+template <typename T>
+T read_le(const unsigned char * p) {
     T value;
     std::memcpy(&value, p, sizeof(value));
     return value;
 }
 
-bool HasMagic(const unsigned char * data, size_t size) {
+bool has_magic(const unsigned char * data, size_t size) {
     return size >= sizeof(NET_MAGIC)
         && std::memcmp(data, NET_MAGIC, sizeof(NET_MAGIC)) == 0;
 }
 
-NNUE::LoadResult NotRecognized(const unsigned char * data, size_t size) {
+nnue::LoadResult not_recognized(const unsigned char * data, size_t size) {
     // Pre-format-1 Enyo containers start with "ENYONN" followed by a version.
     constexpr std::string_view legacy = "ENYONN";
     if (size >= legacy.size() && std::memcmp(data, legacy.data(), legacy.size()) == 0)
-        return {NNUE::LoadStatus::not_recognized,
+        return {nnue::LoadStatus::not_recognized,
                 "old Enyo net container; convert it to format 1"};
-    return {NNUE::LoadStatus::not_recognized, {}};
+    return {nnue::LoadStatus::not_recognized, {}};
 }
 
-NetMetadata ParseMetadata(std::string_view text) {
+NetMetadata parse_metadata(std::string_view text) {
     NetMetadata metadata;
     while (!text.empty()) {
         const auto end = text.find('\n');
@@ -108,19 +108,19 @@ NetMetadata ParseMetadata(std::string_view text) {
     return metadata;
 }
 
-NetLayout ReadLayout(const unsigned char * p) {
+NetLayout read_layout(const unsigned char * p) {
     NetLayout layout;
     uint32_t * fields[] = {&layout.input_set, &layout.threats, &layout.hidden,
         &layout.psqt_buckets, &layout.stacks, &layout.fc0_out, &layout.fc1_out,
         &layout.bucket_scheme};
     for (uint32_t * field : fields) {
-        *field = ReadLE<uint32_t>(p);
+        *field = read_le<uint32_t>(p);
         p += sizeof(uint32_t);
     }
     return layout;
 }
 
-std::string FormatLayout(
+std::string format_layout(
     const NetLayout & l, std::string_view input_set, std::string_view hidden,
     std::string_view fc0_out, std::string_view bucket_scheme)
 {
@@ -130,20 +130,20 @@ std::string FormatLayout(
         bucket_scheme);
 }
 
-std::string FormatLayout(const NetLayout & l) {
-    return FormatLayout(l, std::to_string(l.input_set), std::to_string(l.hidden),
+std::string format_layout(const NetLayout & l) {
+    return format_layout(l, std::to_string(l.input_set), std::to_string(l.hidden),
                         std::to_string(l.fc0_out), std::to_string(l.bucket_scheme));
 }
 
-std::string FormatSupportedLayouts() {
-    return FormatLayout(DEFAULT_LAYOUT,
+std::string format_supported_layouts() {
+    return format_layout(DEFAULT_LAYOUT,
         std::format("{}|{}", INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA),
         std::format("{}|{}", HIDDEN_1024, HIDDEN_1280),
         std::format("{}|{}", FC0_OUT_32, FC0_OUT_64),
         std::format("{}|{}", BUCKET_SCHEME_PIECE_COUNT, BUCKET_SCHEME_PHASE));
 }
 
-bool IsSupported(const NetLayout & layout) {
+bool is_supported(const NetLayout & layout) {
     NetLayout rest = layout;
     rest.input_set = DEFAULT_LAYOUT.input_set;
     rest.hidden = DEFAULT_LAYOUT.hidden;
@@ -159,8 +159,8 @@ bool IsSupported(const NetLayout & layout) {
 
 // Strict signed LEB128: no value longer than its type needs, every value in
 // range and the stream used up exactly.
-template<typename T>
-bool DecodeLeb128(std::span<const unsigned char> in, std::span<T> out) {
+template <typename T>
+bool decode_leb128(std::span<const unsigned char> in, std::span<T> out) {
     constexpr int max_shift = 7 * static_cast<int>((8 * sizeof(T) + 6) / 7);
     size_t p = 0;
     for (T & value : out) {
@@ -190,35 +190,35 @@ public:
     size_t remaining() const { return bytes_.size() - offset_; }
     const std::string & error() const { return error_; }
 
-    template<typename T, size_t N>
-    bool Raw(std::span<T, N> out, std::string_view section) {
+    template <typename T, size_t N>
+    bool raw(std::span<T, N> out, std::string_view section) {
         if (out.size_bytes() > remaining())
-            return Fail(std::format("net payload is truncated in {}", section));
+            return fail(std::format("net payload is truncated in {}", section));
         std::memcpy(out.data(), bytes_.data() + offset_, out.size_bytes());
         offset_ += out.size_bytes();
         return true;
     }
 
-    template<typename T>
-    bool Value(T & value, std::string_view section) {
-        return Raw(std::span<T, 1>(&value, 1), section);
+    template <typename T>
+    bool value(T & value, std::string_view section) {
+        return raw(std::span<T, 1>(&value, 1), section);
     }
 
-    template<typename T>
-    bool Leb128(std::span<T> out, std::string_view section) {
+    template <typename T>
+    bool leb128(std::span<T> out, std::string_view section) {
         uint32_t size = 0;
-        if (!Value(size, section))
+        if (!value(size, section))
             return false;
         if (size > remaining())
-            return Fail(std::format("net payload is truncated in {}", section));
-        if (!DecodeLeb128(bytes_.subspan(offset_, size), out))
-            return Fail(std::format("invalid LEB128 in {}", section));
+            return fail(std::format("net payload is truncated in {}", section));
+        if (!decode_leb128(bytes_.subspan(offset_, size), out))
+            return fail(std::format("invalid LEB128 in {}", section));
         offset_ += size;
         return true;
     }
 
 private:
-    bool Fail(std::string message) {
+    bool fail(std::string message) {
         error_ = std::move(message);
         return false;
     }
@@ -230,30 +230,30 @@ private:
 
 } // namespace
 
-uint64_t NetChecksum(const unsigned char * data, size_t size) {
+uint64_t net_checksum(const unsigned char * data, size_t size) {
     constexpr uint64_t prime = 0x100000001b3ULL;
     uint64_t h = 0xcbf29ce484222325ULL;
     size_t i = 0;
     for (; i + 8 <= size; i += 8)
-        h = (h ^ ReadLE<uint64_t>(data + i)) * prime;
+        h = (h ^ read_le<uint64_t>(data + i)) * prime;
     for (; i < size; ++i)
         h = (h ^ data[i]) * prime;
     return h;
 }
 
-NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
-    using NNUE::LoadStatus;
-    if (data == nullptr || !HasMagic(data, size))
-        return NotRecognized(data, data ? size : 0);
+nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size) {
+    using nnue::LoadStatus;
+    if (data == nullptr || !has_magic(data, size))
+        return not_recognized(data, data ? size : 0);
     if (size < NET_HEADER_SIZE)
         return {LoadStatus::invalid, std::format(
             "net is truncated: {} bytes, the header alone is {}", size, NET_HEADER_SIZE)};
 
-    const auto version = ReadLE<uint32_t>(data + 8);
-    const auto architecture = ReadLE<uint32_t>(data + 12);
-    const auto metadata_size = ReadLE<uint32_t>(data + 16);
-    const auto payload_size = ReadLE<uint32_t>(data + 20);
-    const auto checksum = ReadLE<uint64_t>(data + 24);
+    const auto version = read_le<uint32_t>(data + 8);
+    const auto architecture = read_le<uint32_t>(data + 12);
+    const auto metadata_size = read_le<uint32_t>(data + 16);
+    const auto payload_size = read_le<uint32_t>(data + 20);
+    const auto checksum = read_le<uint64_t>(data + 24);
 
     if (version != NET_FORMAT_VERSION)
         return {LoadStatus::invalid, std::format("unsupported net format version {}", version)};
@@ -271,7 +271,7 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
             "net size mismatch: header declares {} bytes, file has {}", expected_size, size)};
 
     const unsigned char * payload = data + NET_HEADER_SIZE + metadata_size;
-    if (NetChecksum(payload, payload_size) != checksum)
+    if (net_checksum(payload, payload_size) != checksum)
         return {LoadStatus::invalid, "net checksum mismatch"};
     for (size_t i = 32; i < NET_HEADER_SIZE; ++i)
         if (data[i] != 0)
@@ -279,113 +279,113 @@ NNUE::LoadResult LoadEnyoNetwork(const unsigned char * data, size_t size) {
     if (payload_size < NET_LAYOUT_SIZE)
         return {LoadStatus::invalid, std::format(
             "net payload is {} bytes, too small for the layout block", payload_size)};
-    const NetLayout layout = ReadLayout(payload);
-    if (!IsSupported(layout))
+    const NetLayout layout = read_layout(payload);
+    if (!is_supported(layout))
         return {LoadStatus::invalid, std::format(
             "unsupported layout {} (this build supports {})",
-            FormatLayout(layout), FormatSupportedLayouts())};
+            format_layout(layout), format_supported_layouts())};
 
     const auto king_inputs = layout.input_set == INPUT_SET_ENYO_HALFKA
-        ? NNUE::Stockfish::KingInputs::enyo_halfka
-        : NNUE::Stockfish::KingInputs::halfkav2_hm;
+        ? nnue::KingInputs::enyo_halfka
+        : nnue::KingInputs::halfkav2_hm;
     const auto bucket_scheme = layout.bucket_scheme == BUCKET_SCHEME_PHASE
-        ? NNUE::Stockfish::BucketScheme::phase
-        : NNUE::Stockfish::BucketScheme::piece_count;
-    auto model = std::make_unique<NNUE::Stockfish::Model>();
-    const auto loaded = model->LoadArchitecture26(
+        ? nnue::BucketScheme::phase
+        : nnue::BucketScheme::piece_count;
+    auto model = std::make_unique<nnue::Model>();
+    const auto loaded = model->load_architecture26(
         king_inputs, layout.hidden, layout.fc0_out, bucket_scheme,
         {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
     if (loaded.status != LoadStatus::loaded)
         return loaded;
 
-    loaded_metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE),
+    loaded_metadata = parse_metadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE),
                                      metadata_size});
     loaded_metadata.architecture = architecture;
-    NNUE::Stockfish::Activate(std::move(model));
+    nnue::activate(std::move(model));
     return loaded;
 }
 
-NNUE::LoadResult LoadEnyoNetwork(const char * path) {
+nnue::LoadResult load_enyo_network(const char * path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
-        return {NNUE::LoadStatus::invalid, "cannot open file"};
+        return {nnue::LoadStatus::invalid, "cannot open file"};
 
     std::array<unsigned char, sizeof(NET_MAGIC)> magic{};
     in.read(reinterpret_cast<char *>(magic.data()), magic.size());
     const auto got = static_cast<size_t>(in.gcount());
-    if (!HasMagic(magic.data(), got))
-        return NotRecognized(magic.data(), got);
+    if (!has_magic(magic.data(), got))
+        return not_recognized(magic.data(), got);
 
     in.clear();
     in.seekg(0, std::ios::end);
     const auto end = in.tellg();
     if (end < 0)
-        return {NNUE::LoadStatus::invalid, "cannot determine file size"};
+        return {nnue::LoadStatus::invalid, "cannot determine file size"};
     std::vector<unsigned char> bytes(static_cast<size_t>(end));
     in.seekg(0, std::ios::beg);
     in.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     if (in.gcount() != static_cast<std::streamsize>(bytes.size()))
-        return {NNUE::LoadStatus::invalid, "short read"};
-    return LoadEnyoNetwork(bytes.data(), bytes.size());
+        return {nnue::LoadStatus::invalid, "short read"};
+    return load_enyo_network(bytes.data(), bytes.size());
 }
 
-std::optional<NetMetadata> PeekNetMetadata(const unsigned char * data, size_t size) {
-    if (data == nullptr || size < NET_HEADER_SIZE || !HasMagic(data, size))
+std::optional<NetMetadata> peek_net_metadata(const unsigned char * data, size_t size) {
+    if (data == nullptr || size < NET_HEADER_SIZE || !has_magic(data, size))
         return std::nullopt;
     // Only a net this build can load is worth naming (the banner uses this).
-    const auto architecture = ReadLE<uint32_t>(data + 12);
-    if (ReadLE<uint32_t>(data + 8) != NET_FORMAT_VERSION
+    const auto architecture = read_le<uint32_t>(data + 12);
+    if (read_le<uint32_t>(data + 8) != NET_FORMAT_VERSION
         || architecture < OLDEST_ARCHITECTURE || architecture > ARCHITECTURE)
         return std::nullopt;
-    const auto metadata_size = ReadLE<uint32_t>(data + 16);
+    const auto metadata_size = read_le<uint32_t>(data + 16);
     if (metadata_size > size - NET_HEADER_SIZE)
         return std::nullopt;
-    auto metadata = ParseMetadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE), metadata_size});
+    auto metadata = parse_metadata({reinterpret_cast<const char *>(data + NET_HEADER_SIZE), metadata_size});
     metadata.architecture = architecture;
     return metadata;
 }
 
-std::optional<NetMetadata> PeekNetMetadata(const char * path) {
+std::optional<NetMetadata> peek_net_metadata(const char * path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
         return std::nullopt;
     std::array<unsigned char, 4096> head{};
     in.read(reinterpret_cast<char *>(head.data()), head.size());
-    return PeekNetMetadata(head.data(), static_cast<size_t>(in.gcount()));
+    return peek_net_metadata(head.data(), static_cast<size_t>(in.gcount()));
 }
 
-const NetMetadata & LoadedNetMetadata() {
+const NetMetadata & loaded_net_metadata() {
     return loaded_metadata;
 }
 
-} // namespace Network
+} // namespace nnue
 
-namespace NNUE::Stockfish {
+namespace nnue {
 
 namespace {
 
-template<typename Layers>
-bool ReadLayerStacks(Network::PayloadReader & in, Layers & layers) {
+template <typename Layers>
+bool read_layer_stacks(nnue::PayloadReader & in, Layers & layers) {
     using Layer = Layers::value_type;
     constexpr size_t rows_size = Layer::fc0_out * Layer::hidden;
     std::vector<int8_t> fc0_rows(rows_size);
     const std::span<const int8_t, rows_size> rows(fc0_rows.data(), rows_size);
     for (auto & layer : layers) {
-        if (!in.Raw(std::span{layer.fc0_biases}, "fc0 biases")
-            || !in.Raw(std::span{fc0_rows}, "fc0 weights")
-            || !in.Raw(std::span{layer.fc1_biases}, "fc1 biases")
-            || !in.Raw(std::span{layer.fc1_weights}, "fc1 weights")
-            || !in.Value(layer.fc2_bias, "fc2 bias")
-            || !in.Raw(std::span{layer.fc2_weights}, "fc2 weights"))
+        if (!in.raw(std::span{layer.fc0_biases}, "fc0 biases")
+            || !in.raw(std::span{fc0_rows}, "fc0 weights")
+            || !in.raw(std::span{layer.fc1_biases}, "fc1 biases")
+            || !in.raw(std::span{layer.fc1_weights}, "fc1 weights")
+            || !in.value(layer.fc2_bias, "fc2 bias")
+            || !in.raw(std::span{layer.fc2_weights}, "fc2 weights"))
             return false;
-        SetFc0Weights(layer, rows);
+        set_fc0_weights(layer, rows);
     }
     return true;
 }
 
 } // namespace
 
-LoadResult Model::LoadArchitecture26(
+LoadResult Model::load_architecture26(
     KingInputs king_inputs,
     size_t hidden,
     size_t fc0_out,
@@ -393,17 +393,17 @@ LoadResult Model::LoadArchitecture26(
     std::span<const unsigned char> weights)
 {
     const size_t halfka_rows = king_inputs == KingInputs::enyo_halfka
-        ? Enyo::HalfKa::dimensions
-        : HalfKAv2Hm::dimensions;
-    constexpr size_t threat_rows = FullThreats::dimensions;
-    static_assert(Network::HIDDEN_1024 == hidden_size
-        && Network::HIDDEN_1280 == hidden_size_1280
-        && Network::DEFAULT_LAYOUT.hidden == hidden_size
-        && Network::DEFAULT_LAYOUT.psqt_buckets == output_buckets
-        && Network::DEFAULT_LAYOUT.stacks == output_buckets
-        && Network::DEFAULT_LAYOUT.fc1_out == LayerStack::fc1_out
-        && Network::FC0_OUT_32 == LayerStack::fc0_out
-        && Network::FC0_OUT_64 == WideLayerStack::fc0_out);
+        ? enyo_halfka::dimensions
+        : halfka_v2_hm::dimensions;
+    constexpr size_t threat_rows = full_threats::dimensions;
+    static_assert(nnue::HIDDEN_1024 == hidden_size
+        && nnue::HIDDEN_1280 == hidden_size_1280
+        && nnue::DEFAULT_LAYOUT.hidden == hidden_size
+        && nnue::DEFAULT_LAYOUT.psqt_buckets == output_buckets
+        && nnue::DEFAULT_LAYOUT.stacks == output_buckets
+        && nnue::DEFAULT_LAYOUT.fc1_out == LayerStack::fc1_out
+        && nnue::FC0_OUT_32 == LayerStack::fc0_out
+        && nnue::FC0_OUT_64 == WideLayerStack::fc0_out);
 
     feature_variant_ = FeatureVariant::current;
     king_inputs_ = king_inputs;
@@ -414,13 +414,13 @@ LoadResult Model::LoadArchitecture26(
     threat_weights_.resize(threat_rows * hidden);
     threat_psqt_weights_.resize(threat_rows * output_buckets);
 
-    Network::PayloadReader in(weights);
+    nnue::PayloadReader in(weights);
     const auto invalid = [&in] { return LoadResult{LoadStatus::invalid, in.error()}; };
-    if (!in.Raw(std::span{biases_}.first(hidden), "feature biases")
-        || !in.Leb128(std::span{halfka_weights_}, "HalfKA weights")
-        || !in.Leb128(std::span{halfka_psqt_weights_}, "HalfKA PSQT weights")
-        || !in.Raw(std::span{threat_weights_}, "threat weights")
-        || !in.Leb128(std::span{threat_psqt_weights_}, "threat PSQT weights"))
+    if (!in.raw(std::span{biases_}.first(hidden), "feature biases")
+        || !in.leb128(std::span{halfka_weights_}, "HalfKA weights")
+        || !in.leb128(std::span{halfka_psqt_weights_}, "HalfKA PSQT weights")
+        || !in.raw(std::span{threat_weights_}, "threat weights")
+        || !in.leb128(std::span{threat_psqt_weights_}, "threat PSQT weights"))
         return invalid();
 
     const bool wide = fc0_out == WideLayerStack::fc0_out;
@@ -428,16 +428,16 @@ LoadResult Model::LoadArchitecture26(
     if (hidden == hidden_size_1280) {
         if (wide) {
             wide_layers_1280_.resize(output_buckets);
-            stacks_read = ReadLayerStacks(in, wide_layers_1280_);
+            stacks_read = read_layer_stacks(in, wide_layers_1280_);
         } else {
             layers_1280_.resize(output_buckets);
-            stacks_read = ReadLayerStacks(in, layers_1280_);
+            stacks_read = read_layer_stacks(in, layers_1280_);
         }
     } else if (wide) {
         wide_layers_.resize(output_buckets);
-        stacks_read = ReadLayerStacks(in, wide_layers_);
+        stacks_read = read_layer_stacks(in, wide_layers_);
     } else {
-        stacks_read = ReadLayerStacks(in, layers_);
+        stacks_read = read_layer_stacks(in, layers_);
     }
     if (!stacks_read)
         return invalid();
@@ -447,4 +447,4 @@ LoadResult Model::LoadArchitecture26(
     return {LoadStatus::loaded, {}};
 }
 
-} // namespace NNUE::Stockfish
+} // namespace nnue

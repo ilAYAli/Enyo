@@ -5,14 +5,14 @@
 
 #include <algorithm>
 
-namespace NNUE::Stockfish::PawnPairs {
+namespace nnue::pawn_pairs {
 namespace {
 
-constexpr int PawnId(enyo::Color color, int square) {
+constexpr int pawn_id(enyo::Color color, int square) {
     return 48 * static_cast<int>(color) + square - 8;
 }
 
-FeatureIndex MakeIndex(
+FeatureIndex make_index(
     enyo::Color perspective,
     enyo::Color color,
     int from,
@@ -24,10 +24,10 @@ FeatureIndex MakeIndex(
         ^ (56 * static_cast<int>(perspective));
     const int from_oriented = (from ^ 7) ^ orientation;
     const int to_oriented = (to ^ 7) ^ orientation;
-    const int id_a = PawnId(
+    const int id_a = pawn_id(
         static_cast<enyo::Color>(static_cast<int>(color) ^ static_cast<int>(perspective)),
         from_oriented);
-    const int id_b = PawnId(
+    const int id_b = pawn_id(
         static_cast<enyo::Color>(static_cast<int>(paired_color) ^ static_cast<int>(perspective)),
         to_oriented);
     const int hi = std::max(id_a, id_b);
@@ -35,7 +35,7 @@ FeatureIndex MakeIndex(
     return static_cast<FeatureIndex>(index_base + hi * (hi - 1) / 2 + lo);
 }
 
-uint64_t PawnPairMask(int square) {
+uint64_t pawn_pair_mask(int square) {
     const int file = square % 8;
     uint64_t mask = 0;
     for (int rank = 1; rank < 7; ++rank) {
@@ -49,7 +49,7 @@ uint64_t PawnPairMask(int square) {
     return mask;
 }
 
-std::array<ActiveFeatures, 2> FeaturesOf(uint64_t white, uint64_t black, const int (&king_square)[2]) {
+std::array<ActiveFeatures, 2> features_of(uint64_t white, uint64_t black, const int (&king_square)[2]) {
     std::array<ActiveFeatures, 2> features;
 
     for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
@@ -57,14 +57,14 @@ std::array<ActiveFeatures, 2> FeaturesOf(uint64_t white, uint64_t black, const i
         uint64_t first = white;
         while (first) {
             const int from = enyo::pop_lsb(first);
-            uint64_t partners = PawnPairMask(from) & first;
+            uint64_t partners = pawn_pair_mask(from) & first;
             while (partners)
-                active.push(MakeIndex(
+                active.push(make_index(
                     static_cast<enyo::Color>(perspective), enyo::white, from,
                     enyo::pop_lsb(partners), enyo::white, king_square[perspective]));
-            partners = PawnPairMask(from) & black;
+            partners = pawn_pair_mask(from) & black;
             while (partners)
-                active.push(MakeIndex(
+                active.push(make_index(
                     static_cast<enyo::Color>(perspective), enyo::white, from,
                     enyo::pop_lsb(partners), enyo::black, king_square[perspective]));
         }
@@ -72,9 +72,9 @@ std::array<ActiveFeatures, 2> FeaturesOf(uint64_t white, uint64_t black, const i
         uint64_t second = black;
         while (second) {
             const int from = enyo::pop_lsb(second);
-            uint64_t partners = PawnPairMask(from) & second;
+            uint64_t partners = pawn_pair_mask(from) & second;
             while (partners)
-                active.push(MakeIndex(
+                active.push(make_index(
                     static_cast<enyo::Color>(perspective), enyo::black, from,
                     enyo::pop_lsb(partners), enyo::black, king_square[perspective]));
         }
@@ -83,20 +83,20 @@ std::array<ActiveFeatures, 2> FeaturesOf(uint64_t white, uint64_t black, const i
     return features;
 }
 
-void KingSquares(const enyo::Board & board, int (&out)[2]) {
-    out[0] = ToStockfishSquare(enyo::lsb(board.pt_bb[enyo::white][enyo::king]));
-    out[1] = ToStockfishSquare(enyo::lsb(board.pt_bb[enyo::black][enyo::king]));
+void king_squares(const enyo::Board & board, int (&out)[2]) {
+    out[0] = to_nnue_square(enyo::lsb(board.pt_bb[enyo::white][enyo::king]));
+    out[1] = to_nnue_square(enyo::lsb(board.pt_bb[enyo::black][enyo::king]));
 }
 
 } // namespace
 
-std::array<ActiveFeatures, 2> GetActiveFeatures(const enyo::Board & board) {
+std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board) {
     int king_square[2];
-    KingSquares(board, king_square);
-    return FeaturesOf(board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn], king_square);
+    king_squares(board, king_square);
+    return features_of(board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn], king_square);
 }
 
-void AppendIncrementalDeltas(
+void append_incremental_deltas(
     const enyo::Board & board,
     enyo::Move move,
     enyo::PieceType captured_piece,
@@ -119,7 +119,7 @@ void AppendIncrementalDeltas(
         before[~mover] |= uint64_t{1} << captured_square;
 
     int king_square[2];
-    KingSquares(board, king_square);
+    king_squares(board, king_square);
 
     const uint64_t added[2] = {
         after[enyo::white] & ~before[enyo::white],
@@ -136,12 +136,12 @@ void AppendIncrementalDeltas(
             const uint64_t unchanged = (pawns[enyo::white] | pawns[enyo::black]) & ~changed;
             while (changed) {
                 const int from = enyo::pop_lsb(changed);
-                const uint64_t partners = PawnPairMask(from) & (unchanged | changed);
+                const uint64_t partners = pawn_pair_mask(from) & (unchanged | changed);
                 const auto color = (pawns[enyo::black] & (uint64_t{1} << from))
                     ? enyo::black : enyo::white;
                 const auto emit = [&](uint64_t pieces, enyo::Color paired_color) {
                     while (pieces) {
-                        const FeatureIndex index = MakeIndex(
+                        const FeatureIndex index = make_index(
                             static_cast<enyo::Color>(side), color, from,
                             enyo::pop_lsb(pieces), paired_color, king_square[side]);
                         if (is_added)
@@ -161,4 +161,4 @@ void AppendIncrementalDeltas(
     }
 }
 
-} // namespace NNUE::Stockfish::PawnPairs
+} // namespace nnue::pawn_pairs

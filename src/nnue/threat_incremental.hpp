@@ -7,8 +7,8 @@
 // difference is reported in `deltas`.
 //
 // Rules supplies the feature set's contract:
-//   static bool IsTarget(enyo::PieceType attacker, enyo::PieceType attacked);
-//   static FeatureIndex MakeIndex(enyo::Color, uint8_t attacker, int from,
+//   static bool is_target(enyo::PieceType attacker, enyo::PieceType attacked);
+//   static FeatureIndex make_index(enyo::Color, uint8_t attacker, int from,
 //                                 int to, uint8_t attacked, int king_square);
 //   static constexpr FeatureIndex dimensions;
 //   static constexpr bool pawn_push;  // a pawn "threatens" a pawn straight ahead
@@ -20,7 +20,7 @@
 #include "magic/magic.hpp"
 #include "precalc/knight_attacks.hpp"
 #include "precalc/pawn_attacks.hpp"
-#include "stockfish_types.hpp"
+#include "feature_types.hpp"
 #include "util.hpp"
 
 #include <algorithm>
@@ -30,7 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace NNUE::Stockfish::ThreatIncremental {
+namespace nnue::threat_incremental {
 
 struct PieceOnSquare {
     enyo::Color color = enyo::white;
@@ -39,9 +39,9 @@ struct PieceOnSquare {
     explicit operator bool() const { return type != enyo::no_piece_type; }
 };
 
-// RayBeyond()[from][through]: `through` and every square past it on the
+// ray_beyond()[from][through]: `through` and every square past it on the
 // line from `from` (empty when the squares are not aligned).
-inline const std::array<std::array<uint64_t, 64>, 64> & RayBeyond() {
+inline const std::array<std::array<uint64_t, 64>, 64> & ray_beyond() {
     static const auto table = [] {
         std::array<std::array<uint64_t, 64>, 64> rays{};
         for (int from = 0; from < 64; ++from) {
@@ -66,12 +66,12 @@ inline const std::array<std::array<uint64_t, 64>, 64> & RayBeyond() {
 }
 
 template <typename Rules>
-void UpdateThreatsIncrementally(
+void update_threats_incrementally(
     const enyo::Board & board,
     enyo::Move move,
     enyo::PieceType captured_piece,
     enyo::square_t captured_square,
-    const std::array<FullThreats::IncrementalDelta *, 2> deltas)
+    const std::array<full_threats::IncrementalDelta *, 2> deltas)
 {
     // The move is replayed as single-piece steps: each removal or placement
     // changes only the piece's own threats, the threats onto its square, and the
@@ -126,8 +126,8 @@ void UpdateThreatsIncrementally(
     }
 
     const std::array<int, 2> king_square = {
-        ToStockfishSquare(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::white][enyo::king]))),
-        ToStockfishSquare(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::black][enyo::king]))),
+        to_nnue_square(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::white][enyo::king]))),
+        to_nnue_square(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::black][enyo::king]))),
     };
 
     for (auto * delta : deltas) {
@@ -146,7 +146,7 @@ void UpdateThreatsIncrementally(
         for (int a = enyo::pawn; a <= int{enyo::king}; ++a)
             for (int t = enyo::pawn; t <= int{enyo::king}; ++t)
                 table[a][t] = a != enyo::king && t != enyo::king
-                    && Rules::IsTarget(static_cast<enyo::PieceType>(a), static_cast<enyo::PieceType>(t));
+                    && Rules::is_target(static_cast<enyo::PieceType>(a), static_cast<enyo::PieceType>(t));
         return table;
     }();
     const auto targets_of = [&](enyo::PieceType attacker) {
@@ -165,12 +165,12 @@ void UpdateThreatsIncrementally(
         if (attacker == enyo::king || target == enyo::king || target == enyo::no_piece_type)
             return;
         if (push ? !Rules::pawn_push || target != enyo::pawn
-                 : !Rules::IsTarget(attacker, target))
+                 : !Rules::is_target(attacker, target))
             return;
-        const uint8_t attacker_sf = ToStockfishPiece(attacker_color, attacker);
-        const uint8_t target_sf = ToStockfishPiece(target_color, target);
+        const uint8_t attacker_sf = to_nnue_piece(attacker_color, attacker);
+        const uint8_t target_sf = to_nnue_piece(target_color, target);
         for (int side = enyo::white; side <= enyo::black; ++side) {
-            const FeatureIndex index = Rules::MakeIndex(
+            const FeatureIndex index = Rules::make_index(
                 static_cast<enyo::Color>(side), attacker_sf, from ^ 7, to ^ 7,
                 target_sf, king_square[side]);
             if (index < Rules::dimensions)
@@ -265,7 +265,7 @@ void UpdateThreatsIncrementally(
     // `sq` is empty. `opening`: the ray opens (feature onto the blocker added).
     const auto ray_through = [&](enyo::square_t sq, const Lines & lines, bool opening) {
         const uint64_t occ = occupied();                 // `sq` currently empty
-        const auto & beyond = RayBeyond();
+        const auto & beyond = ray_beyond();
         const auto through = [&](uint64_t line, uint64_t sliders) {
             for (sliders &= line; sliders;) {
                 const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(sliders));
@@ -311,4 +311,4 @@ void UpdateThreatsIncrementally(
     // applying the two rows costs less than finding the pair.
 }
 
-} // namespace NNUE::Stockfish::ThreatIncremental
+} // namespace nnue::threat_incremental

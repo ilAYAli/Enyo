@@ -236,12 +236,12 @@ set(ENYO_CHESS_SOURCES
 set(ENYO_NNUE_MODEL_SOURCES
     src/nnue/enyo/enyo_halfka.cpp
     src/nnue/enyo/enyo_nn_loader.cpp
-    src/nnue/stockfish/halfka_v2_hm.cpp
-    src/nnue/stockfish/full_threats.cpp
-    src/nnue/stockfish/legacy_full_threats.cpp
-    src/nnue/stockfish/pawn_pairs.cpp
-    src/nnue/stockfish/stockfish_nnue_model.cpp
-    src/nnue/stockfish/stockfish_nnue.cpp
+    src/nnue/halfka_v2_hm.cpp
+    src/nnue/full_threats.cpp
+    src/nnue/legacy_full_threats.cpp
+    src/nnue/pawn_pairs.cpp
+    src/nnue/model.cpp
+    src/nnue/evaluator.cpp
 )
 
 set(ENYO_ENGINE_SOURCES
