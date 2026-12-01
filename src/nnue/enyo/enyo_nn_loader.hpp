@@ -23,8 +23,8 @@ inline constexpr size_t   NET_HEADER_SIZE = 40;
 // (FC0_OUT_*) and bucket_scheme (BUCKET_SCHEME_*); the other values are
 // reserved so a new variant is a contained change.
 struct NetLayout {
-    uint32_t input_set;      // 0 HalfKAv2_hm as Stockfish; 1 Enyo HalfKA 32 king buckets x 12 planes
-    uint32_t threats;        // 1 Stockfish FullThreats
+    uint32_t input_set;      // 0 HalfKAv2_hm as in .nnue nets; 1 Enyo HalfKA 32 king buckets x 12 planes
+    uint32_t threats;        // 1 FullThreats as in .nnue nets
     uint32_t hidden;         // accumulator width per perspective: 1024 or 1280
     uint32_t psqt_buckets;
     uint32_t stacks;
@@ -44,7 +44,7 @@ inline constexpr uint32_t  HIDDEN_1024 = 1024;
 inline constexpr uint32_t  HIDDEN_1280 = 1280;
 inline constexpr uint32_t  FC0_OUT_32 = 32;
 inline constexpr uint32_t  FC0_OUT_64 = 64;
-// (pieces - 1) / 4, as Stockfish.
+// (pieces - 1) / 4, as in .nnue nets.
 inline constexpr uint32_t  BUCKET_SCHEME_PIECE_COUNT = 0;
 // min(7, phase * 8 / 25) with phase = N + B + 2 R + 4 Q of both sides, at
 // most 24 (NNUE::Stockfish::BucketScheme::phase).

@@ -17,9 +17,9 @@ using namespace eventlog;
 
 namespace enyo {
 
-// A search score as UCI shows it: Enyo's centipawns converted to Stockfish's
-// normalised centipawns, where 100 means a 50% chance to win under SF19's
-// win-rate model at the material of `root`. Mate and tablebase scores pass
+// A search score as UCI shows it: Enyo's centipawns converted to normalised
+// centipawns, where 100 means a 50% chance to win under the win-rate model in
+// uci.cpp at the material of `root`. Mate and tablebase scores pass
 // through unchanged. Display only; the search keeps its own units.
 int uci_cp(int score, const Board & root);
 

@@ -52,7 +52,8 @@ struct Net {
 
     void refresh();
 
-    // Centipawns for the side to move; `optimism` as in Stockfish::Scale.
+    // Centipawns for the side to move; `optimism` biases the score toward the
+    // search's root score.
     int Evaluate(const enyo::Board & board, int optimism = 0);
 };
 

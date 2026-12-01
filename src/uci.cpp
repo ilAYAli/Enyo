@@ -51,15 +51,15 @@ int enyo::uci_cp(int score, const Board & root)
     const int material = count(pawn) + 3 * count(knight) + 3 * count(bishop)
         + 5 * count(rook) + 9 * count(queen);
     // The model is fitted for material 17..78 and anchored at 58; `a` is the
-    // score, in Stockfish internal units, of an even win/draw chance.
+    // score, in the net's internal units, of an even win/draw chance.
     const double m = std::clamp(material, 17, 78) / 58.0;
     constexpr std::array a_coefficients {-72.32565836, 185.93832038, -144.58862193, 416.44950446};
     double a = 0.0;
     for (const double coefficient : a_coefficients)
         a = a * m + coefficient;
-    // One Enyo centipawn is 2.08 Stockfish internal units.
-    constexpr double stockfish_units_per_cp = 2.08;
-    return static_cast<int>(std::lround(100.0 * score * stockfish_units_per_cp / a));
+    // One Enyo centipawn is 2.08 of the net's internal units.
+    constexpr double net_units_per_cp = 2.08;
+    return static_cast<int>(std::lround(100.0 * score * net_units_per_cp / a));
 }
 
 namespace {

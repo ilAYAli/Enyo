@@ -51,7 +51,7 @@ struct BasicLayerStack {
     std::array<int8_t, fc2_in> fc2_weights{};
 };
 
-// Every Stockfish net and the default architecture-26 layout.
+// Every .nnue net and the default architecture-26 layout.
 using LayerStack = BasicLayerStack<32>;
 // Architecture-26 fc0_out 64.
 using WideLayerStack = BasicLayerStack<64>;
@@ -67,7 +67,7 @@ void SetFc0Weights(
 
 // What picks the layer stack and the PSQT bucket of a position.
 enum class BucketScheme : uint8_t {
-    // (pieces - 1) / 4, kings and pawns counted: every Stockfish net,
+    // (pieces - 1) / 4, kings and pawns counted: every .nnue net,
     // architecture-26 bucket_scheme 0.
     piece_count,
     // Non-pawn material: phase = N + B + 2 R + 4 Q over both sides (24 at the
@@ -84,7 +84,7 @@ using FeatureDeltaList = FullThreats::IncrementalDelta;
 
 // The piece-square features of the HalfKA rows.
 enum class KingInputs : uint8_t {
-    halfkav2_hm,   // Stockfish HalfKAv2_hm: every .nnue, architecture-26 input_set 0
+    halfkav2_hm,   // HalfKAv2_hm: every .nnue, architecture-26 input_set 0
     enyo_halfka,   // Enyo HalfKA 32 king buckets x 12 planes: input_set 1
 };
 

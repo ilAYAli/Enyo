@@ -28,8 +28,8 @@
 //       "leb" is a u32 byte count, then one signed LEB128 varint per value (at
 //       most 3 bytes for i16, 5 for i32).
 //
-// Values, feature indexing and quantisation are those of the Stockfish
-// layer-stacks .nnue (HalfKAv2_hm + FullThreats, sfnnv15 layout), so an
+// Values, feature indexing and quantisation are those of the layer-stacks
+// .nnue format (HalfKAv2_hm + FullThreats, sfnnv15 layout), so an
 // input_set-0, fc0_out-32, bucket_scheme-0 net converts losslessly in both
 // directions. fc0_out 64 is the same network with a wider fc0 (passthrough
 // fc0[62] - fc0[63]); hidden 1280 a wider accumulator (the pairwise product

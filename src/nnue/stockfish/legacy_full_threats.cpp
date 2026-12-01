@@ -1,4 +1,4 @@
-// Legacy Stockfish FullThreats used by SFNNv15 networks before the pawn-pair
+// The FullThreats of SFNNv15 networks before the pawn-pair
 // feature contract was adopted.
 
 #include "legacy_full_threats.hpp"

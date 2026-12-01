@@ -37,7 +37,7 @@ public:
 
     void Prepare(const enyo::Board & board, size_t ply);
     int Evaluate(const enyo::Board & board, size_t ply, int optimism = 0);
-    // The net's PSQT and positional terms for the side to move, in Stockfish
+    // The net's PSQT and positional terms for the side to move, in the net's
     // internal units, before Evaluate's scaling (trainer parity checks and
     // the eval cache).
     std::array<int, 2> EvaluateTerms(const enyo::Board & board, size_t ply);

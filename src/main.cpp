@@ -28,7 +28,7 @@
 using namespace enyo;
 
 // ", using enyo-23.0.0-rc7 trained 22/11-26" for a native net, empty
-// otherwise (Stockfish nets carry no name). The trained date is stored as
+// otherwise (.nnue nets carry no name). The trained date is stored as
 // 2026-11-22T11:58Z.
 static std::string describe_native_net(const std::string & path)
 {
