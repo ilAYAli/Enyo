@@ -37,6 +37,7 @@
 #include "enyo_nn_loader.hpp"
 
 #include "enyo_halfka.hpp"
+#include "hugepages.hpp"
 #include "nnue/full_threats.hpp"
 #include "nnue/halfka_v2_hm.hpp"
 #include "nnue/evaluator.hpp"
@@ -369,9 +370,17 @@ LoadResult Model::load_enyo_payload(const NetLayout & layout, std::span<const un
     king_inputs_ = king_inputs;
     bucket_scheme_ = bucket_scheme;
     hidden_ = hidden;
-    halfka_weights_.resize(halfka_rows * hidden);
+    const size_t halfka_weight_count = halfka_rows * hidden;
+    halfka_weights_.reserve(halfka_weight_count);
+    enyo::request_huge_pages(
+        halfka_weights_.data(), halfka_weight_count * sizeof(halfka_weights_[0]));
+    halfka_weights_.resize(halfka_weight_count);
     halfka_psqt_weights_.resize(halfka_rows * output_buckets);
-    threat_weights_.resize(threat_rows * hidden);
+    const size_t threat_weight_count = threat_rows * hidden;
+    threat_weights_.reserve(threat_weight_count);
+    enyo::request_huge_pages(
+        threat_weights_.data(), threat_weight_count * sizeof(threat_weights_[0]));
+    threat_weights_.resize(threat_weight_count);
     threat_psqt_weights_.resize(threat_rows * output_buckets);
 
     nnue::PayloadReader in(weights);

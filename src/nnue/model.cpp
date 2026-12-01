@@ -3,6 +3,7 @@
 #include "model.hpp"
 
 #include "board.hpp"
+#include "hugepages.hpp"
 #include "nnue/binary_reader.hpp"
 #include "util.hpp"
 
@@ -639,8 +640,16 @@ LoadResult Model::load(const char * path) {
     if (!read_section_hash(reader, feature_hash, "feature transformer hash", error))
         return {LoadStatus::invalid, error};
 
-    halfka_weights_.resize(static_cast<size_t>(halfka_v2_hm::dimensions) * hidden_size);
-    threat_weights_.resize(threat_dimensions * hidden_size);
+    const size_t halfka_weight_count = static_cast<size_t>(halfka_v2_hm::dimensions) * hidden_size;
+    halfka_weights_.reserve(halfka_weight_count);
+    enyo::request_huge_pages(
+        halfka_weights_.data(), halfka_weight_count * sizeof(halfka_weights_[0]));
+    halfka_weights_.resize(halfka_weight_count);
+    const size_t threat_weight_count = threat_dimensions * hidden_size;
+    threat_weights_.reserve(threat_weight_count);
+    enyo::request_huge_pages(
+        threat_weights_.data(), threat_weight_count * sizeof(threat_weights_[0]));
+    threat_weights_.resize(threat_weight_count);
     halfka_psqt_weights_.resize(static_cast<size_t>(halfka_v2_hm::dimensions) * output_buckets);
     threat_psqt_weights_.resize(threat_dimensions * output_buckets);
 
