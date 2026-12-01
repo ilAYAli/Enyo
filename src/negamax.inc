@@ -305,6 +305,24 @@ inline uint64_t tt_key(const Board & b)
     return tt::position_key(b.hash, rule50_count(b));
 }
 
+// The TT key `move` leads to, before the move is made: prefetching it there
+// leaves the whole make-move for the cache line to arrive, where a prefetch
+// after the move left it waiting at the probe. Castling, en passant and
+// castling-right changes are not modelled; for them the line is unused.
+template <Color Us>
+inline uint64_t prefetch_key(const Board & b, Move move)
+{
+    const auto from = move.src_sq();
+    const auto to = move.dst_sq();
+    const PieceType piece = move.src_piece();
+    const PieceType captured = move.dst_piece();
+    uint64_t key = b.hash ^ b.zbrs.side_ ^ b.zbrs.psq_[Us][piece][from] ^ b.zbrs.psq_[Us][piece][to];
+    if (captured != no_piece_type)
+        key ^= b.zbrs.psq_[~Us][captured][to];
+    const int rule50 = captured != no_piece_type || piece == pawn ? 0 : rule50_count(b) + 1;
+    return tt::position_key(key, rule50);
+}
+
 // Plies since the last null move (or since the first stored position),
 // capped at `limit`, without walking the whole game.
 inline int plies_from_null(const Board & b, int limit)
@@ -1147,6 +1165,7 @@ inline bool is_shuffling(Move move, Stack * ss, const Board & b)
 template <Color Us>
 inline void do_move(Context & c, Move move, Stack * ss)
 {
+    tt::ttable.prefetch(prefetch_key<Us>(c.b, move));
     const bool capture = is_tactical(move);
     ++c.w.si.nodes;
     (ss + 1)->keys = keys_after<Us>(ss->keys, c.b, move);
