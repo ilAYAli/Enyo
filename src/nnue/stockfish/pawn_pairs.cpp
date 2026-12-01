@@ -108,7 +108,9 @@ void AppendIncrementalDeltas(
     if (!pawn_moved && captured_piece != enyo::pawn)
         return;
 
-    uint64_t before[2] = {board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn]};
+    const uint64_t after[2] = {
+        board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn]};
+    uint64_t before[2] = {after[enyo::white], after[enyo::black]};
     if (pawn_moved) {
         before[mover] &= ~(uint64_t{1} << move.dst_sq());
         before[mover] |= uint64_t{1} << move.src_sq();
@@ -118,20 +120,44 @@ void AppendIncrementalDeltas(
 
     int king_square[2];
     KingSquares(board, king_square);
-    const auto old_features = FeaturesOf(before[enyo::white], before[enyo::black], king_square);
-    const auto new_features = GetActiveFeatures(board);
+
+    const uint64_t added[2] = {
+        after[enyo::white] & ~before[enyo::white],
+        after[enyo::black] & ~before[enyo::black]};
+    const uint64_t removed[2] = {
+        before[enyo::white] & ~after[enyo::white],
+        before[enyo::black] & ~after[enyo::black]};
+
     for (int side = enyo::white; side <= enyo::black; ++side) {
-        const auto & was = old_features[side];
-        const auto & now = new_features[side];
-        size_t i = 0, j = 0;
-        while (i < was.size || j < now.size) {
-            if (j == now.size || (i < was.size && was.values[i] < now.values[j]))
-                deltas[side]->remove(was.values[i++]);
-            else if (i == was.size || now.values[j] < was.values[i])
-                deltas[side]->add(now.values[j++]);
-            else
-                ++i, ++j;
-        }
+        const auto generate = [&](uint64_t changed_white, uint64_t changed_black,
+                                  const uint64_t * pawns, DeltaList<256> & out,
+                                  bool is_added) {
+            uint64_t changed = changed_white | changed_black;
+            const uint64_t unchanged = (pawns[enyo::white] | pawns[enyo::black]) & ~changed;
+            while (changed) {
+                const int from = enyo::pop_lsb(changed);
+                const uint64_t partners = PawnPairMask(from) & (unchanged | changed);
+                const auto color = (pawns[enyo::black] & (uint64_t{1} << from))
+                    ? enyo::black : enyo::white;
+                const auto emit = [&](uint64_t pieces, enyo::Color paired_color) {
+                    while (pieces) {
+                        const FeatureIndex index = MakeIndex(
+                            static_cast<enyo::Color>(side), color, from,
+                            enyo::pop_lsb(pieces), paired_color, king_square[side]);
+                        if (is_added)
+                            out.add(index);
+                        else
+                            out.remove(index);
+                    }
+                };
+                emit(pawns[enyo::black] & partners, enyo::black);
+                emit(pawns[enyo::white] & partners, enyo::white);
+            }
+        };
+
+        generate(added[enyo::white], added[enyo::black], after, *deltas[side], true);
+        generate(removed[enyo::white], removed[enyo::black], before,
+                 *deltas[side], false);
     }
 }
 
