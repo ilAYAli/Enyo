@@ -1321,7 +1321,7 @@ TEST(search, repeated_check_root_keeps_legal_previous_bestmove) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
-// --- Native network (format 1, architecture 26) ------------------------------
+// --- Native network (format 3) ----------------------------------------------
 // Native nets load into the same model as .nnue nets, so the incremental
 // audits below cover both.
 
@@ -1347,7 +1347,7 @@ struct RestoreDefaultNet {
     ~RestoreDefaultNet() { load_default_net(); }
 };
 
-// Format-1 container tests run on an in-memory copy of the embedded net.
+// Container tests run on an in-memory copy of the embedded net.
 std::vector<unsigned char> embedded_net_bytes() {
     const auto * data = nnue::embedded_network_data();
     return {data, data + nnue::embedded_network_size()};
@@ -1368,28 +1368,15 @@ size_t payload_offset(const std::vector<unsigned char> & net) {
     return nnue::NET_HEADER_SIZE + read_u32(net, 16);
 }
 
-// Test blobs: the container with the layout the model is loaded with in a
-// block in front of the payload, so the twin tests below can build nets of
-// layouts no architecture number stands for and load them through the model
-// directly. The real container (the network_loader tests) has no such block.
-constexpr size_t layout_block = 8 * sizeof(uint32_t);
-
-std::vector<unsigned char> blob_of(const std::vector<unsigned char> & net) {
-    const nnue::NetLayout * layout = nnue::layout_of(read_u32(net, 12));
-    EXPECT_NE(layout, nullptr);
-    const size_t payload = payload_offset(net);
-    std::vector<unsigned char> blob(net.begin(), net.begin() + static_cast<std::ptrdiff_t>(payload));
-    blob.resize(payload + layout_block);
-    std::memcpy(blob.data() + payload, layout, layout_block);
-    blob.insert(blob.end(), net.begin() + static_cast<std::ptrdiff_t>(payload), net.end());
-    return blob;
-}
+// Test blobs: nets the twin tests below build and load through the model
+// directly, without resealing the header.
+constexpr size_t layout_block = nnue::NET_LAYOUT_SIZE;
 
 std::vector<unsigned char> embedded_blob() {
-    return blob_of(embedded_net_bytes());
+    return embedded_net_bytes();
 }
 
-// A field of a blob's layout block (input_set, threats, hidden, psqt_buckets,
+// A field of a net's layout block (input_set, threats, hidden, psqt_buckets,
 // stacks, fc0_out, fc1_out, bucket_scheme).
 uint32_t layout_field(const std::vector<unsigned char> & blob, size_t index) {
     return read_u32(blob, payload_offset(blob) + 4 * index);
@@ -1431,7 +1418,6 @@ TEST(network_loader, embedded_default_loads) {
     const RestoreDefaultNet restore;
     const auto bytes = embedded_net_bytes();
     EXPECT_EQ(read_u32(bytes, 8), nnue::NET_FORMAT_VERSION);
-    EXPECT_NE(nnue::layout_of(read_u32(bytes, 12)), nullptr);
     const auto generation = nnue::generation();
     const auto loaded = load_net_bytes(bytes);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1459,30 +1445,16 @@ TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
     EXPECT_EQ(peeked->name, "test-net");
 }
 
-// The number in the header is the whole description of the network: only the
-// numbers in ARCHITECTURES load, and the header's number is reported.
-TEST(network_loader, loads_only_the_architectures_of_the_table) {
+// The architecture number is a label: any number loads and is reported.
+TEST(network_loader, reports_the_architecture_number_of_the_header) {
     const RestoreDefaultNet restore;
-    const auto good = embedded_net_bytes();
-    const nnue::NetLayout * embedded = nnue::layout_of(read_u32(good, 12));
-    ASSERT_NE(embedded, nullptr);
-    std::string supported;
-    for (const nnue::Architecture & a : nnue::ARCHITECTURES)
-        supported += std::format("{}{}", supported.empty() ? "" : ", ", a.number);
-    for (uint32_t architecture = 20; architecture <= 40; ++architecture) {
-        auto bytes = good;
+    auto bytes = embedded_net_bytes();
+    for (const uint32_t architecture : {0u, 29u, 1234u}) {
         patch_u32(bytes, 12, architecture);
         const auto result = load_net_bytes(bytes);
-        const nnue::NetLayout * layout = nnue::layout_of(architecture);
-        if (!layout) {
-            EXPECT_EQ(result.status, nnue::LoadStatus::invalid) << architecture;
-            EXPECT_EQ(result.error, std::format("net architecture {} is not supported (this build loads {})",
-                                                architecture, supported));
-            EXPECT_FALSE(nnue::peek_net_metadata(bytes.data(), bytes.size()));
-        } else if (std::memcmp(layout, embedded, sizeof(*layout)) == 0) {
-            ASSERT_EQ(result.status, nnue::LoadStatus::loaded) << architecture << ": " << result.error;
-            EXPECT_EQ(nnue::loaded_net_metadata().architecture, architecture);
-        }
+        ASSERT_EQ(result.status, nnue::LoadStatus::loaded) << architecture << ": " << result.error;
+        EXPECT_EQ(nnue::loaded_net_metadata().architecture, architecture);
+        EXPECT_EQ(nnue::peek_net_metadata(bytes.data(), bytes.size())->architecture, architecture);
     }
 }
 
@@ -1491,8 +1463,6 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     const auto good = embedded_net_bytes();
     ASSERT_EQ(load_net_bytes(good).status, nnue::LoadStatus::loaded);
     const auto generation = nnue::generation();
-    const nnue::NetLayout * layout = nnue::layout_of(read_u32(good, 12));
-    ASSERT_NE(layout, nullptr);
 
     const auto expect_invalid = [&](const std::vector<unsigned char> & bytes, std::string_view error) {
         const auto result = load_net_bytes(bytes);
@@ -1503,12 +1473,14 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     };
 
     auto bytes = good;
-    for (const uint32_t version : {1u, 3u}) {
+    for (const uint32_t version : {1u, 2u}) {
         bytes = good;
         patch_u32(bytes, 8, version);
-        expect_invalid(bytes, std::format("unsupported net format version {} (this build reads {})",
-                                          version, nnue::NET_FORMAT_VERSION));
+        expect_invalid(bytes, std::format("old Enyo net container (format {}); convert it to format 3", version));
     }
+    bytes = good;
+    patch_u32(bytes, 8, 4);
+    expect_invalid(bytes, "unsupported net format version 4 (this build reads 3)");
 
     bytes = good;
     bytes[bytes.size() / 2] ^= 0x40;
@@ -1531,7 +1503,25 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
 
     bytes.assign(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(payload + 16));
     reseal(bytes);
+    expect_invalid(bytes, "net payload is 16 bytes, too small for the layout block");
+
+    bytes.assign(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(payload + layout_block + 16));
+    reseal(bytes);
     expect_invalid(bytes, "net payload is truncated in feature biases");
+
+    // Each field outside what the model runs is named with the whole layout.
+    const std::string loadable = "input_set 0|1 threats 1 hidden 1024|1280 psqt_buckets 8 stacks 8 "
+                                 "fc0_out 32|64 fc1_out 32 bucket_scheme 0|1";
+    for (const auto & [field, value] : {std::pair{0, 2u}, {1, 0u}, {2, 2048u}, {3, 4u}, {4, 4u},
+                                        {5, 48u}, {6, 16u}, {7, 2u}}) {
+        bytes = good;
+        patch_u32(bytes, payload + 4 * static_cast<size_t>(field), value);
+        reseal(bytes);
+        const auto result = load_net_bytes(bytes);
+        EXPECT_EQ(result.status, nnue::LoadStatus::invalid) << field;
+        EXPECT_TRUE(result.error.starts_with("unsupported net layout ")) << result.error;
+        EXPECT_TRUE(result.error.ends_with("(this build loads " + loadable + ")")) << result.error;
+    }
 
     bytes = good;
     bytes.pop_back();
@@ -1543,8 +1533,8 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     reseal(bytes);
     expect_invalid(bytes, "net payload has 1 bytes after the last layer stack");
 
-    // The HalfKA weights follow the int16 biases.
-    const size_t leb = payload + 2 * layout->hidden;
+    // The HalfKA weights follow the layout block and the int16 biases.
+    const size_t leb = payload + layout_block + 2 * hidden_of(good);
     const uint32_t leb_size = read_u32(good, leb);
 
     bytes = good;
@@ -1577,7 +1567,7 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     std::memcpy(bytes.data(), "ENYONN8", 8);
     auto result = load_net_bytes(bytes);
     EXPECT_EQ(result.status, nnue::LoadStatus::not_recognized);
-    EXPECT_EQ(result.error, "old Enyo net container; convert it to format 2");
+    EXPECT_EQ(result.error, "old Enyo net container; convert it to format 3");
 
     bytes = good;
     bytes[0] = 'X';
@@ -2205,15 +2195,12 @@ TEST(native_net, trained_enyo_halfka_net_incremental_matches_refresh) {
 }
 
 // A net that is input_set 1 on disk must not load as input_set 0, and the
-// reverse: the HalfKA row counts differ, so the payload cannot fit.
-// A file says only its architecture number, so a payload of another layout
-// under that number must fail the size checks instead of loading as garbage.
+// reverse: the HalfKA row counts differ, so the payload cannot fit a layout
+// block that says otherwise.
 TEST(network_loader, payload_of_another_layout_is_rejected) {
     const RestoreDefaultNet restore;
-    const auto & twin = enyo_halfka_twin_of_default();
-    const size_t payload = payload_offset(twin);
-    std::vector<unsigned char> net(twin.begin(), twin.begin() + static_cast<std::ptrdiff_t>(payload));
-    net.insert(net.end(), twin.begin() + static_cast<std::ptrdiff_t>(payload + layout_block), twin.end());
+    auto net = enyo_halfka_twin_of_default();
+    patch_u32(net, payload_offset(net), nnue::INPUT_SET_HALFKAV2_HM);
     reseal(net);
     const auto generation = nnue::generation();
     EXPECT_EQ(load_net_bytes(net).status, nnue::LoadStatus::invalid);

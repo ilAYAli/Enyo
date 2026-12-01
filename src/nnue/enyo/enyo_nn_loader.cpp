@@ -1,16 +1,20 @@
-// Format-2 net container (all little-endian):
+// Format-3 net container (all little-endian):
 //
 //   0   char[8] "ENYONNUE"
-//   8   u32 format_version = 2
-//   12  u32 architecture: the lineage number; ARCHITECTURES says which
-//           network it is, the file says nothing more about it
+//   8   u32 format_version = 3
+//   12  u32 architecture: the trainer's architecture.json number, a label
+//           only; the layout block says what the network is
 //   16  u32 metadata_size
 //   20  u32 payload_size
 //   24  u64 FNV-1a-64 of the payload over 8-byte little-endian words, then
 //           any tail bytes one at a time
 //   32  u8[8] reserved, zero
 //   40  metadata: "key=value\n" lines (name, trained; unknown keys ignored)
-//   ..  payload, nothing after it. With the architecture's layout, F = 22528
+//   ..  payload, nothing after it:
+//           layout block    u32 each: input_set, threats, hidden, psqt_buckets,
+//                           stacks, fc0_out, fc1_out, bucket_scheme
+//                           (NetLayout; architecture.json defines it)
+//       then with that layout, F = 22528
 //       HalfKAv2_hm features (input_set 0) or 24576 Enyo HalfKA features
 //       (input_set 1, see enyo_halfka.hpp), T = 59808 FullThreats features,
 //       H = hidden, P = psqt_buckets:
@@ -75,30 +79,38 @@ constexpr bool loadable(const NetLayout & l) {
         && (l.bucket_scheme == BUCKET_SCHEME_PIECE_COUNT || l.bucket_scheme == BUCKET_SCHEME_PHASE);
 }
 
-constexpr bool table_is_valid() {
-    for (size_t i = 0; i < ARCHITECTURES.size(); ++i) {
-        if (!loadable(ARCHITECTURES[i].layout))
-            return false;
-        for (size_t j = 0; j < i; ++j)
-            if (ARCHITECTURES[j].number == ARCHITECTURES[i].number)
-                return false;
-    }
-    return true;
-}
-static_assert(table_is_valid(), "every ARCHITECTURES entry must be a distinct layout the model loads");
-
-std::string supported_architectures() {
-    std::string text;
-    for (const Architecture & a : ARCHITECTURES)
-        text += std::format("{}{}", text.empty() ? "" : ", ", a.number);
-    return text;
-}
-
 template <typename T>
 T read_le(const unsigned char * p) {
     T value;
     std::memcpy(&value, p, sizeof(value));
     return value;
+}
+
+NetLayout read_layout(const unsigned char * p) {
+    NetLayout layout;
+    uint32_t * fields[] = {&layout.input_set, &layout.threats, &layout.hidden,
+        &layout.psqt_buckets, &layout.stacks, &layout.fc0_out, &layout.fc1_out,
+        &layout.bucket_scheme};
+    static_assert(sizeof(fields) / sizeof(fields[0]) * sizeof(uint32_t) == NET_LAYOUT_SIZE);
+    for (uint32_t * field : fields) {
+        *field = read_le<uint32_t>(p);
+        p += sizeof(uint32_t);
+    }
+    return layout;
+}
+
+std::string format_layout(const NetLayout & l) {
+    return std::format("input_set {} threats {} hidden {} psqt_buckets {} stacks {} fc0_out {} "
+                       "fc1_out {} bucket_scheme {}", l.input_set, l.threats, l.hidden,
+                       l.psqt_buckets, l.stacks, l.fc0_out, l.fc1_out, l.bucket_scheme);
+}
+
+std::string loadable_layouts() {
+    return std::format("input_set {}|{} threats 1 hidden {}|{} psqt_buckets {} stacks {} "
+                       "fc0_out {}|{} fc1_out {} bucket_scheme {}|{}",
+                       INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA, hidden_size, hidden_size_1280,
+                       output_buckets, output_buckets, LayerStack::fc0_out, WideLayerStack::fc0_out,
+                       LayerStack::fc1_out, BUCKET_SCHEME_PIECE_COUNT, BUCKET_SCHEME_PHASE);
 }
 
 bool has_magic(const unsigned char * data, size_t size) {
@@ -111,7 +123,7 @@ nnue::LoadResult not_recognized(const unsigned char * data, size_t size) {
     constexpr std::string_view legacy = "ENYONN";
     if (size >= legacy.size() && std::memcmp(data, legacy.data(), legacy.size()) == 0)
         return {nnue::LoadStatus::not_recognized,
-                "old Enyo net container; convert it to format 2"};
+                "old Enyo net container; convert it to format 3"};
     return {nnue::LoadStatus::not_recognized, {}};
 }
 
@@ -209,13 +221,6 @@ private:
 
 } // namespace
 
-const NetLayout * layout_of(uint32_t architecture) {
-    for (const Architecture & a : ARCHITECTURES)
-        if (a.number == architecture)
-            return &a.layout;
-    return nullptr;
-}
-
 uint64_t net_checksum(const unsigned char * data, size_t size) {
     constexpr uint64_t prime = 0x100000001b3ULL;
     uint64_t h = 0xcbf29ce484222325ULL;
@@ -241,14 +246,12 @@ nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size) {
     const auto payload_size = read_le<uint32_t>(data + 20);
     const auto checksum = read_le<uint64_t>(data + 24);
 
+    if (version == 1 || version == 2)
+        return {LoadStatus::invalid, std::format(
+            "old Enyo net container (format {}); convert it to format 3", version)};
     if (version != NET_FORMAT_VERSION)
         return {LoadStatus::invalid, std::format(
             "unsupported net format version {} (this build reads {})", version, NET_FORMAT_VERSION)};
-    const NetLayout * layout = layout_of(architecture);
-    if (!layout)
-        return {LoadStatus::invalid, std::format(
-            "net architecture {} is not supported (this build loads {})", architecture,
-            supported_architectures())};
     const uint64_t expected_size = uint64_t{NET_HEADER_SIZE} + metadata_size + payload_size;
     if (expected_size != size)
         return {LoadStatus::invalid, std::format(
@@ -260,8 +263,17 @@ nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size) {
     for (size_t i = 32; i < NET_HEADER_SIZE; ++i)
         if (data[i] != 0)
             return {LoadStatus::invalid, "net header reserved bytes are not zero"};
+    if (payload_size < NET_LAYOUT_SIZE)
+        return {LoadStatus::invalid, std::format(
+            "net payload is {} bytes, too small for the layout block", payload_size)};
+    const NetLayout layout = read_layout(payload);
+    if (!loadable(layout))
+        return {LoadStatus::invalid, std::format(
+            "unsupported net layout {} (this build loads {})", format_layout(layout),
+            loadable_layouts())};
     auto model = std::make_unique<nnue::Model>();
-    const auto loaded = model->load_enyo_payload(*layout, {payload, payload_size});
+    const auto loaded = model->load_enyo_payload(
+        layout, {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
     if (loaded.status != LoadStatus::loaded)
         return loaded;
 
@@ -299,9 +311,9 @@ nnue::LoadResult load_enyo_network(const char * path) {
 std::optional<NetMetadata> peek_net_metadata(const unsigned char * data, size_t size) {
     if (data == nullptr || size < NET_HEADER_SIZE || !has_magic(data, size))
         return std::nullopt;
-    // Only a net this build can load is worth naming (the banner uses this).
+    // Only a net of this format is worth naming (the banner uses this).
     const auto architecture = read_le<uint32_t>(data + 12);
-    if (read_le<uint32_t>(data + 8) != NET_FORMAT_VERSION || !layout_of(architecture))
+    if (read_le<uint32_t>(data + 8) != NET_FORMAT_VERSION)
         return std::nullopt;
     const auto metadata_size = read_le<uint32_t>(data + 16);
     if (metadata_size > size - NET_HEADER_SIZE)

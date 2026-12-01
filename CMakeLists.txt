@@ -177,11 +177,8 @@ endif()
 
 #---[ NNUE network ]-----------------------------------------------------------
 # The embedded default is the strongest Enyo net, which every host links as
-# ~/assets/nets/reference.nn. It must be a format-2 Enyo net ("ENYONNUE"
-# magic) of an architecture this build loads; catch anything else here rather
-# than at engine startup.
-# The numbers of ARCHITECTURES in src/nnue/enyo/enyo_nn_loader.hpp.
-set(ENYO_NET_ARCHITECTURES 29)
+# ~/assets/nets/reference.nn. It must be a format-3 Enyo net ("ENYONNUE"
+# magic); catch anything else here rather than at engine startup.
 set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.nn" CACHE FILEPATH "Net embedded as the default")
 if(NOT EXISTS "${ENYO_EVAL_NET}")
     message(FATAL_ERROR "no default net: ${ENYO_EVAL_NET} does not exist (set ENYO_EVAL_NET)")
@@ -192,15 +189,8 @@ if(NOT ENYO_EVAL_MAGIC STREQUAL "454e594f4e4e5545")
     message(FATAL_ERROR "${ENYO_EVAL_FILE} is not an Enyo net (magic ${ENYO_EVAL_MAGIC})")
 endif()
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_VERSION OFFSET 8 LIMIT 4 HEX)
-if(NOT ENYO_EVAL_VERSION STREQUAL "02000000")
-    message(FATAL_ERROR "${ENYO_EVAL_FILE} is not a format-2 Enyo net (version bytes ${ENYO_EVAL_VERSION})")
-endif()
-file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_ARCH_HEX OFFSET 12 LIMIT 4 HEX)
-string(SUBSTRING "${ENYO_EVAL_ARCH_HEX}" 0 2 ENYO_EVAL_ARCH_LOW)
-math(EXPR ENYO_EVAL_ARCH "0x${ENYO_EVAL_ARCH_LOW}")
-if(NOT ENYO_EVAL_ARCH_HEX MATCHES "^[0-9a-f][0-9a-f]000000$" OR NOT ENYO_EVAL_ARCH IN_LIST ENYO_NET_ARCHITECTURES)
-    message(FATAL_ERROR "${ENYO_EVAL_FILE} is architecture ${ENYO_EVAL_ARCH} (bytes ${ENYO_EVAL_ARCH_HEX}); "
-        "this build loads ${ENYO_NET_ARCHITECTURES}")
+if(NOT ENYO_EVAL_VERSION STREQUAL "03000000")
+    message(FATAL_ERROR "${ENYO_EVAL_FILE} is not a format-3 Enyo net (version bytes ${ENYO_EVAL_VERSION})")
 endif()
 message(STATUS "Default net: ${ENYO_EVAL_FILE}")
 # Repointing the link re-runs configure, which embeds the new target.
