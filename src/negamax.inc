@@ -1612,6 +1612,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
 
     value = best_value;
     int move_count = 0;
+    const int us_non_pawn_material = !root_node && !bare_king ? non_pawn_material(b, Us) : 0;
 
     while ((move = mp.next_move())) {
         if (move == excluded_move)
@@ -1644,7 +1645,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         if (ss->tt_pv)
             r += 929;
 
-        if (!root_node && non_pawn_material(b, Us) && !is_loss(best_value) && !bare_king) {
+        if (us_non_pawn_material && !is_loss(best_value)) {
             if (move_count >= (3 + depth * depth) / (2 - improving))
                 mp.skip_quiet_moves();
 
@@ -1664,7 +1665,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
 
                 // SEE based pruning for captures and checks.
                 const int margin = params::see_cap_mult * depth + capt_hist * params::see_cap_hist / 1024;
-                if ((alpha >= Value::draw || non_pawn_material(b, Us) != PieceValueInternal[move.src_piece()])
+                if ((alpha >= Value::draw || us_non_pawn_material != PieceValueInternal[move.src_piece()])
                     && !see_ge<Us>(b, ni, move, -from_internal(margin)))
                     continue;
             } else if (!ss->follow_pv || !pv_node) {
