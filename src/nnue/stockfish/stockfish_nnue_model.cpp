@@ -800,39 +800,77 @@ void Model::ApplyDeltas(
     // changed row is folded in, instead of a read-modify-write of the whole
     // accumulator per row.
     const int16_t * source = parent ? parent->values.data() : biases_.data();
-    for (size_t i = 0; i < Hidden; i += Simd::tile) {
-        Simd::Vec v[Simd::tile_regs];
-        for (size_t k = 0; k < Simd::tile_regs; ++k)
-            v[k] = Simd::Load(source + i + Simd::lanes * k);
+    const auto apply_tiles = [&](const auto & apply_halfka) {
+        for (size_t i = 0; i < Hidden; i += Simd::tile) {
+            Simd::Vec v[Simd::tile_regs];
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                v[k] = Simd::Load(source + i + Simd::lanes * k);
+            apply_halfka(v, i);
+            for (const FeatureIndex index : threats.added) {
+                const int8_t * row =
+                    threat_weights_.data() + size_t{index} * Hidden + i;
+                for (size_t k = 0; k < Simd::tile_regs; ++k)
+                    v[k] = Simd::Add(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+            }
+            for (const FeatureIndex index : threats.removed) {
+                const int8_t * row =
+                    threat_weights_.data() + size_t{index} * Hidden + i;
+                for (size_t k = 0; k < Simd::tile_regs; ++k)
+                    v[k] = Simd::Sub(v[k], Simd::LoadWiden(row + Simd::lanes * k));
+            }
+            for (size_t k = 0; k < Simd::tile_regs; ++k)
+                Simd::Store(result.values.data() + i + Simd::lanes * k, v[k]);
+        }
+    };
+    const auto apply_fixed = [&]<size_t Added, size_t Removed>() {
+        const int16_t * added0 =
+            halfka_weights_.data() + size_t{halfka.added[0]} * Hidden;
+        const int16_t * removed0 =
+            halfka_weights_.data() + size_t{halfka.removed[0]} * Hidden;
+        const int16_t * added1 = nullptr;
+        const int16_t * removed1 = nullptr;
+        if constexpr (Added == 2)
+            added1 = halfka_weights_.data() + size_t{halfka.added[1]} * Hidden;
+        if constexpr (Removed == 2)
+            removed1 = halfka_weights_.data() + size_t{halfka.removed[1]} * Hidden;
 
-        for (const FeatureIndex index : halfka.added) {
-            const int16_t * row =
-                halfka_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Add(v[k], Simd::Load(row + Simd::lanes * k));
-        }
-        for (const FeatureIndex index : halfka.removed) {
-            const int16_t * row =
-                halfka_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Sub(v[k], Simd::Load(row + Simd::lanes * k));
-        }
-        for (const FeatureIndex index : threats.added) {
-            const int8_t * row =
-                threat_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Add(v[k], Simd::LoadWiden(row + Simd::lanes * k));
-        }
-        for (const FeatureIndex index : threats.removed) {
-            const int8_t * row =
-                threat_weights_.data() + size_t{index} * Hidden + i;
-            for (size_t k = 0; k < Simd::tile_regs; ++k)
-                v[k] = Simd::Sub(v[k], Simd::LoadWiden(row + Simd::lanes * k));
-        }
-
-        for (size_t k = 0; k < Simd::tile_regs; ++k)
-            Simd::Store(result.values.data() + i + Simd::lanes * k, v[k]);
-    }
+        apply_tiles([&](auto & v, size_t i) {
+            for (size_t k = 0; k < Simd::tile_regs; ++k) {
+                v[k] = Simd::Add(v[k], Simd::Load(added0 + i + Simd::lanes * k));
+                if constexpr (Added == 2)
+                    v[k] = Simd::Add(v[k], Simd::Load(added1 + i + Simd::lanes * k));
+                v[k] = Simd::Sub(v[k], Simd::Load(removed0 + i + Simd::lanes * k));
+                if constexpr (Removed == 2)
+                    v[k] = Simd::Sub(v[k], Simd::Load(removed1 + i + Simd::lanes * k));
+            }
+        });
+    };
+    const auto apply_dynamic = [&]() {
+        apply_tiles([&](auto & v, size_t i) {
+            for (const FeatureIndex index : halfka.added) {
+                const int16_t * row =
+                    halfka_weights_.data() + size_t{index} * Hidden + i;
+                for (size_t k = 0; k < Simd::tile_regs; ++k)
+                    v[k] = Simd::Add(v[k], Simd::Load(row + Simd::lanes * k));
+            }
+            for (const FeatureIndex index : halfka.removed) {
+                const int16_t * row =
+                    halfka_weights_.data() + size_t{index} * Hidden + i;
+                for (size_t k = 0; k < Simd::tile_regs; ++k)
+                    v[k] = Simd::Sub(v[k], Simd::Load(row + Simd::lanes * k));
+            }
+        });
+    };
+    if (halfka.added.size() == 1 && halfka.removed.size() == 1)
+        apply_fixed.template operator()<1, 1>();
+    else if (halfka.added.size() == 1 && halfka.removed.size() == 2)
+        apply_fixed.template operator()<1, 2>();
+    else if (halfka.added.size() == 2 && halfka.removed.size() == 1)
+        apply_fixed.template operator()<2, 1>();
+    else if (halfka.added.size() == 2 && halfka.removed.size() == 2)
+        apply_fixed.template operator()<2, 2>();
+    else
+        apply_dynamic();
 
     std::array<int32_t, output_buckets> psqt{};
     if (parent)
