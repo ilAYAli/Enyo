@@ -801,8 +801,8 @@ template <size_t Hidden>
 void Model::apply_deltas(
     const Accumulator<Hidden> * parent,
     Accumulator<Hidden> & result,
-    DeltaView halfka,
-    DeltaView threats) const
+    const DeltaView & halfka,
+    const DeltaView & threats) const
 {
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
     // One pass per register tile: the tile stays in registers while every
@@ -1084,10 +1084,10 @@ template void Model::update_threat(Accumulator<hidden_size> &, FeatureIndex, int
 template void Model::update_threat(Accumulator<hidden_size_1280> &, FeatureIndex, int) const;
 template void Model::apply_deltas(
     const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
-    DeltaView, DeltaView) const;
+    const DeltaView &, const DeltaView &) const;
 template void Model::apply_deltas(
     const Accumulator<hidden_size_1280> *, Accumulator<hidden_size_1280> &,
-    DeltaView, DeltaView) const;
+    const DeltaView &, const DeltaView &) const;
 template void Model::apply_cached_king(
     const Accumulator<hidden_size> *, Accumulator<hidden_size> &,
     Accumulator<hidden_size> *, DeltaView, Accumulator<hidden_size> &, DeltaView, DeltaView) const;

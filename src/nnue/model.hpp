@@ -133,8 +133,8 @@ public:
     void apply_deltas(
         const Accumulator<Hidden> * parent,
         Accumulator<Hidden> & result,
-        DeltaView halfka,
-        DeltaView threats) const;
+        const DeltaView & halfka,
+        const DeltaView & threats) const;
     // The refresh-cache update of a perspective whose king moved. Each cache
     // entry holds the biases plus a set of HalfKA rows; first `to` gets
     // `to_halfka` and, if given, `from` gets `from_halfka`, both stored back.
