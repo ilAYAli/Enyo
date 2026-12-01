@@ -1,6 +1,6 @@
 #pragma once
 
-// Architecture-26 input_set 1: Enyo HalfKA, 32 king buckets x 12 piece planes
+// Enyo input_set 1: Enyo HalfKA, 32 king buckets x 12 piece planes
 // x 64 squares = 24576 features per perspective. This is exactly the layout of
 // Enyo's earlier native nets (architectures 24 and 25; king-bucket layout
 // after Berserk). For perspective `view` (0 white, 1 black), with squares

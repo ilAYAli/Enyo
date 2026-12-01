@@ -17,7 +17,7 @@ constexpr int square_count = 64;
 constexpr int piece_count = 16;
 constexpr int output_buckets = 8;
 constexpr int hidden_size = 1024;
-// The other accumulator width an architecture-26 net may have.
+// The other accumulator width an Enyo net may have.
 constexpr int hidden_size_1280 = 1280;
 
 constexpr int to_nnue_square(enyo::square_t square) {

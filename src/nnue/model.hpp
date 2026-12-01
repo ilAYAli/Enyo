@@ -16,6 +16,8 @@
 
 namespace nnue {
 
+struct NetLayout;
+
 using ThreatFeatures = FeatureList<full_threats::max_active_features>;
 
 template <size_t Hidden>
@@ -51,11 +53,11 @@ struct BasicLayerStack {
     std::array<int8_t, fc2_in> fc2_weights{};
 };
 
-// Every .nnue net and the default architecture-26 layout.
+// Every .nnue net, and Enyo nets with fc0_out 32.
 using LayerStack = BasicLayerStack<32>;
-// Architecture-26 fc0_out 64.
+// Enyo nets with fc0_out 64.
 using WideLayerStack = BasicLayerStack<64>;
-// Architecture-26 hidden 1280, fc0_out 32 and 64.
+// Enyo nets with hidden 1280, fc0_out 32 and 64.
 using LayerStack1280 = BasicLayerStack<32, hidden_size_1280>;
 using WideLayerStack1280 = BasicLayerStack<64, hidden_size_1280>;
 
@@ -68,12 +70,12 @@ void set_fc0_weights(
 // What picks the layer stack and the PSQT bucket of a position.
 enum class BucketScheme : uint8_t {
     // (pieces - 1) / 4, kings and pawns counted: every .nnue net,
-    // architecture-26 bucket_scheme 0.
+    // Enyo bucket_scheme 0.
     piece_count,
     // Non-pawn material: phase = N + B + 2 R + 4 Q over both sides (24 at the
     // start, clamped to 24 after promotions), bucket = phase * 8 / 25, so
     // phases 0-3 are bucket 0 and every further three phase points one
-    // bucket up. Architecture-26 bucket_scheme 1.
+    // bucket up. Enyo bucket_scheme 1.
     phase,
 };
 
@@ -84,26 +86,20 @@ using FeatureDeltaList = full_threats::IncrementalDelta;
 
 // The piece-square features of the HalfKA rows.
 enum class KingInputs : uint8_t {
-    halfkav2_hm,   // HalfKAv2_hm: every .nnue, architecture-26 input_set 0
+    halfkav2_hm,   // HalfKAv2_hm: every .nnue, Enyo input_set 0
     enyo_halfka,   // Enyo HalfKA 32 king buckets x 12 planes: input_set 1
 };
 
 class Model {
 public:
     LoadResult load(const char * path);
-    // The weights of a native architecture-26 net, after its layout block.
-    // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
-    // hidden is 1024 or 1280, fc0_out 32 or 64.
-    LoadResult load_architecture26(
-        KingInputs king_inputs,
-        size_t hidden,
-        size_t fc0_out,
-        BucketScheme bucket_scheme,
-        std::span<const unsigned char> weights);
+    // The weights of an Enyo net, laid out as `layout` says; defined with the
+    // rest of the format in nnue/enyo/enyo_nn_loader.cpp.
+    LoadResult load_enyo_payload(const NetLayout & layout, std::span<const unsigned char> weights);
 
     KingInputs king_inputs() const { return king_inputs_; }
     // Accumulator width: hidden_size, or hidden_size_1280 for such an
-    // architecture-26 net. The methods templated on Hidden must be called
+    // Enyo net. The methods templated on Hidden must be called
     // with this width.
     size_t hidden() const { return hidden_; }
 

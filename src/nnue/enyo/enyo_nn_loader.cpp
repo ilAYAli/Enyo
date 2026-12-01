@@ -1,21 +1,19 @@
-// Format-1 net container, architecture 26 (all little-endian):
+// Format-2 net container (all little-endian):
 //
 //   0   char[8] "ENYONNUE"
-//   8   u32 format_version = 1
-//   12  u32 architecture   = 26
+//   8   u32 format_version = 2
+//   12  u32 architecture: the lineage number; ARCHITECTURES says which
+//           network it is, the file says nothing more about it
 //   16  u32 metadata_size
 //   20  u32 payload_size
 //   24  u64 FNV-1a-64 of the payload over 8-byte little-endian words, then
 //           any tail bytes one at a time
 //   32  u8[8] reserved, zero
 //   40  metadata: "key=value\n" lines (name, trained; unknown keys ignored)
-//   ..  payload, nothing after it:
-//         layout block, u32 each: input_set, threats, hidden, psqt_buckets,
-//           stacks, fc0_out, fc1_out, bucket_scheme (NetLayout)
-//         feature transformer, F = 22528 HalfKAv2_hm features (input_set 0)
-//         or 24576 Enyo HalfKA features (input_set 1, see enyo_halfka.hpp),
-//         T = 59808 FullThreats features, H = hidden (1024 or 1280),
-//         P = psqt_buckets:
+//   ..  payload, nothing after it. With the architecture's layout, F = 22528
+//       HalfKAv2_hm features (input_set 0) or 24576 Enyo HalfKA features
+//       (input_set 1, see enyo_halfka.hpp), T = 59808 FullThreats features,
+//       H = hidden, P = psqt_buckets:
 //           biases          i16[H]
 //           HalfKA weights  leb i16[F][H]
 //           HalfKA PSQT     leb i32[F][P]
@@ -29,13 +27,12 @@
 //       most 3 bytes for i16, 5 for i32).
 //
 // Values, feature indexing and quantisation are those of the layer-stacks
-// .nnue format (HalfKAv2_hm + FullThreats, sfnnv15 layout), so an
-// input_set-0, fc0_out-32, bucket_scheme-0 net converts losslessly in both
-// directions. fc0_out 64 is the same network with a wider fc0 (passthrough
-// fc0[62] - fc0[63]); hidden 1280 a wider accumulator (the pairwise product
-// of its two 640 halves gives fc0 640 inputs per perspective); bucket_scheme
-// 1 picks the layer stack and the PSQT bucket by game phase instead of piece
-// count. Every variant evaluates through the same model.
+// .nnue format (HalfKAv2_hm + FullThreats, sfnnv15 layout), so an input_set-0,
+// fc0_out-32, piece-count net converts losslessly in both directions. fc0_out
+// 64 is the same network with a wider fc0 (passthrough fc0[62] - fc0[63]);
+// hidden 1280 a wider accumulator (the pairwise product of its two 640 halves
+// gives fc0 640 inputs per perspective); the phase bucket scheme picks the
+// layer stack and the PSQT bucket by game phase instead of piece count.
 
 #include "enyo_nn_loader.hpp"
 
@@ -66,6 +63,36 @@ static_assert(std::endian::native == std::endian::little,
 
 NetMetadata loaded_metadata;
 
+constexpr bool loadable(const NetLayout & l) {
+    return (l.input_set == INPUT_SET_HALFKAV2_HM || l.input_set == INPUT_SET_ENYO_HALFKA)
+        && l.threats == 1
+        && (l.hidden == hidden_size || l.hidden == hidden_size_1280)
+        && l.psqt_buckets == output_buckets
+        && l.stacks == output_buckets
+        && (l.fc0_out == LayerStack::fc0_out || l.fc0_out == WideLayerStack::fc0_out)
+        && l.fc1_out == LayerStack::fc1_out
+        && (l.bucket_scheme == BUCKET_SCHEME_PIECE_COUNT || l.bucket_scheme == BUCKET_SCHEME_PHASE);
+}
+
+constexpr bool table_is_valid() {
+    for (size_t i = 0; i < ARCHITECTURES.size(); ++i) {
+        if (!loadable(ARCHITECTURES[i].layout))
+            return false;
+        for (size_t j = 0; j < i; ++j)
+            if (ARCHITECTURES[j].number == ARCHITECTURES[i].number)
+                return false;
+    }
+    return true;
+}
+static_assert(table_is_valid(), "every ARCHITECTURES entry must be a distinct layout the model loads");
+
+std::string supported_architectures() {
+    std::string text;
+    for (const Architecture & a : ARCHITECTURES)
+        text += std::format("{}{}", text.empty() ? "" : ", ", a.number);
+    return text;
+}
+
 template <typename T>
 T read_le(const unsigned char * p) {
     T value;
@@ -83,7 +110,7 @@ nnue::LoadResult not_recognized(const unsigned char * data, size_t size) {
     constexpr std::string_view legacy = "ENYONN";
     if (size >= legacy.size() && std::memcmp(data, legacy.data(), legacy.size()) == 0)
         return {nnue::LoadStatus::not_recognized,
-                "old Enyo net container; convert it to format 1"};
+                "old Enyo net container; convert it to format 2"};
     return {nnue::LoadStatus::not_recognized, {}};
 }
 
@@ -106,55 +133,6 @@ NetMetadata parse_metadata(std::string_view text) {
             metadata.trained = value;
     }
     return metadata;
-}
-
-NetLayout read_layout(const unsigned char * p) {
-    NetLayout layout;
-    uint32_t * fields[] = {&layout.input_set, &layout.threats, &layout.hidden,
-        &layout.psqt_buckets, &layout.stacks, &layout.fc0_out, &layout.fc1_out,
-        &layout.bucket_scheme};
-    for (uint32_t * field : fields) {
-        *field = read_le<uint32_t>(p);
-        p += sizeof(uint32_t);
-    }
-    return layout;
-}
-
-std::string format_layout(
-    const NetLayout & l, std::string_view input_set, std::string_view hidden,
-    std::string_view fc0_out, std::string_view bucket_scheme)
-{
-    return std::format(
-        "input_set={} threats={} hidden={} psqt_buckets={} stacks={} fc0_out={} fc1_out={} bucket_scheme={}",
-        input_set, l.threats, hidden, l.psqt_buckets, l.stacks, fc0_out, l.fc1_out,
-        bucket_scheme);
-}
-
-std::string format_layout(const NetLayout & l) {
-    return format_layout(l, std::to_string(l.input_set), std::to_string(l.hidden),
-                        std::to_string(l.fc0_out), std::to_string(l.bucket_scheme));
-}
-
-std::string format_supported_layouts() {
-    return format_layout(DEFAULT_LAYOUT,
-        std::format("{}|{}", INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA),
-        std::format("{}|{}", HIDDEN_1024, HIDDEN_1280),
-        std::format("{}|{}", FC0_OUT_32, FC0_OUT_64),
-        std::format("{}|{}", BUCKET_SCHEME_PIECE_COUNT, BUCKET_SCHEME_PHASE));
-}
-
-bool is_supported(const NetLayout & layout) {
-    NetLayout rest = layout;
-    rest.input_set = DEFAULT_LAYOUT.input_set;
-    rest.hidden = DEFAULT_LAYOUT.hidden;
-    rest.fc0_out = DEFAULT_LAYOUT.fc0_out;
-    rest.bucket_scheme = DEFAULT_LAYOUT.bucket_scheme;
-    return rest == DEFAULT_LAYOUT
-        && (layout.input_set == INPUT_SET_HALFKAV2_HM || layout.input_set == INPUT_SET_ENYO_HALFKA)
-        && (layout.hidden == HIDDEN_1024 || layout.hidden == HIDDEN_1280)
-        && (layout.fc0_out == FC0_OUT_32 || layout.fc0_out == FC0_OUT_64)
-        && (layout.bucket_scheme == BUCKET_SCHEME_PIECE_COUNT
-            || layout.bucket_scheme == BUCKET_SCHEME_PHASE);
 }
 
 // Strict signed LEB128: no value longer than its type needs, every value in
@@ -230,6 +208,13 @@ private:
 
 } // namespace
 
+const NetLayout * layout_of(uint32_t architecture) {
+    for (const Architecture & a : ARCHITECTURES)
+        if (a.number == architecture)
+            return &a.layout;
+    return nullptr;
+}
+
 uint64_t net_checksum(const unsigned char * data, size_t size) {
     constexpr uint64_t prime = 0x100000001b3ULL;
     uint64_t h = 0xcbf29ce484222325ULL;
@@ -256,15 +241,13 @@ nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size) {
     const auto checksum = read_le<uint64_t>(data + 24);
 
     if (version != NET_FORMAT_VERSION)
-        return {LoadStatus::invalid, std::format("unsupported net format version {}", version)};
-    if (architecture < OLDEST_ARCHITECTURE)
         return {LoadStatus::invalid, std::format(
-            "net architecture {} is too old (this build supports {}-{})", architecture,
-            OLDEST_ARCHITECTURE, ARCHITECTURE)};
-    if (architecture > ARCHITECTURE)
+            "unsupported net format version {} (this build reads {})", version, NET_FORMAT_VERSION)};
+    const NetLayout * layout = layout_of(architecture);
+    if (!layout)
         return {LoadStatus::invalid, std::format(
-            "net architecture {} is newer than this build (supports {}-{})", architecture,
-            OLDEST_ARCHITECTURE, ARCHITECTURE)};
+            "net architecture {} is not supported (this build loads {})", architecture,
+            supported_architectures())};
     const uint64_t expected_size = uint64_t{NET_HEADER_SIZE} + metadata_size + payload_size;
     if (expected_size != size)
         return {LoadStatus::invalid, std::format(
@@ -276,25 +259,8 @@ nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size) {
     for (size_t i = 32; i < NET_HEADER_SIZE; ++i)
         if (data[i] != 0)
             return {LoadStatus::invalid, "net header reserved bytes are not zero"};
-    if (payload_size < NET_LAYOUT_SIZE)
-        return {LoadStatus::invalid, std::format(
-            "net payload is {} bytes, too small for the layout block", payload_size)};
-    const NetLayout layout = read_layout(payload);
-    if (!is_supported(layout))
-        return {LoadStatus::invalid, std::format(
-            "unsupported layout {} (this build supports {})",
-            format_layout(layout), format_supported_layouts())};
-
-    const auto king_inputs = layout.input_set == INPUT_SET_ENYO_HALFKA
-        ? nnue::KingInputs::enyo_halfka
-        : nnue::KingInputs::halfkav2_hm;
-    const auto bucket_scheme = layout.bucket_scheme == BUCKET_SCHEME_PHASE
-        ? nnue::BucketScheme::phase
-        : nnue::BucketScheme::piece_count;
     auto model = std::make_unique<nnue::Model>();
-    const auto loaded = model->load_architecture26(
-        king_inputs, layout.hidden, layout.fc0_out, bucket_scheme,
-        {payload + NET_LAYOUT_SIZE, payload_size - NET_LAYOUT_SIZE});
+    const auto loaded = model->load_enyo_payload(*layout, {payload, payload_size});
     if (loaded.status != LoadStatus::loaded)
         return loaded;
 
@@ -334,8 +300,7 @@ std::optional<NetMetadata> peek_net_metadata(const unsigned char * data, size_t 
         return std::nullopt;
     // Only a net this build can load is worth naming (the banner uses this).
     const auto architecture = read_le<uint32_t>(data + 12);
-    if (read_le<uint32_t>(data + 8) != NET_FORMAT_VERSION
-        || architecture < OLDEST_ARCHITECTURE || architecture > ARCHITECTURE)
+    if (read_le<uint32_t>(data + 8) != NET_FORMAT_VERSION || !layout_of(architecture))
         return std::nullopt;
     const auto metadata_size = read_le<uint32_t>(data + 16);
     if (metadata_size > size - NET_HEADER_SIZE)
@@ -385,25 +350,20 @@ bool read_layer_stacks(nnue::PayloadReader & in, Layers & layers) {
 
 } // namespace
 
-LoadResult Model::load_architecture26(
-    KingInputs king_inputs,
-    size_t hidden,
-    size_t fc0_out,
-    BucketScheme bucket_scheme,
-    std::span<const unsigned char> weights)
+LoadResult Model::load_enyo_payload(const NetLayout & layout, std::span<const unsigned char> weights)
 {
+    const auto king_inputs = layout.input_set == INPUT_SET_ENYO_HALFKA
+        ? KingInputs::enyo_halfka
+        : KingInputs::halfkav2_hm;
+    const auto bucket_scheme = layout.bucket_scheme == BUCKET_SCHEME_PHASE
+        ? BucketScheme::phase
+        : BucketScheme::piece_count;
+    const size_t hidden = layout.hidden;
+    const size_t fc0_out = layout.fc0_out;
     const size_t halfka_rows = king_inputs == KingInputs::enyo_halfka
         ? enyo_halfka::dimensions
         : halfka_v2_hm::dimensions;
     constexpr size_t threat_rows = full_threats::dimensions;
-    static_assert(nnue::HIDDEN_1024 == hidden_size
-        && nnue::HIDDEN_1280 == hidden_size_1280
-        && nnue::DEFAULT_LAYOUT.hidden == hidden_size
-        && nnue::DEFAULT_LAYOUT.psqt_buckets == output_buckets
-        && nnue::DEFAULT_LAYOUT.stacks == output_buckets
-        && nnue::DEFAULT_LAYOUT.fc1_out == LayerStack::fc1_out
-        && nnue::FC0_OUT_32 == LayerStack::fc0_out
-        && nnue::FC0_OUT_64 == WideLayerStack::fc0_out);
 
     feature_variant_ = FeatureVariant::current;
     king_inputs_ = king_inputs;

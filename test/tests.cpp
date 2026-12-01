@@ -1368,29 +1368,52 @@ size_t payload_offset(const std::vector<unsigned char> & net) {
     return nnue::NET_HEADER_SIZE + read_u32(net, 16);
 }
 
-// A field of the layout block (input_set, threats, hidden, psqt_buckets,
-// stacks, fc0_out, fc1_out, bucket_scheme): the tests follow whichever net is
-// embedded instead of assuming its width.
-uint32_t layout_field(const std::vector<unsigned char> & net, size_t index) {
-    return read_u32(net, payload_offset(net) + 4 * index);
+// Test blobs: the container with the layout the model is loaded with in a
+// block in front of the payload, so the twin tests below can build nets of
+// layouts no architecture number stands for and load them through the model
+// directly. The real container (the network_loader tests) has no such block.
+constexpr size_t layout_block = 8 * sizeof(uint32_t);
+
+std::vector<unsigned char> blob_of(const std::vector<unsigned char> & net) {
+    const nnue::NetLayout * layout = nnue::layout_of(read_u32(net, 12));
+    EXPECT_NE(layout, nullptr);
+    const size_t payload = payload_offset(net);
+    std::vector<unsigned char> blob(net.begin(), net.begin() + static_cast<std::ptrdiff_t>(payload));
+    blob.resize(payload + layout_block);
+    std::memcpy(blob.data() + payload, layout, layout_block);
+    blob.insert(blob.end(), net.begin() + static_cast<std::ptrdiff_t>(payload), net.end());
+    return blob;
 }
 
-size_t hidden_of(const std::vector<unsigned char> & net) {
-    return layout_field(net, 2);
+std::vector<unsigned char> embedded_blob() {
+    return blob_of(embedded_net_bytes());
+}
+
+// A field of a blob's layout block (input_set, threats, hidden, psqt_buckets,
+// stacks, fc0_out, fc1_out, bucket_scheme).
+uint32_t layout_field(const std::vector<unsigned char> & blob, size_t index) {
+    return read_u32(blob, payload_offset(blob) + 4 * index);
+}
+
+size_t hidden_of(const std::vector<unsigned char> & blob) {
+    return layout_field(blob, 2);
 }
 
 // The widening tests turn a 1024-wide net into a 1280-wide one.
 bool embedded_is_narrow() {
-    return hidden_of(embedded_net_bytes()) == nnue::hidden_size;
+    return hidden_of(embedded_blob()) == nnue::hidden_size;
 }
 
-std::string layout_text(const std::vector<unsigned char> & net, size_t index, uint32_t value) {
-    static constexpr const char * names[] = {
-        "input_set", "threats", "hidden", "psqt_buckets", "stacks", "fc0_out", "fc1_out", "bucket_scheme"};
-    std::string text;
-    for (size_t i = 0; i < std::size(names); ++i)
-        text += std::format("{}{}={}", i ? " " : "", names[i], i == index ? value : layout_field(net, i));
-    return text;
+nnue::LoadResult load_blob(const std::vector<unsigned char> & blob) {
+    const size_t payload = payload_offset(blob);
+    nnue::NetLayout layout;
+    std::memcpy(&layout, blob.data() + payload, layout_block);
+    auto model = std::make_unique<nnue::Model>();
+    const auto loaded = model->load_enyo_payload(
+        layout, {blob.data() + payload + layout_block, blob.size() - payload - layout_block});
+    if (loaded.status == nnue::LoadStatus::loaded)
+        nnue::activate(std::move(model));
+    return loaded;
 }
 
 void reseal(std::vector<unsigned char> & net) {
@@ -1407,8 +1430,8 @@ nnue::LoadResult load_net_bytes(const std::vector<unsigned char> & bytes) {
 TEST(network_loader, embedded_default_loads) {
     const RestoreDefaultNet restore;
     const auto bytes = embedded_net_bytes();
-    EXPECT_GE(read_u32(bytes, 12), nnue::OLDEST_ARCHITECTURE);
-    EXPECT_LE(read_u32(bytes, 12), nnue::ARCHITECTURE);
+    EXPECT_EQ(read_u32(bytes, 8), nnue::NET_FORMAT_VERSION);
+    EXPECT_NE(nnue::layout_of(read_u32(bytes, 12)), nullptr);
     const auto generation = nnue::generation();
     const auto loaded = load_net_bytes(bytes);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1436,14 +1459,30 @@ TEST(network_loader, parses_metadata_and_ignores_unknown_keys) {
     EXPECT_EQ(peeked->name, "test-net");
 }
 
-// Every supported architecture shares the container; the header's number is reported.
-TEST(network_loader, loads_every_architecture_of_the_container) {
+// The number in the header is the whole description of the network: only the
+// numbers in ARCHITECTURES load, and the header's number is reported.
+TEST(network_loader, loads_only_the_architectures_of_the_table) {
     const RestoreDefaultNet restore;
-    for (uint32_t architecture = nnue::OLDEST_ARCHITECTURE; architecture <= nnue::ARCHITECTURE; ++architecture) {
-        auto bytes = embedded_net_bytes();
+    const auto good = embedded_net_bytes();
+    const nnue::NetLayout * embedded = nnue::layout_of(read_u32(good, 12));
+    ASSERT_NE(embedded, nullptr);
+    std::string supported;
+    for (const nnue::Architecture & a : nnue::ARCHITECTURES)
+        supported += std::format("{}{}", supported.empty() ? "" : ", ", a.number);
+    for (uint32_t architecture = 20; architecture <= 40; ++architecture) {
+        auto bytes = good;
         patch_u32(bytes, 12, architecture);
-        ASSERT_EQ(load_net_bytes(bytes).status, nnue::LoadStatus::loaded) << architecture;
-        EXPECT_EQ(nnue::loaded_net_metadata().architecture, architecture);
+        const auto result = load_net_bytes(bytes);
+        const nnue::NetLayout * layout = nnue::layout_of(architecture);
+        if (!layout) {
+            EXPECT_EQ(result.status, nnue::LoadStatus::invalid) << architecture;
+            EXPECT_EQ(result.error, std::format("net architecture {} is not supported (this build loads {})",
+                                                architecture, supported));
+            EXPECT_FALSE(nnue::peek_net_metadata(bytes.data(), bytes.size()));
+        } else if (std::memcmp(layout, embedded, sizeof(*layout)) == 0) {
+            ASSERT_EQ(result.status, nnue::LoadStatus::loaded) << architecture << ": " << result.error;
+            EXPECT_EQ(nnue::loaded_net_metadata().architecture, architecture);
+        }
     }
 }
 
@@ -1452,6 +1491,8 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     const auto good = embedded_net_bytes();
     ASSERT_EQ(load_net_bytes(good).status, nnue::LoadStatus::loaded);
     const auto generation = nnue::generation();
+    const nnue::NetLayout * layout = nnue::layout_of(read_u32(good, 12));
+    ASSERT_NE(layout, nullptr);
 
     const auto expect_invalid = [&](const std::vector<unsigned char> & bytes, std::string_view error) {
         const auto result = load_net_bytes(bytes);
@@ -1462,18 +1503,12 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     };
 
     auto bytes = good;
-    patch_u32(bytes, 8, 2);
-    expect_invalid(bytes, "unsupported net format version 2");
-
-    bytes = good;
-    patch_u32(bytes, 12, nnue::OLDEST_ARCHITECTURE - 1);
-    expect_invalid(bytes, std::format("net architecture {} is too old (this build supports {}-{})",
-                                      nnue::OLDEST_ARCHITECTURE - 1, nnue::OLDEST_ARCHITECTURE, nnue::ARCHITECTURE));
-
-    bytes = good;
-    patch_u32(bytes, 12, nnue::ARCHITECTURE + 1);
-    expect_invalid(bytes, std::format("net architecture {} is newer than this build (supports {}-{})",
-                                      nnue::ARCHITECTURE + 1, nnue::OLDEST_ARCHITECTURE, nnue::ARCHITECTURE));
+    for (const uint32_t version : {1u, 3u}) {
+        bytes = good;
+        patch_u32(bytes, 8, version);
+        expect_invalid(bytes, std::format("unsupported net format version {} (this build reads {})",
+                                          version, nnue::NET_FORMAT_VERSION));
+    }
 
     bytes = good;
     bytes[bytes.size() / 2] ^= 0x40;
@@ -1493,40 +1528,10 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     expect_invalid(bytes, "net header reserved bytes are not zero");
 
     const size_t payload = payload_offset(good);
-    const std::string supported =
-        "input_set=0|1 threats=1 hidden=1024|1280 psqt_buckets=8 stacks=8 fc0_out=32|64 fc1_out=32 "
-        "bucket_scheme=0|1";
-    const auto expect_unsupported = [&](size_t field, uint32_t value) {
-        bytes = good;
-        patch_u32(bytes, payload + 4 * field, value);
-        reseal(bytes);
-        expect_invalid(bytes, std::format("unsupported layout {} (this build supports {})",
-                                          layout_text(good, field, value), supported));
-    };
-    expect_unsupported(2, 512);
-    expect_unsupported(0, 2);
-    expect_unsupported(5, 48);
-    expect_unsupported(7, 2);
-
-    // A 32-wide payload declared 64 wide runs out in the fifth stack.
-    if (layout_field(good, 5) == 32) {
-        bytes = good;
-        patch_u32(bytes, payload + 20, 64);
-        reseal(bytes);
-        expect_invalid(bytes, "net payload is truncated in fc0 weights");
-    }
-
-    // A payload declared with the other supported width reads its biases into
-    // the HalfKA stream, or the HalfKA stream into its biases.
-    bytes = good;
-    patch_u32(bytes, payload + 8, hidden_of(good) == 1024 ? 1280 : 1024);
-    reseal(bytes);
-    EXPECT_EQ(load_net_bytes(bytes).status, nnue::LoadStatus::invalid);
-    EXPECT_EQ(nnue::generation(), generation);
 
     bytes.assign(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(payload + 16));
     reseal(bytes);
-    expect_invalid(bytes, "net payload is 16 bytes, too small for the layout block");
+    expect_invalid(bytes, "net payload is truncated in feature biases");
 
     bytes = good;
     bytes.pop_back();
@@ -1538,8 +1543,8 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     reseal(bytes);
     expect_invalid(bytes, "net payload has 1 bytes after the last layer stack");
 
-    // The HalfKA weights follow the layout block and the int16 biases.
-    const size_t leb = payload + nnue::NET_LAYOUT_SIZE + 2 * hidden_of(good);
+    // The HalfKA weights follow the int16 biases.
+    const size_t leb = payload + 2 * layout->hidden;
     const uint32_t leb_size = read_u32(good, leb);
 
     bytes = good;
@@ -1572,7 +1577,7 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     std::memcpy(bytes.data(), "ENYONN8", 8);
     auto result = load_net_bytes(bytes);
     EXPECT_EQ(result.status, nnue::LoadStatus::not_recognized);
-    EXPECT_EQ(result.error, "old Enyo net container; convert it to format 1");
+    EXPECT_EQ(result.error, "old Enyo net container; convert it to format 2");
 
     bytes = good;
     bytes[0] = 'X';
@@ -2086,10 +2091,10 @@ void append_leb128(std::vector<unsigned char> & out, const std::vector<T> & valu
 const std::vector<unsigned char> & enyo_halfka_twin_of_default() {
     static const std::vector<unsigned char> twin = [] {
         constexpr size_t buckets = nnue::output_buckets;
-        const auto good = embedded_net_bytes();
+        const auto good = embedded_blob();
         const size_t hidden = hidden_of(good);
         const size_t layout = payload_offset(good);
-        const size_t biases = layout + nnue::NET_LAYOUT_SIZE;
+        const size_t biases = layout + layout_block;
         size_t offset = biases + 2 * hidden;
 
         const uint32_t weights_size = read_u32(good, offset);
@@ -2152,9 +2157,9 @@ TEST(native_net, enyo_halfka_twin_evaluates_as_its_source) {
     const auto expected = fresh_evaluations(fens);
 
     const auto & twin = enyo_halfka_twin_of_default();
-    const auto loaded = load_net_bytes(twin);
+    const auto loaded = load_blob(twin);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
-    EXPECT_GT(twin.size(), embedded_net_bytes().size());
+    EXPECT_GT(twin.size(), embedded_blob().size());
     const auto actual = fresh_evaluations(fens);
     ASSERT_EQ(actual.size(), expected.size());
     for (size_t i = 0; i < fens.size(); ++i)
@@ -2163,7 +2168,7 @@ TEST(native_net, enyo_halfka_twin_evaluates_as_its_source) {
 
 TEST(native_net, enyo_halfka_random_tree_incremental_matches_refresh) {
     const RestoreDefaultNet restore;
-    const auto loaded = load_net_bytes(enyo_halfka_twin_of_default());
+    const auto loaded = load_blob(enyo_halfka_twin_of_default());
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
     EXPECT_GT(audit_random_trees(), 1000);
     // King moves that keep the bucket but flip the files (d1-e1), cross the
@@ -2201,17 +2206,18 @@ TEST(native_net, trained_enyo_halfka_net_incremental_matches_refresh) {
 
 // A net that is input_set 1 on disk must not load as input_set 0, and the
 // reverse: the HalfKA row counts differ, so the payload cannot fit.
-TEST(network_loader, input_set_must_match_the_payload) {
+// A file says only its architecture number, so a payload of another layout
+// under that number must fail the size checks instead of loading as garbage.
+TEST(network_loader, payload_of_another_layout_is_rejected) {
     const RestoreDefaultNet restore;
-    auto twin = enyo_halfka_twin_of_default();
-    patch_u32(twin, payload_offset(twin), nnue::INPUT_SET_HALFKAV2_HM);
-    reseal(twin);
-    EXPECT_EQ(load_net_bytes(twin).status, nnue::LoadStatus::invalid);
-
-    auto good = embedded_net_bytes();
-    patch_u32(good, payload_offset(good), nnue::INPUT_SET_ENYO_HALFKA);
-    reseal(good);
-    EXPECT_EQ(load_net_bytes(good).status, nnue::LoadStatus::invalid);
+    const auto & twin = enyo_halfka_twin_of_default();
+    const size_t payload = payload_offset(twin);
+    std::vector<unsigned char> net(twin.begin(), twin.begin() + static_cast<std::ptrdiff_t>(payload));
+    net.insert(net.end(), twin.begin() + static_cast<std::ptrdiff_t>(payload + layout_block), twin.end());
+    reseal(net);
+    const auto generation = nnue::generation();
+    EXPECT_EQ(load_net_bytes(net).status, nnue::LoadStatus::invalid);
+    EXPECT_EQ(nnue::generation(), generation);
 }
 
 // --- Architecture-26 fc0_out 64 and bucket_scheme 1 ----------------------------
@@ -2259,7 +2265,7 @@ std::vector<unsigned char> widened_fc0(const std::vector<unsigned char> & source
     const size_t layout = payload_offset(source);
     EXPECT_EQ(read_u32(source, layout + 20), narrow);
 
-    size_t offset = layout + nnue::NET_LAYOUT_SIZE + 2 * hidden;
+    size_t offset = layout + layout_block + 2 * hidden;
     offset += 4 + read_u32(source, offset);            // HalfKA weights
     offset += 4 + read_u32(source, offset);            // HalfKA PSQT
     offset += size_t{nnue::full_threats::dimensions} * hidden;
@@ -2323,8 +2329,8 @@ TEST(native_net, fc0_64_twin_evaluates_as_its_source) {
     load_default_net();
     const auto expected = fresh_evaluations(fens);
 
-    const auto wide = widened_fc0(embedded_net_bytes());
-    const auto loaded = load_net_bytes(wide);
+    const auto wide = widened_fc0(embedded_blob());
+    const auto loaded = load_blob(wide);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
     const auto actual = fresh_evaluations(fens);
     ASSERT_EQ(actual.size(), expected.size());
@@ -2339,7 +2345,7 @@ TEST(native_net, fc0_64_enyo_halfka_twin_evaluates_as_its_source) {
     load_default_net();
     const auto expected = fresh_evaluations(fens);
 
-    const auto loaded = load_net_bytes(widened_fc0(enyo_halfka_twin_of_default()));
+    const auto loaded = load_blob(widened_fc0(enyo_halfka_twin_of_default()));
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
     const auto actual = fresh_evaluations(fens);
     for (size_t i = 0; i < fens.size(); ++i)
@@ -2357,13 +2363,13 @@ TEST(native_net, phase_buckets_select_stack_and_psqt) {
     load_default_net();
     const auto expected = fresh_evaluations(fens);
 
-    const auto bytes = embedded_net_bytes();
+    const auto bytes = embedded_blob();
     const uint32_t other = read_u32(bytes, payload_offset(bytes) + 28) == nnue::BUCKET_SCHEME_PHASE
         ? nnue::BUCKET_SCHEME_PIECE_COUNT
         : nnue::BUCKET_SCHEME_PHASE;
     const auto switched = with_bucket_scheme(bytes, other);
     for (const auto & net : {switched, widened_fc0(switched)}) {
-        const auto loaded = load_net_bytes(net);
+        const auto loaded = load_blob(net);
         ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
         const auto actual = fresh_evaluations(fens);
         int same_bucket = 0;
@@ -2438,7 +2444,7 @@ std::vector<unsigned char> widened_hidden(const std::vector<unsigned char> & sou
         net.insert(net.end(), bytes, bytes + values.size() * sizeof(values[0]));
     };
 
-    size_t offset = layout + nnue::NET_LAYOUT_SIZE;
+    size_t offset = layout + layout_block;
     std::vector<unsigned char> net(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(offset));
     patch_u32(net, layout + 8, static_cast<uint32_t>(wide));
 
@@ -2497,19 +2503,19 @@ TEST(native_net, hidden_1280_twin_evaluates_as_its_source) {
     load_default_net();
     const auto expected = fresh_evaluations(fens);
 
-    const auto phase = with_bucket_scheme(embedded_net_bytes(), nnue::BUCKET_SCHEME_PHASE);
-    ASSERT_EQ(load_net_bytes(phase).status, nnue::LoadStatus::loaded);
+    const auto phase = with_bucket_scheme(embedded_blob(), nnue::BUCKET_SCHEME_PHASE);
+    ASSERT_EQ(load_blob(phase).status, nnue::LoadStatus::loaded);
     const auto expected_phase = fresh_evaluations(fens);
 
     const std::pair<std::vector<unsigned char>, const std::vector<int> *> sources[] = {
-        {embedded_net_bytes(), &expected},
-        {widened_fc0(embedded_net_bytes()), &expected},
+        {embedded_blob(), &expected},
+        {widened_fc0(embedded_blob()), &expected},
         {enyo_halfka_twin_of_default(), &expected},
         {widened_fc0(phase), &expected_phase},
     };
     for (const auto & [source, evals] : sources) {
         const auto twin = widened_hidden(source, false);
-        const auto loaded = load_net_bytes(twin);
+        const auto loaded = load_blob(twin);
         ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
         const auto actual = fresh_evaluations(fens);
         ASSERT_EQ(actual.size(), evals->size());
@@ -2528,8 +2534,8 @@ TEST(native_net, hidden_1280_all_lanes_incremental_matches_refresh) {
     const auto fens = parity_positions();
     load_default_net();
     const auto narrow = fresh_evaluations(fens);
-    for (const auto & source : {embedded_net_bytes(), widened_fc0(enyo_halfka_twin_of_default())}) {
-        const auto loaded = load_net_bytes(widened_hidden(source, true));
+    for (const auto & source : {embedded_blob(), widened_fc0(enyo_halfka_twin_of_default())}) {
+        const auto loaded = load_blob(widened_hidden(source, true));
         ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
         const auto wide = fresh_evaluations(fens);
         size_t differ = 0;
@@ -2547,8 +2553,8 @@ TEST(native_net, hidden_switch_reuses_state) {
         GTEST_SKIP() << "the embedded net is already 1280 wide, so every other test runs the 1280 path";
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
-    const auto wide_net = widened_hidden(embedded_net_bytes(), true);
-    ASSERT_EQ(load_net_bytes(wide_net).status, nnue::LoadStatus::loaded);
+    const auto wide_net = widened_hidden(embedded_blob(), true);
+    ASSERT_EQ(load_blob(wide_net).status, nnue::LoadStatus::loaded);
     const auto wide = fresh_evaluations(fens);
     load_default_net();
     const auto narrow = fresh_evaluations(fens);
@@ -2557,7 +2563,7 @@ TEST(native_net, hidden_switch_reuses_state) {
     for (int round = 0; round < 2; ++round) {
         for (size_t i = 0; i < 20; ++i)
             ASSERT_EQ(state.evaluate(Board{fens[i]}, 0), narrow[i]) << fens[i];
-        ASSERT_EQ(load_net_bytes(wide_net).status, nnue::LoadStatus::loaded);
+        ASSERT_EQ(load_blob(wide_net).status, nnue::LoadStatus::loaded);
         for (size_t i = 0; i < 20; ++i)
             ASSERT_EQ(state.evaluate(Board{fens[i]}, 0), wide[i]) << fens[i];
         load_default_net();
@@ -2643,17 +2649,17 @@ int walk_king_lines(nnue::Net & live, unsigned seed) {
 // would show.
 TEST(native_net, refresh_cache_matches_uncached_evaluation) {
     const RestoreDefaultNet restore;
-    std::vector<std::vector<unsigned char>> nets = {embedded_net_bytes(), enyo_halfka_twin_of_default()};
+    std::vector<std::vector<unsigned char>> nets = {embedded_blob(), enyo_halfka_twin_of_default()};
     if (embedded_is_narrow()) {
-        nets.push_back(widened_hidden(embedded_net_bytes(), true));
+        nets.push_back(widened_hidden(embedded_blob(), true));
         nets.push_back(widened_hidden(enyo_halfka_twin_of_default(), true));
     }
-    nets.push_back(embedded_net_bytes());
+    nets.push_back(embedded_blob());
     const auto live = std::make_unique<nnue::Net>();
     live->refresh();
     unsigned seed = 1;
     for (const auto & net : nets) {
-        const auto loaded = load_net_bytes(net);
+        const auto loaded = load_blob(net);
         ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
         EXPECT_GT(walk_king_lines(*live, seed++), 1000);
     }
