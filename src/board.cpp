@@ -78,18 +78,24 @@ void Board::set(std::string_view fen) {
     set_fen(*this, fen);
     hash = zobrist::generate_hash(*this);
 
-    static std::once_flag attacks_initialized;
-    std::call_once(attacks_initialized, [] {
+    static std::once_flag sliders_initialized;
+    std::call_once(sliders_initialized, [] {
         init_sliders_attacks(bishop);
         init_sliders_attacks(rook);
-        for (square_t from = 0; from < square_nb; ++from) {
-            for (square_t to = 0; to < square_nb; ++to) {
-                const bitboard_t from_square = bitboard_t{1} << from;
-                const bitboard_t to_square = bitboard_t{1} << to;
-                if (get_bishop_attacks(from, 0) & to_square)
-                    between_bb[from][to] = get_bishop_attacks(from, to_square) & get_bishop_attacks(to, from_square);
-                else if (get_rook_attacks(from, 0) & to_square)
-                    between_bb[from][to] = get_rook_attacks(from, to_square) & get_rook_attacks(to, from_square);
+        for (square_t s1 = 0; s1 < 64; ++s1) {
+            for (square_t s2 = 0; s2 < 64; ++s2) {
+                if (get_bishop_attacks(s1, 0) & (1ULL << s2)) {
+                    bitboard_t b1 = get_bishop_attacks(s1, 1ULL << s2); // don't include b1 (king et al).
+                    bitboard_t b2 = get_bishop_attacks(s2, 1ULL << s1);
+                    bitboard_t between = b1 & b2;
+                    between_bb[s1][s2] = between;
+                }
+                if (get_rook_attacks(s1, 0) & (1ULL << s2)) {
+                    bitboard_t b1 = get_rook_attacks(s1, 1ULL << s2);
+                    bitboard_t b2 = get_rook_attacks(s2, 1ULL << s1);
+                    bitboard_t between = b1 & b2;
+                    between_bb[s1][s2] = between;
+                }
             }
         }
     });

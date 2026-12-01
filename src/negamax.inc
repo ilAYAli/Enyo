@@ -821,9 +821,9 @@ public:
 private:
     void append_captures(const Movelist & legal)
     {
-        for (const Move move : legal)
-            if (is_tactical(move))
-                moves[n_all++] = {0, move};
+        for (const Move m : legal)
+            if (is_tactical(m))
+                moves[n_all++] = {0, m};
         n_capt = n_all;
     }
 
