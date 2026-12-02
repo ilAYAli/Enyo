@@ -326,8 +326,16 @@ TimeAllocation stockfish_allocation(const Board & b, int uci_time, int uci_inc)
                            * history.original_time_adjust;
     const double max_scale = std::min(6.873, max_constant + ply / 12.352);
     const double optimum = std::max(1.0, opt_scale * time_left);
-    const double maximum = std::max(optimum, std::min(0.8097 * uci_time - move_overhead, max_scale * optimum));
-    return {milliseconds(static_cast<int64_t>(optimum)), milliseconds(static_cast<int64_t>(maximum))};
+    // One move never takes more than a quarter of the clock plus the
+    // increment, and always leaves 250 ms for network lag. Without it the
+    // maximum is 81% of the clock: at 60+1 on lichess a move took 4.1 s of
+    // 6.4 s and the next one lost on time.
+    constexpr double lag_reserve = 250;
+    const double cap = std::min(uci_time / 4.0 + uci_inc, uci_time - lag_reserve) - move_overhead;
+    const double maximum = std::max(
+        1.0, std::min({0.8097 * uci_time - move_overhead, max_scale * optimum, cap}));
+    return {milliseconds(static_cast<int64_t>(std::min(optimum, maximum))),
+            milliseconds(static_cast<int64_t>(maximum))};
 }
 
 TimeAllocation handle_time_management(Board& b, SearchInfo & si)
