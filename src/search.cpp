@@ -753,6 +753,9 @@ void search_position(Worker & worker)
     double time_reduction = 1;
     int last_best_move_depth = 0;
     Move last_best_move {};
+    // Past half of the time the stop rule allows, the next iteration
+    // searches at a lower depth (search_again_counter) so it can still finish.
+    bool increase_depth = true;
     const auto interpolate = [](double x, double x0, double x1, double y0, double y1) {
         return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
     };
@@ -763,6 +766,8 @@ void search_position(Worker & worker)
             break;
         }
         best_move_changes /= 2;
+        if (!increase_depth)
+            ++search::state_for(worker.id).search_again_counter;
 
         // Past the soft limit no new iteration starts, except once when the last one
         // changed the best move or swung the score, and only with 10 * inc + 1 s left.
@@ -992,6 +997,7 @@ void search_position(Worker & worker)
                 const double maximum = static_cast<double>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(si.stoptime - si.starttime).count());
                 stop = static_cast<double>(si.elapsed_time.count()) > std::min(total, maximum);
+                increase_depth = static_cast<double>(si.elapsed_time.count()) <= total * 0.50;
             }
             iteration_values[iteration_index] = value;
             iteration_index = (iteration_index + 1) & 3;
