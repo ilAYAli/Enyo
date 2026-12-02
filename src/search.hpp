@@ -48,6 +48,9 @@ struct SearchInfo {
     // The budget before node-fraction rescaling; -1 when there is no clock to
     // rescale against.
     std::chrono::milliseconds soft_time_budget{-1};
+    // Sudden death with increment: the time is allocated and the search
+    // stopped as Stockfish 19 does (time_history, search_position).
+    bool stockfish_time = false;
     std::chrono::milliseconds elapsed_time{};
     int depth = MAX_PLY;
     int wtime = -1;
@@ -64,6 +67,16 @@ struct SearchInfo {
     uint64_t nodes_limit {};
 };
 
+
+// What the time control carries from one search of a game to the next.
+struct TimeHistory {
+    int best_previous_score = Value::infinite;
+    int best_previous_average = Value::infinite;
+    double previous_time_reduction = 0.85;
+    // Fixed on the game's first timed move from the clock it starts with.
+    double original_time_adjust = -1;
+};
+TimeHistory & time_history();
 
 enum class NodeType {
     NonPV,

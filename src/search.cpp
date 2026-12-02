@@ -512,6 +512,12 @@ Move find_immediate_mate(
 
 }
 
+TimeHistory & time_history()
+{
+    static TimeHistory history;
+    return history;
+}
+
 void search_position(Worker & worker)
 {
     auto & si = worker.si;
@@ -736,15 +742,31 @@ void search_position(Worker & worker)
                 : Move{};
     };
 
+    // Stockfish 19's stop rule (si.stockfish_time): after each iteration,
+    // the optimum scaled by a falling score, by how long the best move has
+    // been stable, by how often it changed and by its share of the nodes.
+    TimeHistory & history = time_history();
+    std::array<int, 4> iteration_values;
+    iteration_values.fill(history.best_previous_score == Value::infinite ? 0 : history.best_previous_score);
+    size_t iteration_index = 0;
+    double best_move_changes = 0;
+    double time_reduction = 1;
+    int last_best_move_depth = 0;
+    Move last_best_move {};
+    const auto interpolate = [](double x, double x0, double x1, double y0, double y1) {
+        return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    };
+
     for (auto depth = 1; depth <= max_depth; ++depth) {
         if (worker.time_expired()) {
             restore_completed_bestmove();
             break;
         }
+        best_move_changes /= 2;
 
         // Past the soft limit no new iteration starts, except once when the last one
         // changed the best move or swung the score, and only with 10 * inc + 1 s left.
-        if (worker.id == 0 && depth > 1 && si.soft_time_expired()) {
+        if (worker.id == 0 && depth > 1 && !si.stockfish_time && si.soft_time_expired()) {
             const int uci_time = si.board.side == white ? si.wtime : si.btime;
             const int uci_inc  = si.board.side == white
                 ? (si.winc != -1 ? si.winc : 0)
@@ -861,7 +883,8 @@ void search_position(Worker & worker)
 
             // Shallow iterations' node counts are noise, and without a clock there is no
             // deadline to move.
-            if (depth >= cfgmgr.node_tm_depth_gate
+            if (!si.stockfish_time
+                && depth >= cfgmgr.node_tm_depth_gate
                 && si.soft_time_budget.count() >= 0
                 && is_active_root_move(worker.bestmove)
                 && si.nodes > iteration_start_nodes) {
@@ -940,6 +963,44 @@ void search_position(Worker & worker)
             suppressed_info.clear();
         }
 
+        {
+            search::SearchState & st = search::state_for(worker.id);
+            best_move_changes += static_cast<double>(st.best_move_changes);
+            st.best_move_changes = 0;
+            if (worker.bestmove != last_best_move) {
+                last_best_move = worker.bestmove;
+                last_best_move_depth = depth;
+            }
+            bool stop = false;
+            if (si.stockfish_time && !st.root_moves.empty()) {
+                const double nodes_effort = static_cast<double>(st.root_moves[0].effort) * 100000.0
+                    / static_cast<double>(std::max<uint64_t>(1, si.nodes));
+                const double falling_eval = std::clamp(
+                    (11.48 + 2.30 * (search::to_internal(history.best_previous_average) - search::to_internal(value))
+                         + 1.1 * (search::to_internal(iteration_values[iteration_index]) - search::to_internal(value)))
+                        / 100.0,
+                    0.576, 1.728);
+                time_reduction = std::clamp(
+                    interpolate(depth - last_best_move_depth, 4.96, 18.79, 0.639, 1.712), 0.629, 1.544);
+                const double reduction = (1.468 + history.previous_time_reduction) / (2.284 * time_reduction);
+                const double instability = 1.077 + 2.229 * best_move_changes;
+                const double effort = std::clamp(interpolate(nodes_effort, 75800, 104510, 0.969, 0.714), 0.693, 0.838);
+                double total = static_cast<double>(si.soft_time_budget.count()) * falling_eval * reduction
+                             * instability * effort;
+                if (st.root_moves.size() == 1)
+                    total = std::min(500.0, total);
+                const double maximum = static_cast<double>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(si.stoptime - si.starttime).count());
+                stop = static_cast<double>(si.elapsed_time.count()) > std::min(total, maximum);
+            }
+            iteration_values[iteration_index] = value;
+            iteration_index = (iteration_index + 1) & 3;
+            if (stop) {
+                thread::pool.stop = true;
+                break;
+            }
+        }
+
         if (shortest_mate.moves == 1) {
             eventlog::log<eventlog::Log::info>("Breaking search loop: found mate in 1, shortest_mate.move={}, worker.bestmove={}\n", 
                 shortest_mate.move, worker.bestmove);
@@ -948,6 +1009,11 @@ void search_position(Worker & worker)
     }
     
     if (worker.id == 0) {
+        history.previous_time_reduction = time_reduction;
+        if (const search::SearchState & st = search::state_for(0); !st.root_moves.empty()) {
+            history.best_previous_score = st.root_moves[0].score;
+            history.best_previous_average = st.root_moves[0].average_score;
+        }
         si.update_elapsed_time();
         if (si.has_searchmoves)
             ucilog("info string forced score {}\n", uci_cp(value, board));
