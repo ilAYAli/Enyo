@@ -581,6 +581,7 @@ LoadResult load_network(const char * path) {
 }
 
 void activate(std::unique_ptr<Model> model) {
+    model->share_weights();
     active_model = std::move(model);
     ++model_generation;
 }

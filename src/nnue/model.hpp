@@ -6,6 +6,7 @@
 #include "nnue/load_result.hpp"
 #include "pawn_pairs.hpp"
 #include "feature_types.hpp"
+#include "shared_weights.hpp"
 
 #include <array>
 #include <cstddef>
@@ -119,6 +120,12 @@ public:
 
     bool uses_pawn_pairs() const;
 
+    // Points the feature-transformer weights at the copy other engine
+    // processes on this host with the same net use, creating it if there is
+    // none; keeps the private copy if that fails.
+    void share_weights();
+    bool weights_shared() const { return shared_; }
+
     template <size_t Hidden>
     void reset(Accumulator<Hidden> & accumulator) const;
     template <size_t Hidden>
@@ -167,10 +174,11 @@ private:
 
     // [0, hidden_) used.
     std::array<int16_t, hidden_size_1280> biases_{};
-    std::vector<int16_t> halfka_weights_;
-    std::vector<int8_t> threat_weights_;
-    std::vector<int32_t> halfka_psqt_weights_;
-    std::vector<int32_t> threat_psqt_weights_;
+    WeightArray<int16_t> halfka_weights_;
+    WeightArray<int8_t> threat_weights_;
+    WeightArray<int32_t> halfka_psqt_weights_;
+    WeightArray<int32_t> threat_psqt_weights_;
+    SharedWeights shared_weights_;
     std::array<LayerStack, output_buckets> layers_{};
     // Empty unless the net's fc0 is 64 wide or its hidden 1280; then the
     // one in use replaces layers_.
@@ -181,6 +189,7 @@ private:
     BucketScheme bucket_scheme_ = BucketScheme::piece_count;
     FeatureVariant feature_variant_ = FeatureVariant::legacy;
     KingInputs king_inputs_ = KingInputs::halfkav2_hm;
+    bool shared_ = false;
 };
 
 inline constexpr uint32_t format_version = 0x6A448AFAu;

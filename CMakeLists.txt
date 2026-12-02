@@ -239,6 +239,7 @@ set(ENYO_NNUE_MODEL_SOURCES
     src/nnue/legacy_full_threats.cpp
     src/nnue/pawn_pairs.cpp
     src/nnue/model.cpp
+    src/nnue/shared_weights.cpp
     src/nnue/evaluator.cpp
 )
 

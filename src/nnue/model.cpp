@@ -597,6 +597,64 @@ bool Model::uses_pawn_pairs() const {
     return feature_variant_ == FeatureVariant::current_with_pairs;
 }
 
+void Model::share_weights() {
+    const auto bytes = [](const auto & weights) { return weights.size() * sizeof(weights[0]); };
+    const std::array<const std::byte *, 4> sources = {
+        reinterpret_cast<const std::byte *>(halfka_weights_.data()),
+        reinterpret_cast<const std::byte *>(threat_weights_.data()),
+        reinterpret_cast<const std::byte *>(halfka_psqt_weights_.data()),
+        reinterpret_cast<const std::byte *>(threat_psqt_weights_.data()),
+    };
+    const std::array<size_t, 4> sizes = {
+        bytes(halfka_weights_), bytes(threat_weights_),
+        bytes(halfka_psqt_weights_), bytes(threat_psqt_weights_)};
+    // Each array starts on a cache line, as the accumulator rows assume.
+    std::array<size_t, 4> offsets{};
+    size_t total = 0;
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        offsets[i] = total;
+        total += (sizes[i] + 63) & ~size_t{63};
+    }
+    if (total == 0)
+        return;
+
+    // Named by content, so only processes with the same net (and the same
+    // layout of it) meet.
+    uint64_t key = 0xcbf29ce484222325ULL;
+    const auto mix = [&](uint64_t word) { key = (key ^ word) * 0x100000001b3ULL; };
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        mix(sizes[i]);
+        size_t at = 0;
+        for (; at + sizeof(uint64_t) <= sizes[i]; at += sizeof(uint64_t)) {
+            uint64_t word;
+            std::memcpy(&word, sources[i] + at, sizeof word);
+            mix(word);
+        }
+        for (; at < sizes[i]; ++at)
+            mix(static_cast<uint64_t>(sources[i][at]));
+    }
+
+    const std::byte * shared = shared_weights_.attach(
+        key, total,
+        [&](std::byte * destination) {
+            for (size_t i = 0; i < sizes.size(); ++i)
+                std::memcpy(destination + offsets[i], sources[i], sizes[i]);
+        },
+        [&](const std::byte * region) {
+            for (size_t i = 0; i < sizes.size(); ++i)
+                if (std::memcmp(region + offsets[i], sources[i], sizes[i]) != 0)
+                    return false;
+            return true;
+        });
+    if (!shared)
+        return;
+    halfka_weights_.attach(reinterpret_cast<const int16_t *>(shared + offsets[0]));
+    threat_weights_.attach(reinterpret_cast<const int8_t *>(shared + offsets[1]));
+    halfka_psqt_weights_.attach(reinterpret_cast<const int32_t *>(shared + offsets[2]));
+    threat_psqt_weights_.attach(reinterpret_cast<const int32_t *>(shared + offsets[3]));
+    shared_ = true;
+}
+
 LoadResult Model::load(const char * path) {
     BinaryReader reader(path);
     if (!reader)
@@ -890,7 +948,7 @@ void Model::apply_deltas(
     std::array<int32_t, output_buckets> psqt{};
     if (parent)
         psqt = parent->psqt;
-    const auto apply_psqt = [&](const std::vector<int32_t> & weights, DeltaView deltas) {
+    const auto apply_psqt = [&](const WeightArray<int32_t> & weights, DeltaView deltas) {
         for (const FeatureIndex index : deltas.added) {
             const int32_t * row = weights.data() + size_t{index} * output_buckets;
             for (size_t b = 0; b < output_buckets; ++b)
@@ -1007,7 +1065,7 @@ void Model::apply_cached_king(
 #endif
 
     const auto apply_psqt = [&](std::array<int32_t, output_buckets> & psqt,
-                                const std::vector<int32_t> & weights, DeltaView deltas) {
+                                const WeightArray<int32_t> & weights, DeltaView deltas) {
         for (const FeatureIndex index : deltas.added) {
             const int32_t * row = weights.data() + size_t{index} * output_buckets;
             for (size_t b = 0; b < output_buckets; ++b)
