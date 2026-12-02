@@ -308,7 +308,7 @@ TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, in
 TimeAllocation stockfish_allocation(const Board & b, int uci_time, int uci_inc)
 {
     using namespace std::chrono;
-    constexpr double move_overhead = 10;
+    const double move_overhead = cfgmgr.move_overhead;
     const bool started_black = (b.side == black) != ((b.histply & 1) != 0);
     const int ply = 2 * (static_cast<int>(b.gamestate.full_moves) - 1) + static_cast<int>(b.histply)
                   + (started_black ? 1 : 0);

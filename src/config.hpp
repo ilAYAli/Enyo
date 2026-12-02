@@ -94,6 +94,11 @@ public:
     // + inc * tm_inc_frac / 100; hard = min(time / 6, soft * 3).
     int tm_inc_time_div = 22;
     int tm_inc_frac = 75;
+    // Milliseconds the ported sudden-death allocation sets aside per move for
+    // the time between bestmove and the clock stopping. 10 suits local
+    // matches; online play loses more to network lag: on lichess the maximum
+    // of 81% of the clock left too little and lost games on time.
+    int move_overhead = 10;
     // Shaping of the net's output (see ScaleNetOutput).
     int eval_psqt_weight = 127;          // /128
     int eval_positional_weight = 129;    // /128
@@ -191,6 +196,7 @@ public:
             concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
             concat("tm_inc_time_div", "spin", tm_inc_time_div, int(8), int(200)) +
             concat("tm_inc_frac", "spin", tm_inc_frac, int(0), int(100)) +
+            concat("move_overhead", "spin", move_overhead, int(0), int(5000)) +
             concat("eval_psqt_weight", "spin", eval_psqt_weight, int(64), int(192)) +
             concat("eval_positional_weight", "spin", eval_positional_weight, int(64), int(192)) +
             concat("eval_complexity_div", "spin", eval_complexity_div, int(2000), int(100000)) +
@@ -229,6 +235,8 @@ public:
             tm_inc_time_div = std::clamp(std::stoi(value), 8, 200);
         else if (lc == "tm_inc_frac")
             tm_inc_frac = std::clamp(std::stoi(value), 0, 100);
+        else if (lc == "move_overhead")
+            move_overhead = std::clamp(std::stoi(value), 0, 5000);
         else if (lc == "eval_psqt_weight")
             eval_psqt_weight = std::clamp(std::stoi(value), 64, 192);
         else if (lc == "eval_positional_weight")
