@@ -809,26 +809,32 @@ void Model::apply_deltas(
     // changed row is folded in, instead of a read-modify-write of the whole
     // accumulator per row.
     const int16_t * source = parent ? parent->values.data() : biases_.data();
+    // Locals, not the views and members: the stores to `result` may alias
+    // them as far as the compiler knows, so it would reload them every tile.
+    int16_t * const destination = result.values.data();
+    const int8_t * const threat_rows = threat_weights_.data();
+    const FeatureIndex * const threats_added = threats.added.data();
+    const FeatureIndex * const threats_removed = threats.removed.data();
+    const size_t threats_added_size = threats.added.size();
+    const size_t threats_removed_size = threats.removed.size();
     const auto apply_tiles = [&](const auto & apply_halfka) {
         for (size_t i = 0; i < Hidden; i += simd::tile) {
             simd::Vec v[simd::tile_regs];
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 v[k] = simd::load(source + i + simd::lanes * k);
             apply_halfka(v, i);
-            for (const FeatureIndex index : threats.added) {
-                const int8_t * row =
-                    threat_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t r = 0; r < threats_added_size; ++r) {
+                const int8_t * row = threat_rows + size_t{threats_added[r]} * Hidden + i;
                 for (size_t k = 0; k < simd::tile_regs; ++k)
                     v[k] = simd::add(v[k], simd::load_widen(row + simd::lanes * k));
             }
-            for (const FeatureIndex index : threats.removed) {
-                const int8_t * row =
-                    threat_weights_.data() + size_t{index} * Hidden + i;
+            for (size_t r = 0; r < threats_removed_size; ++r) {
+                const int8_t * row = threat_rows + size_t{threats_removed[r]} * Hidden + i;
                 for (size_t k = 0; k < simd::tile_regs; ++k)
                     v[k] = simd::sub(v[k], simd::load_widen(row + simd::lanes * k));
             }
             for (size_t k = 0; k < simd::tile_regs; ++k)
-                simd::store(result.values.data() + i + simd::lanes * k, v[k]);
+                simd::store(destination + i + simd::lanes * k, v[k]);
         }
     };
     const auto apply_fixed = [&]<size_t Added, size_t Removed>() {
