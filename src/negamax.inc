@@ -696,6 +696,27 @@ bool in_legal_list(Board & b, Move m)
 // Enyo's search threads run on the default 512 KB stack).
 template <Color Us>
 class MovePicker {
+    struct MoveSink {
+        ScoredMove *moves;
+        int &count;
+        Move tt_move;
+        bool captures_only;
+        bool found = false;
+
+        void clear()
+        {
+            count = 0;
+            found = false;
+        }
+        void emplace(Move move)
+        {
+            if (move == tt_move)
+                found = true;
+            if (!captures_only || is_tactical(move))
+                moves[count++] = {0, move};
+        }
+    };
+
 public:
     enum Stage {
         main_tt, capture_init, good_capture, quiet_init, good_quiet, bad_capture, bad_quiet,
@@ -709,28 +730,28 @@ public:
         : c(c), ni(ni), hv(hv), tt_move(ttm), depth(d), ply(pl)
     {
         acquire();
-        Movelist legal;
         defer_captures = !in_check && ttm && is_normal(ttm) && !is_tactical(ttm);
-        if (in_check)
-            generate_legal_moves<Us>(c.b, legal);
-        else if (!defer_captures)
-            generate_legal_tactical_moves<Us>(c.b, legal);
         bool tt_ok = false;
-        if (ttm) {
-            if (in_check || is_tactical(ttm) || is_promotion(ttm))
-                tt_ok = std::ranges::find(legal, ttm) != legal.end();
-            else if (ttm.flags() == Move::Flags::castle)
-                tt_ok = in_legal_list<Us>(c.b, ttm);
-            else
-                tt_ok = quiet_move_legal<Us>(c.b, ttm);
-        }
         if (in_check) {
-            for (const Move m : legal)
-                moves[n_all++] = {0, m};
+            MoveSink sink{moves, n_all, ttm, false};
+            generate_legal_moves<Us>(c.b, sink);
             n_capt = n_all;
+            tt_ok = sink.found;
             stage = evasion_tt + !tt_ok;
         } else {
-            append_captures(legal);
+            if (!defer_captures) {
+                MoveSink sink{moves, n_all, ttm, true};
+                generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
+                n_capt = n_all;
+                if (is_tactical(ttm) || is_promotion(ttm))
+                    tt_ok = sink.found;
+            }
+            if (ttm && !tt_ok) {
+                if (ttm.flags() == Move::Flags::castle)
+                    tt_ok = in_legal_list<Us>(c.b, ttm);
+                else if (!is_tactical(ttm) && !is_promotion(ttm))
+                    tt_ok = quiet_move_legal<Us>(c.b, ttm);
+            }
             stage = (depth > 0 ? main_tt : qsearch_tt) + !tt_ok;
         }
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
@@ -741,10 +762,10 @@ public:
         : c(c), ni(ni), hv(hv), tt_move(ttm), threshold(th), depth(0), ply(0)
     {
         acquire();
-        Movelist legal;
-        generate_legal_tactical_moves<Us>(c.b, legal);
-        const bool tt_ok = ttm && is_tactical(ttm) && std::ranges::find(legal, ttm) != legal.end();
-        append_captures(legal);
+        MoveSink sink{moves, n_all, ttm, true};
+        generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
+        const bool tt_ok = ttm && is_tactical(ttm) && sink.found;
+        n_capt = n_all;
         cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
         stage = probcut_tt + !tt_ok;
     }
@@ -771,9 +792,9 @@ public:
             case probcut_init:
             case qcapture_init:
                 if (defer_captures) {
-                    Movelist legal;
-                    generate_legal_tactical_moves<Us>(c.b, legal);
-                    append_captures(legal);
+                    MoveSink sink{moves, n_all, tt_move, true};
+                    generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
+                    n_capt = n_all;
                 }
                 cur = end_bad_captures = moves;
                 end_cur = end_captures = score_captures();
@@ -794,10 +815,10 @@ public:
 
             case quiet_init:
                 if (!skip_quiets) {
-                    Movelist all;
-                    generate_legal_quiet_moves<Us>(c.b, all);
-                    for (const Move m : all)
-                        moves[n_all++] = {0, m};
+                    int quiet_count = 0;
+                    MoveSink sink{moves + n_capt, quiet_count, tt_move, false};
+                    generate_legal_moves<Us, true, true, MoveGeneration::quiet>(c.b, sink);
+                    n_all += quiet_count;
                     end_cur = end_generated = score_quiets();
                     partial_insertion_sort(cur, end_cur, -3560 * depth);
                 }
@@ -843,14 +864,6 @@ public:
     }
 
 private:
-    void append_captures(const Movelist & legal)
-    {
-        for (const Move move : legal)
-            if (is_tactical(move))
-                moves[n_all++] = {0, move};
-        n_capt = n_all;
-    }
-
     void acquire()
     {
         auto & st = c.st;

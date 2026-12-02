@@ -906,8 +906,9 @@ bitboard_t generate_pawn_moves(Board & b, Movelist & moves)
 
 // Fills a caller-owned list: the by-value overload below costs a ~1 KB copy
 // per call on the search's hot path.
-template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true, MoveGeneration Generation = MoveGeneration::all>
-void generate_legal_moves(Board & b, Movelist & legal_moves)
+template <Color Us, bool UpdateZobrist = true, bool UpdateNNUE = true, MoveGeneration Generation = MoveGeneration::all,
+          typename MoveList = Movelist>
+void generate_legal_moves(Board & b, MoveList & legal_moves)
 {
     constexpr Color Them = ~Us;
 
