@@ -674,10 +674,10 @@ void Uci::ensure_hash_size()
 
 void Uci::newgame()
 {
-    time_history() = {};
     b.set();
     tt::ttable.clear();
     thread::pool.kill();
+    time_history() = {};
     thread::pool.reset_saved_stats();
 }
 

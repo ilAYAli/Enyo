@@ -747,7 +747,9 @@ void search_position(Worker & worker)
     // been stable, by how often it changed and by its share of the nodes.
     TimeHistory & history = time_history();
     std::array<int, 4> iteration_values;
-    iteration_values.fill(history.best_previous_score == Value::infinite ? 0 : history.best_previous_score);
+    iteration_values.fill(0);
+    if (worker.id == 0)
+        iteration_values.fill(history.best_previous_score == Value::infinite ? 0 : history.best_previous_score);
     size_t iteration_index = 0;
     double best_move_changes = 0;
     double time_reduction = 1;
