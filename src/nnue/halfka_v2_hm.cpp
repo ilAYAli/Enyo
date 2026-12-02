@@ -5,7 +5,9 @@
 #include "board.hpp"
 #include "util.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cassert>
 
 namespace nnue::halfka_v2_hm {
 namespace {
@@ -51,25 +53,41 @@ FeatureIndex make_index(
 
 ActiveFeatures get_active_features(const enyo::Board & board, enyo::Color perspective) {
     ActiveFeatures features;
-    const auto king_square = static_cast<enyo::square_t>(
-        enyo::lsb(board.pt_bb[perspective][enyo::king]));
-
-    for (int color = enyo::white; color <= enyo::black; ++color) {
-        for (int piece = enyo::pawn; piece <= static_cast<int>(enyo::king); ++piece) {
-            uint64_t pieces = board.pt_bb[color][piece];
-            while (pieces) {
-                const auto square = static_cast<enyo::square_t>(enyo::pop_lsb(pieces));
-                features.values[features.size++] = make_index(
-                    perspective,
-                    square,
-                    static_cast<enyo::PieceType>(piece),
-                    static_cast<enyo::Color>(color),
-                    king_square);
-            }
+    const int net_king = to_nnue_square(static_cast<enyo::square_t>(
+        enyo::lsb(board.pt_bb[perspective][enyo::king])));
+    const int flip = 56 * static_cast<int>(perspective);
+    // An index is a king bucket, a 64-row piece block and the square with
+    // its bits flipped by `x`. Walking the blocks in order and each block's
+    // squares in the order of `square ^ x` yields the sorted list the
+    // refresh cache's merge needs without sorting it.
+    const int x = 7 ^ orientation(net_king) ^ flip;
+    const FeatureIndex bucket = static_cast<FeatureIndex>(king_buckets[net_king ^ flip]);
+    const auto append = [&](uint64_t pieces, int net_piece) {
+        // Flipping square bits 3-5 reverses the bytes, bits 0-2 the bits
+        // within each byte.
+        if (x & 56)
+            pieces = __builtin_bswap64(pieces);
+        if (x & 7) {
+            pieces = ((pieces >> 1) & 0x5555555555555555ull) | ((pieces & 0x5555555555555555ull) << 1);
+            pieces = ((pieces >> 2) & 0x3333333333333333ull) | ((pieces & 0x3333333333333333ull) << 2);
+            pieces = ((pieces >> 4) & 0x0f0f0f0f0f0f0f0full) | ((pieces & 0x0f0f0f0f0f0f0f0full) << 4);
         }
+        const FeatureIndex block =
+            bucket + static_cast<FeatureIndex>(piece_square_index[perspective][net_piece]);
+        while (pieces)
+            features.values[features.size++] = block + enyo::pop_lsb(pieces);
+    };
+    // Own pieces' block comes before the opponent's for every piece type,
+    // and both kings share the last one.
+    const enyo::Color them = ~perspective;
+    for (int piece = enyo::pawn; piece < static_cast<int>(enyo::king); ++piece) {
+        const auto type = static_cast<enyo::PieceType>(piece);
+        append(board.pt_bb[perspective][piece], to_nnue_piece(perspective, type));
+        append(board.pt_bb[them][piece], to_nnue_piece(them, type));
     }
-
-    features.sort();
+    append(board.pt_bb[enyo::white][enyo::king] | board.pt_bb[enyo::black][enyo::king],
+           to_nnue_piece(enyo::white, enyo::king));
+    assert(std::is_sorted(features.values.begin(), features.values.begin() + features.size));
     return features;
 }
 

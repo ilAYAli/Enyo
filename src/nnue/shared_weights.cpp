@@ -1,6 +1,6 @@
 #include "shared_weights.hpp"
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <dirent.h>
 #include <cerrno>
 #include <fcntl.h>
@@ -16,11 +16,18 @@
 
 namespace nnue {
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 namespace {
 
 constexpr size_t huge_page = size_t{2} << 20;
+#if defined(__linux__)
 constexpr char directory[] = "/dev/shm";
+#else
+// macOS has no /dev/shm. A file mapped MAP_SHARED is one set of page-cache
+// pages for every process, which is all the sharing needs; the last user
+// removes it, so it is seldom written back.
+constexpr char directory[] = "/tmp";
+#endif
 constexpr char prefix[] = "enyo-weights-";
 
 std::string path_for(uint64_t key) {
@@ -56,17 +63,19 @@ void * map_aligned(int fd, size_t length, int protection) {
 
 // Shared memory gets huge pages only when asked; MADV_COLLAPSE also works
 // where the system setting for shared memory is "never".
-void request_huge_pages(void * map, size_t length) {
+void request_huge_pages([[maybe_unused]] void * map, [[maybe_unused]] size_t length) {
 #if defined(MADV_HUGEPAGE)
     ::madvise(map, length, MADV_HUGEPAGE);
 #endif
 }
 
-void collapse(void * map, size_t length) {
+void collapse([[maybe_unused]] void * map, [[maybe_unused]] size_t length) {
+#if defined(__linux__)
 #if !defined(MADV_COLLAPSE)
     constexpr int MADV_COLLAPSE = 25;
 #endif
     ::madvise(map, length, MADV_COLLAPSE);
+#endif
 }
 
 // Every process that maps a region holds a shared lock on it, so a region
@@ -90,6 +99,16 @@ void remove_unused(const std::string & keep) {
         ::close(fd);
     }
     ::closedir(dir);
+}
+
+// posix_fallocate reports a full /dev/shm here; writing a sparse file would
+// instead raise SIGBUS. macOS has no posix_fallocate, and /tmp is on disk.
+bool allocate(int fd, size_t length) {
+#if defined(__linux__)
+    return ::posix_fallocate(fd, 0, static_cast<off_t>(length)) == 0;
+#else
+    return ::ftruncate(fd, static_cast<off_t>(length)) == 0;
+#endif
 }
 
 } // namespace
@@ -154,10 +173,8 @@ const std::byte * SharedWeights::attach_locked(
     fd = ::mkostemp(temporary.data(), O_CLOEXEC);
     if (fd < 0)
         return nullptr;
-    // posix_fallocate reports a full /dev/shm here; writing a sparse file
-    // would instead raise SIGBUS.
     void * map = nullptr;
-    if (::flock(fd, LOCK_SH) != 0 || ::posix_fallocate(fd, 0, static_cast<off_t>(length)) != 0
+    if (::flock(fd, LOCK_SH) != 0 || !allocate(fd, length)
         || !(map = map_aligned(fd, length, PROT_READ | PROT_WRITE))) {
         ::unlink(temporary.c_str());
         ::close(fd);
