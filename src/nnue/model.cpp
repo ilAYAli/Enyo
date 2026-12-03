@@ -411,6 +411,16 @@ void add_wrapped(int16_t & destination, int value) {
     destination = std::bit_cast<int16_t>(bits);
 }
 
+// Vectorised across features, the PSQT sums become gathers; clang takes them
+// for long feature lists, and with a PGO profile for short ones too (PGO made
+// the 3M-node search 9.6% slower on Intel). One vector add of the 8 buckets
+// per feature is cheaper at every length.
+#if defined(__clang__)
+#define NO_FEATURE_VECTORIZE _Pragma("clang loop vectorize(disable)")
+#else
+#define NO_FEATURE_VECTORIZE
+#endif
+
 // The accumulator update's vector ops, one register tile at a time.
 namespace simd {
 #if defined(__AVX512BW__)
@@ -949,11 +959,13 @@ void Model::apply_deltas(
     if (parent)
         psqt = parent->psqt;
     const auto apply_psqt = [&](const WeightArray<int32_t> & weights, DeltaView deltas) {
+        NO_FEATURE_VECTORIZE
         for (const FeatureIndex index : deltas.added) {
             const int32_t * row = weights.data() + size_t{index} * output_buckets;
             for (size_t b = 0; b < output_buckets; ++b)
                 psqt[b] += row[b];
         }
+        NO_FEATURE_VECTORIZE
         for (const FeatureIndex index : deltas.removed) {
             const int32_t * row = weights.data() + size_t{index} * output_buckets;
             for (size_t b = 0; b < output_buckets; ++b)
@@ -1066,11 +1078,13 @@ void Model::apply_cached_king(
 
     const auto apply_psqt = [&](std::array<int32_t, output_buckets> & psqt,
                                 const WeightArray<int32_t> & weights, DeltaView deltas) {
+        NO_FEATURE_VECTORIZE
         for (const FeatureIndex index : deltas.added) {
             const int32_t * row = weights.data() + size_t{index} * output_buckets;
             for (size_t b = 0; b < output_buckets; ++b)
                 psqt[b] += row[b];
         }
+        NO_FEATURE_VECTORIZE
         for (const FeatureIndex index : deltas.removed) {
             const int32_t * row = weights.data() + size_t{index} * output_buckets;
             for (size_t b = 0; b < output_buckets; ++b)
