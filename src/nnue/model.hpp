@@ -2,6 +2,7 @@
 
 #include "full_threats.hpp"
 #include "halfka_v2_hm.hpp"
+#include "hugepages.hpp"
 #include "legacy_full_threats.hpp"
 #include "nnue/load_result.hpp"
 #include "pawn_pairs.hpp"
@@ -93,6 +94,16 @@ enum class KingInputs : uint8_t {
 
 class Model {
 public:
+    // The layer stacks are held inline and read at every evaluation.
+    static void * operator new(size_t bytes)
+    {
+        return enyo::HugePageAllocator<std::byte>{}.allocate(bytes);
+    }
+    static void operator delete(void * p, size_t bytes)
+    {
+        enyo::HugePageAllocator<std::byte>{}.deallocate(static_cast<std::byte *>(p), bytes);
+    }
+
     LoadResult load(const char * path);
     // The weights of an Enyo net, laid out as `layout` says; defined with the
     // rest of the format in nnue/enyo/enyo_nn_loader.cpp.

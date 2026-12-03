@@ -4,6 +4,7 @@
 #include "config.hpp"
 #include "full_threats.hpp"
 #include "halfka_v2_hm.hpp"
+#include "hugepages.hpp"
 #include "nnue/enyo/enyo_halfka.hpp"
 #include "model.hpp"
 
@@ -102,9 +103,9 @@ struct CacheEntry {
 
 template <size_t Hidden>
 struct Stack {
-    std::vector<PlyState<Hidden>> plies;
+    std::vector<PlyState<Hidden>, enyo::HugePageAllocator<PlyState<Hidden>>> plies;
     // [perspective * 64 + king square]; empty until first used.
-    std::vector<CacheEntry<Hidden>> cache;
+    std::vector<CacheEntry<Hidden>, enyo::HugePageAllocator<CacheEntry<Hidden>>> cache;
     uint64_t cache_generation = 0;
 
     CacheEntry<Hidden> & entry(enyo::Color perspective, enyo::square_t king) {
@@ -383,7 +384,7 @@ bool update_from_move(
 // listed ancestor and the pending changes of the plies after it.
 template <size_t Hidden>
 void ensure_halfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
-    std::vector<PlyState<Hidden>> & plies = stack.plies;
+    auto & plies = stack.plies;
     size_t first = ply;
     while (!plies[first].halfka_listed[color]) {
         assert(first > 0);
@@ -403,7 +404,7 @@ void ensure_halfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
 // the current line.
 template <size_t Hidden>
 void materialize(Stack<Hidden> & stack, size_t ply) {
-    std::vector<PlyState<Hidden>> & plies = stack.plies;
+    auto & plies = stack.plies;
     size_t first = ply;
     while (!plies[first].computed) {
         assert(first > 0);
@@ -468,7 +469,7 @@ int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimi
 // the previous position, from scratch otherwise.
 template <KingInputs Inputs, size_t Hidden>
 void rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
-    std::vector<PlyState<Hidden>> & plies = stack.plies;
+    auto & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
     // A child still pending, or without its own HalfKA lists, holds changes
     // relative to the position this ply held; it must not be reused under the

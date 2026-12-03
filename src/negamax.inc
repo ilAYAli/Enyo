@@ -190,8 +190,20 @@ struct SearchState {
     std::vector<Move> last_iteration_pv;
     Stack stack[MAX_PLY + 10];
     PvLine root_pv;
-    std::vector<ScoredMove> arena = std::vector<ScoredMove>(size_t{4096} * MAX_MOVES);
+    std::vector<ScoredMove, enyo::HugePageAllocator<ScoredMove>> arena =
+        std::vector<ScoredMove, enyo::HugePageAllocator<ScoredMove>>(size_t{4096} * MAX_MOVES);
     size_t arena_top = 0;
+
+    // The histories are ~37 MB read at random every node: on 4 KB pages
+    // nearly every lookup also misses the L1 TLB.
+    static void * operator new(size_t bytes)
+    {
+        return enyo::HugePageAllocator<std::byte>{}.allocate(bytes);
+    }
+    static void operator delete(void * p, size_t bytes)
+    {
+        enyo::HugePageAllocator<std::byte>{}.deallocate(static_cast<std::byte *>(p), bytes);
+    }
 
     void clear()
     {

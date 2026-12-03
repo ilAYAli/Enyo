@@ -14,6 +14,7 @@
 #include <vector>
 #include <unistd.h>
 
+#include "hugepages.hpp"
 #include "nnue.hpp"
 #include "probe.hpp"
 #include "types.hpp"
