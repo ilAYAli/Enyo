@@ -15,7 +15,7 @@ using square_t   = uint8_t;
 
 constexpr int MAX_HISTORY = 1024;   // max # moves in a game
 constexpr int MAX_MOVES   = 256;    // max # moves in a given position
-constexpr int MAX_PLY     = 64;     // max depth
+constexpr int MAX_PLY     = 128;    // TT depth is a signed byte; stored depths reach MAX_PLY - 1
 
 
 //----[ bitboards (h1 indexed) ]-----------------------------------------------

@@ -170,7 +170,7 @@ TEST(tt, packed_entry_round_trips_search_fields)
         EntryCase {Move {}, Value::draw, tt::ExactBound, -5, 0},
         EntryCase {promotion, static_cast<Value>(-1234), tt::LowerBound, 0, 90},
         // age is 7 bits since the wasPv bit widened the flag field
-        EntryCase {promotion, Value::none, tt::UpperBound, MAX_PLY, 127},
+        EntryCase {promotion, Value::none, tt::UpperBound, MAX_PLY - 1, 127},
     };
 
     EXPECT_EQ(sizeof(tt::SMPentry), 16U);
@@ -209,21 +209,21 @@ TEST(tt, packed_table_preserves_replacement_contract)
 
     Move original {e2, white, pawn, e4};
     const uint64_t key = 0x123456789ABCDEF0ULL;
-    table.store(key, original, static_cast<Value>(321), tt::LowerBound, MAX_PLY);
+    table.store(key, original, static_cast<Value>(321), tt::LowerBound, MAX_PLY - 1);
 
     auto hit = table.probe(key);
     ASSERT_TRUE(hit.has_value());
     EXPECT_EQ(hit->move, original);
     EXPECT_EQ(hit->value, static_cast<Value>(321));
     EXPECT_EQ(hit->flag, tt::LowerBound);
-    EXPECT_EQ(hit->depth, MAX_PLY);
+    EXPECT_EQ(hit->depth, MAX_PLY - 1);
 
     Move shallower {d2, white, pawn, d4};
     table.store(key, shallower, static_cast<Value>(123), tt::UpperBound, -5);
     hit = table.probe(key);
     ASSERT_TRUE(hit.has_value());
     EXPECT_EQ(hit->move, original);
-    EXPECT_EQ(hit->depth, MAX_PLY);
+    EXPECT_EQ(hit->depth, MAX_PLY - 1);
 
     table.store(key, shallower, static_cast<Value>(-456), tt::ExactBound, -5);
     hit = table.probe(key);
