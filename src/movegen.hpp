@@ -913,10 +913,23 @@ void generate_legal_moves(Board & b, MoveList & legal_moves)
     constexpr Color Them = ~Us;
 
     init_pinner_blocker_bb<Us>(b);
-    init_attacks_bb<Them>(b);
 
+    // Only the king's square, its destinations and the castling path are
+    // asked about: checking them one by one is cheaper than the opponent's
+    // whole attack map. The king is left out of the occupancy so that it does
+    // not shield the squares behind it from a slider.
     square_t const king_sq = lsb(b.pt_bb[Us][king]);
-    const bool king_in_check = b.all_attacks_bb[Them] & (1ULL << king_sq);
+    const bitboard_t occupied_without_king = (b.color_bb[white] | b.color_bb[black]) & ~b.pt_bb[Us][king];
+    const auto attacked = [&](square_t sq) {
+        return (attackers_to(b, sq, occupied_without_king) & b.color_bb[Them]) != 0;
+    };
+    const auto path_attacked = [&](bitboard_t path) {
+        while (path)
+            if (attacked(pop_lsb(path)))
+                return true;
+        return false;
+    };
+    const bool king_in_check = attacked(king_sq);
     const bitboard_t destinations = Generation == MoveGeneration::tactical ? b.color_bb[Them]
                                  : Generation == MoveGeneration::quiet ? ~(b.color_bb[Us] | b.color_bb[Them])
                                                                        : ~bitboard_t{0};
@@ -1172,14 +1185,11 @@ void generate_legal_moves(Board & b, MoveList & legal_moves)
         constexpr bitboard_t queenside_castle_mask = 0x3000000000000030 & (Us == white ? rank_1 : rank_8);
         constexpr square_t king_home = Us == white ? e1 : e8;
 
-        const bool can_castle_kingside  = !king_in_check && !(b.all_attacks_bb[Them] & kingside_castle_mask);
-        const bool can_castle_queenside = !king_in_check && !(b.all_attacks_bb[Them] & queenside_castle_mask);
-
         bitboard_t king_mask = king_moves<Us, true>(b, king_sq) & destinations;
         while (king_mask) {
             const auto dst_sq = pop_lsb(king_mask);
             const auto dst_mask = 1ULL << dst_sq;
-            if (b.all_attacks_bb[Them] & (1ULL << dst_sq))
+            if (attacked(dst_sq))
                 continue;
 
             const auto dst_piece = get_piece_type<Them>(b, dst_sq);
@@ -1188,12 +1198,12 @@ void generate_legal_moves(Board & b, MoveList & legal_moves)
                 legal_moves.emplace(mv);
             } else { // king@home
                 if (dst_mask & file_g) { // kingside castle:
-                    if (can_castle_kingside) {
+                    if (!king_in_check && !path_attacked(kingside_castle_mask)) {
                         mv.set_flags(Move::Flags::castle);
                         legal_moves.emplace(mv);
                     }
                 } else if (dst_mask & file_c) { // queenside
-                    if (can_castle_queenside) {
+                    if (!king_in_check && !path_attacked(queenside_castle_mask)) {
                         mv.set_flags(Move::Flags::castle);
                         legal_moves.emplace(mv);
                     }
