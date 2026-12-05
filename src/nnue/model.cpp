@@ -417,8 +417,10 @@ void add_wrapped(int16_t & destination, int value) {
 // per feature is cheaper at every length.
 #if defined(__clang__)
 #define NO_FEATURE_VECTORIZE _Pragma("clang loop vectorize(disable)")
+#define NO_ROW_UNROLL _Pragma("clang loop unroll(disable)")
 #else
 #define NO_FEATURE_VECTORIZE
+#define NO_ROW_UNROLL
 #endif
 
 // The accumulator update's vector ops, one register tile at a time.
@@ -502,6 +504,7 @@ inline void apply_threat_rows(
     };
 
     size_t row = 0;
+    NO_ROW_UNROLL
     for (; row + 1 < indices.size(); row += 2) {
         const int8_t * first = weights + size_t{indices[row]} * hidden + offset;
         const int8_t * second = weights + size_t{indices[row + 1]} * hidden + offset;
@@ -977,11 +980,13 @@ void Model::apply_deltas(
                 v, i, Hidden, threat_rows,
                 std::span{threats_removed, threats_removed_size});
 #else
+            NO_ROW_UNROLL
             for (size_t r = 0; r < threats_added_size; ++r) {
                 const int8_t * row = threat_rows + size_t{threats_added[r]} * Hidden + i;
                 for (size_t k = 0; k < simd::tile_regs; ++k)
                     v[k] = simd::add(v[k], simd::load_widen(row + simd::lanes * k));
             }
+            NO_ROW_UNROLL
             for (size_t r = 0; r < threats_removed_size; ++r) {
                 const int8_t * row = threat_rows + size_t{threats_removed[r]} * Hidden + i;
                 for (size_t k = 0; k < simd::tile_regs; ++k)
@@ -1017,12 +1022,14 @@ void Model::apply_deltas(
     };
     const auto apply_dynamic = [&]() {
         apply_tiles([&](auto & v, size_t i) {
+            NO_ROW_UNROLL
             for (const FeatureIndex index : halfka.added) {
                 const int16_t * row =
                     halfka_weights_.data() + size_t{index} * Hidden + i;
                 for (size_t k = 0; k < simd::tile_regs; ++k)
                     v[k] = simd::add(v[k], simd::load(row + simd::lanes * k));
             }
+            NO_ROW_UNROLL
             for (const FeatureIndex index : halfka.removed) {
                 const int16_t * row =
                     halfka_weights_.data() + size_t{index} * Hidden + i;
@@ -1093,11 +1100,13 @@ void Model::apply_cached_king(
     assert((parent == nullptr) == (from == nullptr));
 #if defined(__AVX512BW__) || defined(__AVX2__) || defined(__ARM_NEON) || defined(__ARM_NEON__)
     const auto fold_halfka = [&](simd::Vec (&v)[simd::tile_regs], DeltaView deltas, size_t i) {
+        NO_ROW_UNROLL
         for (const FeatureIndex index : deltas.added) {
             const int16_t * row = halfka_weights_.data() + size_t{index} * Hidden + i;
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 v[k] = simd::add(v[k], simd::load(row + simd::lanes * k));
         }
+        NO_ROW_UNROLL
         for (const FeatureIndex index : deltas.removed) {
             const int16_t * row = halfka_weights_.data() + size_t{index} * Hidden + i;
             for (size_t k = 0; k < simd::tile_regs; ++k)
@@ -1133,11 +1142,13 @@ void Model::apply_cached_king(
         simd::apply_threat_rows<-1>(
             v, i, Hidden, threat_weights_.data(), threats.removed);
 #else
+        NO_ROW_UNROLL
         for (const FeatureIndex index : threats.added) {
             const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 v[k] = simd::add(v[k], simd::load_widen(row + simd::lanes * k));
         }
+        NO_ROW_UNROLL
         for (const FeatureIndex index : threats.removed) {
             const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
             for (size_t k = 0; k < simd::tile_regs; ++k)
