@@ -174,6 +174,8 @@ public:
 
 
 private:
+    void prepare_threat_weights();
+
     // current: FullThreats (nnue-pytorch Full_Threats+HalfKAv2_hm^ nets);
     // legacy: LegacyFullThreats (nn-0ee0657fb25e); current_with_pairs:
     // FullThreats + PawnPairs (nn-1a298aa575a0).

@@ -457,6 +457,64 @@ constexpr size_t tile_regs = 8;
 constexpr size_t tile = lanes * tile_regs;
 static_assert(hidden_size % tile == 0 && hidden_size_1280 % tile == 0);
 #endif
+
+#if defined(__AVX2__) && !defined(__AVX512BW__)
+struct ThreatRows {
+    Vec first;
+    Vec second;
+};
+
+inline ThreatRows pair_threat_rows(const int8_t * first, const int8_t * second) {
+    const Vec one = _mm256_set1_epi8(1);
+    const Vec a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(first));
+    const Vec b = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(second));
+    const Vec low = _mm256_maddubs_epi16(one, _mm256_unpacklo_epi8(a, b));
+    const Vec high = _mm256_maddubs_epi16(one, _mm256_unpackhi_epi8(a, b));
+    return {low, high};
+}
+
+inline ThreatRows single_threat_row(const int8_t * row) {
+    const Vec first = load_widen(row);
+    const Vec second = load_widen(row + 16);
+    return {
+        _mm256_permute2x128_si256(first, second, 0x20),
+        _mm256_permute2x128_si256(first, second, 0x31),
+    };
+}
+
+template <int Sign>
+inline void apply_threat_rows(
+    Vec (&accumulators)[tile_regs],
+    size_t offset,
+    size_t hidden,
+    const int8_t * weights,
+    std::span<const FeatureIndex> indices)
+{
+    static_assert(Sign == 1 || Sign == -1);
+    const auto apply = [&](size_t k, ThreatRows rows) {
+        if constexpr (Sign > 0) {
+            accumulators[k] = add(accumulators[k], rows.first);
+            accumulators[k + 1] = add(accumulators[k + 1], rows.second);
+        } else {
+            accumulators[k] = sub(accumulators[k], rows.first);
+            accumulators[k + 1] = sub(accumulators[k + 1], rows.second);
+        }
+    };
+
+    size_t row = 0;
+    for (; row + 1 < indices.size(); row += 2) {
+        const int8_t * first = weights + size_t{indices[row]} * hidden + offset;
+        const int8_t * second = weights + size_t{indices[row + 1]} * hidden + offset;
+        for (size_t k = 0; k < tile_regs; k += 2)
+            apply(k, pair_threat_rows(first + lanes * k, second + lanes * k));
+    }
+    if (row < indices.size()) {
+        const int8_t * last = weights + size_t{indices[row]} * hidden + offset;
+        for (size_t k = 0; k < tile_regs; k += 2)
+            apply(k, single_threat_row(last + lanes * k));
+    }
+}
+#endif
 } // namespace simd
 
 } // namespace
@@ -531,6 +589,25 @@ uint32_t pawn_pair_feature_transformer_hash() {
 
 uint32_t pawn_pair_network_hash() {
     return pawn_pair_feature_transformer_hash() ^ architecture_hash();
+}
+
+void Model::prepare_threat_weights() {
+#if defined(__AVX2__) && !defined(__AVX512BW__)
+    assert(hidden_ % 32 == 0);
+    assert(threat_weights_.size() % hidden_ == 0);
+    std::array<int8_t, 32> row{};
+    // AVX2 unpack is lane-local; this order makes each pair produce adjacent lanes.
+    for (size_t base = 0; base < threat_weights_.size(); base += hidden_) {
+        int8_t * weights = threat_weights_.data() + base;
+        for (size_t i = 0; i < hidden_; i += row.size()) {
+            std::copy_n(weights + i, 32, row.begin());
+            std::copy_n(row.begin(), 8, weights + i);
+            std::copy_n(row.begin() + 16, 8, weights + i + 8);
+            std::copy_n(row.begin() + 8, 8, weights + i + 16);
+            std::copy_n(row.begin() + 24, 8, weights + i + 24);
+        }
+    }
+#endif
 }
 
 void Model::get_threat_features(
@@ -765,6 +842,7 @@ LoadResult Model::load(const char * path) {
     }
     if (!reader.at_end())
         return {LoadStatus::invalid, "trailing bytes after the .nnue payload"};
+    prepare_threat_weights();
     return {LoadStatus::loaded, {}};
 }
 
@@ -837,17 +915,17 @@ void Model::update_threat(
                 : _mm512_sub_epi16(current, weights));
     }
 #elif defined(__AVX2__)
-    for (; i + 16 <= accumulator.values.size(); i += 16) {
-        const __m256i current = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i *>(accumulator.values.data() + i));
-        const __m128i bytes = _mm_loadu_si128(
-            reinterpret_cast<const __m128i *>(threat_weights_.data() + base + i));
-        const __m256i weights = _mm256_cvtepi8_epi16(bytes);
-        _mm256_storeu_si256(
-            reinterpret_cast<__m256i *>(accumulator.values.data() + i),
-            sign > 0
-                ? _mm256_add_epi16(current, weights)
-                : _mm256_sub_epi16(current, weights));
+    for (; i + 32 <= accumulator.values.size(); i += 32) {
+        const simd::ThreatRows weights =
+            simd::single_threat_row(threat_weights_.data() + base + i);
+        const simd::Vec first = simd::load(accumulator.values.data() + i);
+        const simd::Vec second = simd::load(accumulator.values.data() + i + 16);
+        simd::store(
+            accumulator.values.data() + i,
+            sign > 0 ? simd::add(first, weights.first) : simd::sub(first, weights.first));
+        simd::store(
+            accumulator.values.data() + i + 16,
+            sign > 0 ? simd::add(second, weights.second) : simd::sub(second, weights.second));
     }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
     for (; i + 8 <= accumulator.values.size(); i += 8) {
@@ -891,6 +969,14 @@ void Model::apply_deltas(
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 v[k] = simd::load(source + i + simd::lanes * k);
             apply_halfka(v, i);
+#if defined(__AVX2__) && !defined(__AVX512BW__)
+            simd::apply_threat_rows<1>(
+                v, i, Hidden, threat_rows,
+                std::span{threats_added, threats_added_size});
+            simd::apply_threat_rows<-1>(
+                v, i, Hidden, threat_rows,
+                std::span{threats_removed, threats_removed_size});
+#else
             for (size_t r = 0; r < threats_added_size; ++r) {
                 const int8_t * row = threat_rows + size_t{threats_added[r]} * Hidden + i;
                 for (size_t k = 0; k < simd::tile_regs; ++k)
@@ -901,6 +987,7 @@ void Model::apply_deltas(
                 for (size_t k = 0; k < simd::tile_regs; ++k)
                     v[k] = simd::sub(v[k], simd::load_widen(row + simd::lanes * k));
             }
+#endif
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 simd::store(destination + i + simd::lanes * k, v[k]);
         }
@@ -1040,6 +1127,12 @@ void Model::apply_cached_king(
             }
         }
 
+#if defined(__AVX2__) && !defined(__AVX512BW__)
+        simd::apply_threat_rows<1>(
+            v, i, Hidden, threat_weights_.data(), threats.added);
+        simd::apply_threat_rows<-1>(
+            v, i, Hidden, threat_weights_.data(), threats.removed);
+#else
         for (const FeatureIndex index : threats.added) {
             const int8_t * row = threat_weights_.data() + size_t{index} * Hidden + i;
             for (size_t k = 0; k < simd::tile_regs; ++k)
@@ -1050,6 +1143,7 @@ void Model::apply_cached_king(
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 v[k] = simd::sub(v[k], simd::load_widen(row + simd::lanes * k));
         }
+#endif
         for (size_t k = 0; k < simd::tile_regs; ++k)
             simd::store(result.values.data() + i + simd::lanes * k, v[k]);
     }
