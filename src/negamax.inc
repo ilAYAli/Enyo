@@ -10,7 +10,9 @@ namespace search {
 // ---------------------------------------------------------------- units ---
 constexpr int from_internal(int internal)
 {
-    return internal >= 0 ? (internal * 100 + 104) / 208 : -((-internal * 100 + 104) / 208);
+    // Division truncates toward zero, so rounding half away from zero needs
+    // only the sign of the bias: no branch on the sign of the value.
+    return (internal * 100 + (internal >= 0 ? 104 : -104)) / 208;
 }
 constexpr int to_internal(int enyo_units)
 {
