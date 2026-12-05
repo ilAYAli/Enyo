@@ -1260,12 +1260,17 @@ TEST(uci_root, expired_root_still_reports_score_before_bestmove) {
     thread::pool.wait();
     const auto out = testing::internal::GetCapturedStdout();
 
-    const auto score_pos = out.find("info depth 1 score cp 0");
+    const auto score_pos = out.find("info depth 1 score cp ");
     const auto bestmove_pos = out.find("bestmove ");
     ASSERT_NE(score_pos, std::string::npos) << out;
     ASSERT_NE(bestmove_pos, std::string::npos) << out;
     EXPECT_LT(score_pos, bestmove_pos) << out;
     EXPECT_EQ(out.find("bestmove 0000"), std::string::npos) << out;
+    // Depth 1 completes despite the expired clock, so the move played is the
+    // searched one, not the first legal move.
+    const auto pv_pos = out.find(" pv ", score_pos);
+    ASSERT_NE(pv_pos, std::string::npos) << out;
+    EXPECT_EQ(out.substr(pv_pos + 4, 4), out.substr(bestmove_pos + 9, 4)) << out;
 
     cfgmgr.num_threads = old_threads;
     cfgmgr.use_syzygy = old_use_syzygy;

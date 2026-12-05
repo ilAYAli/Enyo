@@ -22,7 +22,9 @@ using namespace enyo;
         si.nodes_limit != 0 && thread::pool.get_nodes() >= si.nodes_limit;
     const bool has_time_limit =
         si.stoptime != std::chrono::high_resolution_clock::time_point::max();
-    const bool out_of_time = !out_of_nodes && has_time_limit && si.time_expired();
+    const bool out_of_time = !out_of_nodes && has_time_limit
+        && thread::pool.first_iteration_done.load(std::memory_order_relaxed)
+        && si.time_expired();
     if (out_of_time || out_of_nodes) {
         thread::pool.stop = true;
         return true;
@@ -95,6 +97,7 @@ void Pool::init_threads(const SearchInfo & si, int num_threads)
     assert(threads_.empty());
 
     stop = false;
+    first_iteration_done = false;
     pool_.clear();
     threads_.clear();
 

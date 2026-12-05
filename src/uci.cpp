@@ -663,6 +663,11 @@ void Uci::debug(std::istringstream& iss)
 void Uci::isready()
 {
     ensure_hash_size();
+    // Left to the first go, the net (~300 ms) and each thread's histories and
+    // buffers (tens of MB, 30-50 ms, 620 ms on a loaded host) came off the
+    // game clock.
+    ensure_eval_loaded();
+    enyo::prepare_search_states(cfgmgr.num_threads);
     ucilog("readyok\n");
 }
 
@@ -889,7 +894,8 @@ void Uci::go(std::istringstream & iss)
                                                      hard_ms = alloc.hard.count(),
                                                      &watchdog_stop] {
             while (!watchdog_stop.load(std::memory_order_relaxed)) {
-                if (std::chrono::high_resolution_clock::now() >= deadline) {
+                if (std::chrono::high_resolution_clock::now() >= deadline
+                    && thread::pool.first_iteration_done.load(std::memory_order_relaxed)) {
                     thread::pool.stop = true;
                     eventlog::log<eventlog::Log::error>(
                         "watchdog fired at deadline ({}ms budget)\n", hard_ms);

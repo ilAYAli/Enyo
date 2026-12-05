@@ -174,5 +174,6 @@ Value aspiration_window(Worker &, int depth);
 // Tablebase root moves are ranked by what they are worth after the recaptures.
 Value score_after(Worker &, Move);
 void clear_search_states();
+void prepare_search_states(int threads);
 
 } // enyo

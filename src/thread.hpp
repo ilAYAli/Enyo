@@ -24,6 +24,9 @@ public:
     void reset_saved_stats();
 
     std::atomic_bool stop { false };
+    // Time stops wait for it: an interrupted depth 1 leaves no searched move,
+    // only the first legal one.
+    std::atomic_bool first_iteration_done { false };
 
 private:
     std::vector<std::unique_ptr<enyo::Worker>> pool_;

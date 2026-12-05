@@ -849,6 +849,7 @@ void search_position(Worker & worker)
         if (worker.id)
             continue;
 
+        thread::pool.first_iteration_done.store(true, std::memory_order_relaxed);
         if (is_active_root_move(worker.bestmove))
             last_legal_bestmove = worker.bestmove;
 

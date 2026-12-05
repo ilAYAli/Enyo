@@ -2154,3 +2154,9 @@ void clear_search_states()
         if (s)
             s->clear();
 }
+
+void prepare_search_states(int threads)
+{
+    for (int id = 0; id < threads; ++id)
+        (void)search::state_for(id);
+}
