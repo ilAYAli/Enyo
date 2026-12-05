@@ -297,16 +297,21 @@ public:
     }
 
     bool read(uint64_t poskey, Probe & out) const {
-        out = Probe{};
-        if (disabled)
+        if (disabled) {
+            out = Probe{};
             return false;
+        }
         const SMPentry * found = find(poskey);
-        if (!found)
+        if (!found) {
+            out = Probe{};
             return false;
+        }
         const auto data = found->data;
         const auto he = unpack_entry(data);
-        if (he.depth <= -3)
+        if (he.depth <= -3) {
+            out = Probe{};
             return false;
+        }
         out.move = he.move;
         out.value = static_cast<int>(he.value);
         out.depth = he.depth;
