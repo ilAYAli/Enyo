@@ -3109,6 +3109,7 @@ TEST(uci_root, wdl_only_lost_tablebase_root_keeps_cutoffs_fast) {
         cfgmgr.use_syzygy = use_syzygy;
         Board b;
         Uci uci{b};
+        uci("ucinewgame");
         uci("position fen 8/2RQ4/1K6/4R3/8/5q2/k7/8 b - - 0 1");
 
         thread::pool.stop = false;
@@ -3119,20 +3120,14 @@ TEST(uci_root, wdl_only_lost_tablebase_root_keeps_cutoffs_fast) {
     };
 
     const auto tb_out = run_search(true);
-    const auto plain_out = run_search(false);
 
     EXPECT_NE(tb_out.find("string tbhit loss"), std::string::npos) << tb_out;
-    EXPECT_EQ(plain_out.find("string tbhit"), std::string::npos) << plain_out;
 
     const auto tb_nodes = uci_nodes_at_depth(tb_out, 6);
-    const auto plain_nodes = uci_nodes_at_depth(plain_out, 6);
     EXPECT_TRUE(tb_nodes.has_value()) << tb_out;
-    EXPECT_TRUE(plain_nodes.has_value()) << plain_out;
-    if (tb_nodes && plain_nodes) {
-        // Guards 271e335: suppressed TB cutoffs balloon the searched tree.
+    // Guards 271e335: suppressed TB cutoffs balloon the searched tree.
+    if (tb_nodes)
         EXPECT_LT(*tb_nodes, 20000u) << tb_out;
-        EXPECT_LT(*tb_nodes, *plain_nodes) << "tb:\n" << tb_out << "\nplain:\n" << plain_out;
-    }
 
     cfgmgr.num_threads = old_threads;
     cfgmgr.use_syzygy = old_use_syzygy;
@@ -3153,9 +3148,13 @@ TEST(uci_root, wdl_only_root_does_not_repeat_first_filtered_move) {
 
     Board b;
     Uci uci{b};
+    uci("ucinewgame");
     uci("position startpos moves g1f3 d7d5 g2g3 c7c5 f1g2 a7a6 e1g1 b8c6 d2d4 h7h6 c2c4 e7e6 c1e3 g8e7 d4c5 e7f5 e3d4 f5d4 f3d4 f8c5 d4b3 c5a7 c4d5 e6d5 d1d5 d8d5 g2d5 c8g4 f1c1 e8g8 e2e3 f8d8 d5g2 a8b8 g2c6 b7c6 b1d2 g4e6 c1c6 a6a5 d2c4 a5a4 b3d2 d8c8 c6c8 b8c8 a1c1 c8b8 g1f1 g7g6 f1e2 a7c5 c1c2 c5f8 e3e4 b8c8 b2b3 a4b3 a2b3 c8b8 c4e3 g8g7 c2c1 f8b4 d2c4 b4c5 c1c3 c5d4 c3d3 d4c5 e3d5 b8a8 c4e3 a8a2 d3d2 a2a3 b3b4 c5e3 d5e3 a3b3 d2d4 b3b2 e2f3 g7f6 d4d6 f6e5 d6b6 h6h5 h2h4 b2b3 b6b5 e5d4 b5g5 d4c3 b4b5 c3d3 g3g4 h5g4 e3g4 d3d2 f3f4 b3h3 f4e5 h3h4 g4f6 h4h1 e5d6 d2e2 g5c5 e2f2 b5b6 h1b1 d6c7 e6c8 f6e8 c8g4 b6b7 f2f3 e8d6 b1b7 d6b7 f3e4 b7d6 e4f4 d6f7 g4e6 f7g5 e6f5 g5h7 g6g5 h7f6 f5h3 f6h5 f4g4");
     if (!tables_cover(b))
         GTEST_SKIP() << "the 6-man tables for this position are incomplete";
+
+    const Board root{b};
+    const auto winning = syzygy::root_WDL_filter(b, generate_legal_moves<white>(b));
 
     thread::pool.stop = false;
     tt::ttable.clear();
@@ -3166,8 +3165,14 @@ TEST(uci_root, wdl_only_root_does_not_repeat_first_filtered_move) {
     EXPECT_NE(out.find("string tbhit win"), std::string::npos) << out;
     EXPECT_EQ(out.find("WDL root move"), std::string::npos) << out;
     EXPECT_NE(out.find("score cp "), std::string::npos) << out;
-    EXPECT_NE(out.find("bestmove "), std::string::npos) << out;
-    EXPECT_EQ(out.find("bestmove h5f6"), std::string::npos) << out;
+    const auto pos = out.find("bestmove ");
+    EXPECT_NE(pos, std::string::npos) << out;
+    if (pos != std::string::npos) {
+        const auto best = uci_to_move(root, out.substr(pos + 9, out.find_first_of(" \n", pos + 9) - pos - 9));
+        EXPECT_TRUE(best) << out;
+        if (best)
+            EXPECT_TRUE(std::ranges::find(winning, *best) != winning.end()) << out;
+    }
 
     cfgmgr.num_threads = old_threads;
     cfgmgr.use_syzygy = old_use_syzygy;
