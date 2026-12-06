@@ -425,6 +425,7 @@ LoadResult Model::load_enyo_payload(const NetLayout & layout, std::span<const un
     if (in.remaining() != 0)
         return {LoadStatus::invalid, std::format(
             "net payload has {} bytes after the last layer stack", in.remaining())};
+    reorder_neurons();
     prepare_threat_weights();
     return {LoadStatus::loaded, {}};
 }

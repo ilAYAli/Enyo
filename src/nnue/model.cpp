@@ -2,7 +2,9 @@
 
 #include "model.hpp"
 
+#include "benchmark_positions.hpp"
 #include "board.hpp"
+#include "nnue/enyo/enyo_halfka.hpp"
 #include "hugepages.hpp"
 #include "nnue/binary_reader.hpp"
 #include "util.hpp"
@@ -15,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -538,6 +541,27 @@ template void set_fc0_weights(WideLayerStack &, std::span<const int8_t, 64 * hid
 template void set_fc0_weights(LayerStack1280 &, std::span<const int8_t, 32 * hidden_size_1280>);
 template void set_fc0_weights(WideLayerStack1280 &, std::span<const int8_t, 64 * hidden_size_1280>);
 
+namespace {
+
+// Input n of the new order reads input (n / pairs) * pairs + order[n % pairs]
+// of the old one: both perspectives' halves move alike.
+template <size_t Fc0Out, size_t Hidden>
+void permute_fc0_inputs(BasicLayerStack<Fc0Out, Hidden> & layer, std::span<const size_t> order)
+{
+    const size_t pairs = Hidden / 2;
+    const auto at = [](size_t input, size_t output) {
+        return (input / 4) * Fc0Out * 4 + output * 4 + input % 4;
+    };
+    const std::vector<int8_t> old(layer.fc0_weights_sparse.begin(), layer.fc0_weights_sparse.end());
+    for (size_t input = 0; input < Hidden; ++input) {
+        const size_t source = input / pairs * pairs + order[input % pairs];
+        for (size_t output = 0; output < Fc0Out; ++output)
+            layer.fc0_weights_sparse[at(input, output)] = old[at(source, output)];
+    }
+}
+
+} // namespace
+
 size_t layer_stack_bucket(BucketScheme scheme, const enyo::Board & board) {
     using enyo::white, enyo::black;
     if (scheme == BucketScheme::phase) {
@@ -592,6 +616,68 @@ uint32_t pawn_pair_feature_transformer_hash() {
 
 uint32_t pawn_pair_network_hash() {
     return pawn_pair_feature_transformer_hash() ^ architecture_hash();
+}
+
+// affine_fc0 skips the 4-byte chunks of transformed values that are all
+// zero. Neuron pairs sorted by how often they are active pack the live ones
+// together: on 29.3.1 about 15% fewer non-zero chunks, the same within a
+// point whether 24 or 60000 positions pick the order. The evaluation is
+// unchanged; only the order of the accumulator columns and fc0 inputs moves.
+void Model::reorder_neurons() {
+    const size_t pairs = hidden_ / 2;
+    std::vector<int> active(pairs);
+    std::vector<int32_t> values(hidden_);
+    std::array<ThreatFeatures, 2> threats;
+    for (const std::string_view fen : enyo::benchmark_fens) {
+        const enyo::Board board{fen};
+        get_threat_features(board, threats);
+        for (const enyo::Color color : {enyo::white, enyo::black}) {
+            std::copy_n(biases_.begin(), hidden_, values.begin());
+            const auto add_rows = [&](const auto * weights, const auto & features) {
+                for (size_t f = 0; f < features.size; ++f) {
+                    const auto * row = weights + size_t{features.values[f]} * hidden_;
+                    for (size_t i = 0; i < hidden_; ++i)
+                        values[i] += row[i];
+                }
+            };
+            add_rows(halfka_weights_.data(), king_inputs_ == KingInputs::halfkav2_hm
+                ? halfka_v2_hm::get_active_features(board, color)
+                : enyo_halfka::get_active_features(board, color));
+            add_rows(threat_weights_.data(), threats[color]);
+            for (size_t i = 0; i < pairs; ++i)
+                active[i] += std::clamp(values[i], 0, 255) * std::clamp(values[i + pairs], 0, 255) >= 512;
+        }
+    }
+    std::vector<size_t> order(pairs);
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(),
+        [&](size_t a, size_t b) { return active[a] > active[b]; });
+
+    const auto permute_rows = [&](auto * weights, size_t size) {
+        using T = std::remove_reference_t<decltype(*weights)>;
+        std::vector<T> row(hidden_);
+        for (size_t base = 0; base < size; base += hidden_) {
+            std::copy_n(weights + base, hidden_, row.begin());
+            for (size_t i = 0; i < pairs; ++i) {
+                weights[base + i] = row[order[i]];
+                weights[base + i + pairs] = row[order[i] + pairs];
+            }
+        }
+    };
+    permute_rows(biases_.data(), hidden_);
+    permute_rows(halfka_weights_.data(), halfka_weights_.size());
+    permute_rows(threat_weights_.data(), threat_weights_.size());
+    if (hidden_ == hidden_size) {
+        for (LayerStack & layer : layers_)
+            permute_fc0_inputs(layer, order);
+        for (WideLayerStack & layer : wide_layers_)
+            permute_fc0_inputs(layer, order);
+    } else {
+        for (LayerStack1280 & layer : layers_1280_)
+            permute_fc0_inputs(layer, order);
+        for (WideLayerStack1280 & layer : wide_layers_1280_)
+            permute_fc0_inputs(layer, order);
+    }
 }
 
 void Model::prepare_threat_weights() {
@@ -845,6 +931,7 @@ LoadResult Model::load(const char * path) {
     }
     if (!reader.at_end())
         return {LoadStatus::invalid, "trailing bytes after the .nnue payload"};
+    reorder_neurons();
     prepare_threat_weights();
     return {LoadStatus::loaded, {}};
 }

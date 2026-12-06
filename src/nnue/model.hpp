@@ -174,6 +174,7 @@ public:
 
 
 private:
+    void reorder_neurons();
     void prepare_threat_weights();
 
     // current: FullThreats (nnue-pytorch Full_Threats+HalfKAv2_hm^ nets);
