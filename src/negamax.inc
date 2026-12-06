@@ -522,10 +522,53 @@ struct NodeInfo {
     mutable bitboard_t blockers[color_nb];
     mutable bitboard_t pinners[color_nb];
 
+    // check_squares[pt]: where a piece of type pt of the side to move would
+    // attack the enemy king.
+    void need_checks() const
+    {
+        if (checks_ready)
+            return;
+        const square_t ksq = lsb(b.pt_bb[~b.side][king]);
+        const bitboard_t occupied = b.color_bb[white] | b.color_bb[black];
+        check_squares[pawn] = pawn_attack_table[b.side][ksq];
+        check_squares[knight] = knight_attack_table[ksq];
+        check_squares[bishop] = get_bishop_attacks(ksq, occupied);
+        check_squares[rook] = get_rook_attacks(ksq, occupied);
+        check_squares[queen] = check_squares[bishop] | check_squares[rook];
+        check_squares[king] = 0;
+        checks_ready = true;
+    }
+    mutable bitboard_t check_squares[piece_type_nb];
+
 private:
     const Board & b;
     mutable bool pins_ready = false;
+    mutable bool checks_ready = false;
 };
+
+// move_gives_check with the node's check squares and blockers. A slider's
+// check squares use the occupancy before the move, which only matters when
+// `from` lies between `to` and the king; then the piece already attacked the
+// king, unless it promotes, so promotions take the exact path.
+template <Color Us>
+bool node_gives_check(Board & b, const NodeInfo & ni, nnue::Net * nnue, Move move)
+{
+    if (move.flags() & (Move::Flags::castle | Move::Flags::enpassant | Move::Flags::promote))
+        return move_gives_check<Us>(b, nnue, move);
+    const square_t from = move.src_sq();
+    const square_t to = move.dst_sq();
+    ni.need_checks();
+    if (ni.check_squares[move.src_piece()] & (1ULL << to))
+        return true;
+    ni.need_pins();
+    if (!(ni.blockers[~Us] & (1ULL << from)))
+        return false;
+    // A discovered check unless the piece stays on its line to the king.
+    const square_t ksq = lsb(b.pt_bb[~Us][king]);
+    return !((b.between_bb[from][ksq] >> to) & 1)
+        && !((b.between_bb[to][ksq] >> from) & 1)
+        && !((b.between_bb[from][to] >> ksq) & 1);
+}
 
 template <Color Us>
 bool see_ge(const Board & b, const NodeInfo & ni, Move m, int threshold)
@@ -1333,7 +1376,7 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
 
         if (!is_loss(best_value)) {
             if (move.dst_sq() != prev_sq && !is_loss(futility_base) && !is_promotion(move)
-                && !move_gives_check<Us>(b, &c.w.si.nnue, move)) {
+                && !node_gives_check<Us>(b, ni, &c.w.si.nnue, move)) {
                 if (move_count > 2)
                     continue;
                 const int futility_value = futility_base + PieceValueE[victim(move)];
@@ -1686,7 +1729,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         extension = 0;
         capture = is_tactical(move);
         moved_piece = piece_index(Us, move.src_piece());
-        gives_check = move_gives_check<Us>(b, &w.si.nnue, move);
+        gives_check = node_gives_check<Us>(b, ni, &w.si.nnue, move);
         const square_t to = move.dst_sq();
 
         // Calculate new depth for this move
