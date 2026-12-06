@@ -255,6 +255,28 @@ uint64_t non_zero_chunks(const uint8_t * input, size_t base) {
     return mask;
 }
 
+// Consecutive live chunks go to alternate sets of sums: with 32 outputs in
+// two AVX-512 registers, each chunk's dpbusd would wait for the previous
+// one's (latency 4-5 cycles). Integer sums, so the result is exact. The
+// AVX2 and NEON loops already have 4 and 8 independent sums; two sets there
+// measured neutral on Intel and Zen 3.
+template <size_t Hidden, typename Sums, typename AddChunk>
+void add_live_chunks(
+    const std::array<uint8_t, Hidden> & input, Sums & first, Sums & second, const AddChunk & add_chunk)
+{
+    for (size_t base = 0; base < Hidden / 4; base += 64) {
+        uint64_t live = non_zero_chunks(input.data(), base);
+        while (live) {
+            add_chunk(first, base + static_cast<size_t>(std::countr_zero(live)));
+            live &= live - 1;
+            if (!live)
+                break;
+            add_chunk(second, base + static_cast<size_t>(std::countr_zero(live)));
+            live &= live - 1;
+        }
+    }
+}
+
 template <size_t Fc0Out, size_t Hidden>
 std::array<int32_t, Fc0Out> affine_fc0(
     const std::array<uint8_t, Hidden> & input,
@@ -266,15 +288,15 @@ std::array<int32_t, Fc0Out> affine_fc0(
 
 #if defined(__AVX512BW__)
     constexpr size_t blocks = Fc0Out / 16;
-    __m512i accumulators[blocks];
-    for (size_t block = 0; block < blocks; ++block)
-        accumulators[block] = _mm512_loadu_si512(layer.fc0_biases.data() + block * 16);
+    __m512i accumulators[2][blocks];
+    for (size_t block = 0; block < blocks; ++block) {
+        accumulators[0][block] = _mm512_loadu_si512(layer.fc0_biases.data() + block * 16);
+        accumulators[1][block] = _mm512_setzero_si512();
+    }
 #if !defined(__AVX512VNNI__)
     const __m512i ones = _mm512_set1_epi16(1);
 #endif
-    for (size_t base = 0; base < Hidden / 4; base += 64)
-    for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
-        const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
+    const auto add_chunk = [&](__m512i (&sums)[blocks], size_t chunk) {
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
         const __m512i inputs = _mm512_set1_epi32(static_cast<int32_t>(packed));
@@ -282,16 +304,18 @@ std::array<int32_t, Fc0Out> affine_fc0(
         for (size_t block = 0; block < blocks; ++block) {
             const __m512i row = _mm512_loadu_si512(weights + block * 64);
 #if defined(__AVX512VNNI__)
-            accumulators[block] = _mm512_dpbusd_epi32(accumulators[block], inputs, row);
+            sums[block] = _mm512_dpbusd_epi32(sums[block], inputs, row);
 #else
             const __m512i products = _mm512_maddubs_epi16(inputs, row);
-            accumulators[block] = _mm512_add_epi32(
-                accumulators[block], _mm512_madd_epi16(products, ones));
+            sums[block] = _mm512_add_epi32(sums[block], _mm512_madd_epi16(products, ones));
 #endif
         }
-    }
+    };
+    add_live_chunks(input, accumulators[0], accumulators[1], add_chunk);
     for (size_t block = 0; block < blocks; ++block)
-        _mm512_storeu_si512(output.data() + block * 16, accumulators[block]);
+        _mm512_storeu_si512(
+            output.data() + block * 16,
+            _mm512_add_epi32(accumulators[0][block], accumulators[1][block]));
 #elif defined(__AVX2__)
     constexpr size_t blocks = Fc0Out / 8;
     __m256i accumulators[blocks];
