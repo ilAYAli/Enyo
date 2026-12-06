@@ -69,12 +69,17 @@ struct PendingUpdate {
     bool king = false;
 };
 
+using PieceBoards = std::array<std::array<enyo::bitboard_t, enyo::piece_type_nb>, enyo::color_nb>;
+
 template <size_t Hidden>
 struct PlyState {
     std::array<Accumulator<Hidden>, 2> accumulators;
     std::array<PerspectiveFeatures, 2> features;
     std::array<PendingUpdate, 2> pending;
     std::array<enyo::square_t, 2> kings{};
+    // The refresh cache diffs against these: a king move then needs neither
+    // HalfKA list.
+    PieceBoards pieces{};
     uint64_t hash = 0;
     uint64_t generation = 0;
     NetworkOutput output;
@@ -86,8 +91,8 @@ struct PlyState {
     // features[].threats hold this position's lists. The move-driven update
     // only needs the changes, so it leaves them stale.
     bool threats_listed = false;
-    // features[c].halfka holds this position's list. Only king moves and
-    // refreshes read the lists, so ordinary moves leave them to ensure_halfka.
+    // features[c].halfka holds this position's list. Only refreshes read the
+    // lists, so moves leave them to ensure_halfka.
     std::array<bool, 2> halfka_listed{};
 };
 
@@ -98,7 +103,7 @@ struct PlyState {
 template <size_t Hidden>
 struct CacheEntry {
     Accumulator<Hidden> accumulator;
-    halfka_v2_hm::ActiveFeatures features;
+    PieceBoards pieces;
 };
 
 template <size_t Hidden>
@@ -113,7 +118,7 @@ struct Stack {
             cache.resize(2 * square_count);
             for (CacheEntry<Hidden> & entry : cache) {
                 active_model->reset(entry.accumulator);
-                entry.features.size = 0;
+                entry.pieces = {};
             }
             cache_generation = model_generation;
         }
@@ -163,26 +168,52 @@ void copy_features(FeatureList<Capacity> & dest, const FeatureList<Capacity> & s
     std::copy_n(src.values.begin(), src.size, dest.values.begin());
 }
 
-// The rows that take a cache entry to `features`, which it then holds.
+template <KingInputs Inputs>
+void piece_difference(
+    DeltaList<halfka_v2_hm::max_active_features> & delta,
+    const PieceBoards & cached,
+    const PieceBoards & pieces,
+    enyo::Color perspective,
+    enyo::square_t king)
+{
+    for (int c = enyo::white; c <= enyo::black; ++c) {
+        const auto color = static_cast<enyo::Color>(c);
+        for (int p = enyo::pawn; p <= static_cast<int>(enyo::king); ++p) {
+            const auto piece = static_cast<enyo::PieceType>(p);
+            enyo::bitboard_t added = pieces[c][p] & ~cached[c][p];
+            enyo::bitboard_t removed = cached[c][p] & ~pieces[c][p];
+            while (added)
+                delta.add(king_feature<Inputs>(
+                    perspective, static_cast<enyo::square_t>(enyo::pop_lsb(added)), piece, color, king));
+            while (removed)
+                delta.remove(king_feature<Inputs>(
+                    perspective, static_cast<enyo::square_t>(enyo::pop_lsb(removed)), piece, color, king));
+        }
+    }
+}
+
+// The rows that take a cache entry to `pieces` with this perspective's king
+// on `king`, which it then holds.
 template <size_t Hidden>
 DeltaList<halfka_v2_hm::max_active_features> cache_difference(
-    CacheEntry<Hidden> & entry, const halfka_v2_hm::ActiveFeatures & features)
+    CacheEntry<Hidden> & entry, const PieceBoards & pieces, enyo::Color perspective, enyo::square_t king)
 {
     DeltaList<halfka_v2_hm::max_active_features> delta;
-    apply_feature_difference(entry.features, features, [&](FeatureIndex index, int sign) {
-        sign > 0 ? delta.add(index) : delta.remove(index);
-    });
-    copy_features(entry.features, features);
+    if (active_model->king_inputs() == KingInputs::halfkav2_hm)
+        piece_difference<KingInputs::halfkav2_hm>(delta, entry.pieces, pieces, perspective, king);
+    else
+        piece_difference<KingInputs::enyo_halfka>(delta, entry.pieces, pieces, perspective, king);
+    entry.pieces = pieces;
     return delta;
 }
 
-// Rebuilds one perspective of `state` from its feature lists: the HalfKA
-// rows from the refresh cache, every threat row from scratch.
+// Rebuilds one perspective of `state`: the HalfKA rows from the refresh
+// cache, every threat row from its threat list.
 template <size_t Hidden>
 void refresh_perspective(Stack<Hidden> & stack, PlyState<Hidden> & state, enyo::Color perspective) {
     const PerspectiveFeatures & features = state.features[perspective];
     CacheEntry<Hidden> & entry = stack.entry(perspective, state.kings[perspective]);
-    const auto halfka = cache_difference(entry, features.halfka);
+    const auto halfka = cache_difference(entry, state.pieces, perspective, state.kings[perspective]);
     active_model->apply_cached_king<Hidden>(
         nullptr, state.accumulators[perspective], nullptr, DeltaView{{}, {}},
         entry.accumulator, halfka,
@@ -201,8 +232,8 @@ void update_king_perspective(
 {
     CacheEntry<Hidden> & from = stack.entry(perspective, parent.kings[perspective]);
     CacheEntry<Hidden> & to = stack.entry(perspective, state.kings[perspective]);
-    const auto from_halfka = cache_difference(from, parent.features[perspective].halfka);
-    const auto to_halfka = cache_difference(to, state.features[perspective].halfka);
+    const auto from_halfka = cache_difference(from, parent.pieces, perspective, parent.kings[perspective]);
+    const auto to_halfka = cache_difference(to, state.pieces, perspective, state.kings[perspective]);
     active_model->apply_cached_king<Hidden>(
         &parent.accumulators[perspective], state.accumulators[perspective],
         &from.accumulator, from_halfka, to.accumulator, to_halfka, threats);
@@ -354,9 +385,8 @@ bool update_from_move(
             state.halfka_listed[color] = true;
         } else if (pending.king) {
             // This perspective's king bucket changed: every piece-square
-            // feature does.
-            state.features[color].halfka = king_features<Inputs>(board, color);
-            state.halfka_listed[color] = true;
+            // feature does, and the refresh cache diffs the pieces instead.
+            state.halfka_listed[color] = false;
         } else {
             // This perspective's king did not move: at most two pieces leave
             // a square and two arrive.
@@ -380,15 +410,33 @@ bool update_from_move(
     return true;
 }
 
+// `state`'s HalfKA list for `color`, built from its pieces.
+template <size_t Hidden>
+void list_halfka(PlyState<Hidden> & state, enyo::Color color) {
+    DeltaList<halfka_v2_hm::max_active_features> delta;
+    if (active_model->king_inputs() == KingInputs::halfkav2_hm)
+        piece_difference<KingInputs::halfkav2_hm>(delta, PieceBoards{}, state.pieces, color, state.kings[color]);
+    else
+        piece_difference<KingInputs::enyo_halfka>(delta, PieceBoards{}, state.pieces, color, state.kings[color]);
+    auto & list = state.features[color].halfka;
+    list.size = delta.added_size;
+    std::copy_n(delta.added.begin(), delta.added_size, list.values.begin());
+    std::sort(list.values.begin(), list.values.begin() + list.size);
+}
+
 // Brings plies[ply]'s HalfKA list for `color` up to date from the nearest
 // listed ancestor and the pending changes of the plies after it.
 template <size_t Hidden>
 void ensure_halfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
     auto & plies = stack.plies;
     size_t first = ply;
-    while (!plies[first].halfka_listed[color]) {
+    while (!plies[first].halfka_listed[color] && !plies[first].pending[color].king) {
         assert(first > 0);
         --first;
+    }
+    if (!plies[first].halfka_listed[color]) {
+        list_halfka(plies[first], color);
+        plies[first].halfka_listed[color] = true;
     }
     for (size_t p = first + 1; p <= ply; ++p) {
         const auto & delta = plies[p].pending[color].halfka;
@@ -417,10 +465,8 @@ void materialize(Stack<Hidden> & stack, size_t ply) {
             const PendingUpdate & pending = state.pending[color];
             if (pending.refresh)
                 refresh_perspective(stack, state, color);
-            else if (pending.king) {
-                ensure_halfka(stack, p - 1, color);
+            else if (pending.king)
                 update_king_perspective(stack, state, plies[p - 1], color, pending.threats);
-            }
             else
                 active_model->apply_deltas(
                     &plies[p - 1].accumulators[perspective], state.accumulators[perspective],
@@ -471,17 +517,22 @@ template <KingInputs Inputs, size_t Hidden>
 void rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     auto & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
-    // A child still pending, or without its own HalfKA lists, holds changes
-    // relative to the position this ply held; it must not be reused under the
-    // new one.
+    // A child still pending, or with neither its own HalfKA lists nor a king
+    // move to rebuild them from its pieces, holds changes relative to the
+    // position this ply held; it must not be reused under the new one.
+    const auto self_contained = [](const PlyState<Hidden> & child, enyo::Color color) {
+        return child.halfka_listed[color] || child.pending[color].king;
+    };
     if (ply + 1 < plies.size()
-        && (!plies[ply + 1].computed || !plies[ply + 1].halfka_listed[enyo::white]
-            || !plies[ply + 1].halfka_listed[enyo::black]))
+        && (!plies[ply + 1].computed || !self_contained(plies[ply + 1], enyo::white)
+            || !self_contained(plies[ply + 1], enyo::black)))
         plies[ply + 1].valid = false;
     state.computed = false;
-    for (int perspective = enyo::white; perspective <= enyo::black; ++perspective)
+    for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
         state.kings[perspective] = static_cast<enyo::square_t>(
             enyo::lsb(board.pt_bb[perspective][enyo::king]));
+        std::copy_n(board.pt_bb[perspective], enyo::piece_type_nb, state.pieces[perspective].begin());
+    }
     bool updated = false;
     if (ply > 0) {
         const PlyState<Hidden> & parent = plies[ply - 1];
