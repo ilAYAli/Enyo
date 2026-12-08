@@ -324,7 +324,51 @@ std::array<int32_t, Fc0Out> affine_fc0(
             reinterpret_cast<const __m256i *>(layer.fc0_biases.data() + block * 8));
 #if !defined(__AVXVNNI__)
     const __m256i ones = _mm256_set1_epi16(1);
-#endif
+    const auto broadcast = [&](size_t chunk) {
+        uint32_t packed;
+        std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
+        return _mm256_set1_epi32(static_cast<int32_t>(packed));
+    };
+    for (size_t base = 0; base < Hidden / 4; base += 64) {
+        const uint64_t live = non_zero_chunks(input.data(), base);
+        uint64_t pairable = live & layer.fc0_pairable[base / 64];
+        uint64_t single = live & ~pairable;
+        while (pairable) {
+            const size_t first = static_cast<size_t>(std::countr_zero(pairable));
+            pairable &= pairable - 1;
+            if (!pairable) {
+                single |= uint64_t{1} << first;
+                break;
+            }
+            const size_t second = static_cast<size_t>(std::countr_zero(pairable));
+            pairable &= pairable - 1;
+            const __m256i first_inputs = broadcast(base + first);
+            const __m256i second_inputs = broadcast(base + second);
+            const int8_t * first_weights = layer.fc0_weights_sparse.data() + (base + first) * chunk_bytes;
+            const int8_t * second_weights = layer.fc0_weights_sparse.data() + (base + second) * chunk_bytes;
+            for (size_t block = 0; block < blocks; ++block) {
+                const __m256i products = _mm256_add_epi16(
+                    _mm256_maddubs_epi16(first_inputs, _mm256_loadu_si256(
+                        reinterpret_cast<const __m256i *>(first_weights + block * 32))),
+                    _mm256_maddubs_epi16(second_inputs, _mm256_loadu_si256(
+                        reinterpret_cast<const __m256i *>(second_weights + block * 32))));
+                accumulators[block] = _mm256_add_epi32(
+                    accumulators[block], _mm256_madd_epi16(products, ones));
+            }
+        }
+        for (; single; single &= single - 1) {
+            const size_t chunk = base + static_cast<size_t>(std::countr_zero(single));
+            const __m256i inputs = broadcast(chunk);
+            const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * chunk_bytes;
+            for (size_t block = 0; block < blocks; ++block) {
+                const __m256i products = _mm256_maddubs_epi16(inputs, _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i *>(weights + block * 32)));
+                accumulators[block] = _mm256_add_epi32(
+                    accumulators[block], _mm256_madd_epi16(products, ones));
+            }
+        }
+    }
+#else
     for (size_t base = 0; base < Hidden / 4; base += 64)
     for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
         const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
@@ -335,16 +379,11 @@ std::array<int32_t, Fc0Out> affine_fc0(
         for (size_t block = 0; block < blocks; ++block) {
             const __m256i row = _mm256_loadu_si256(
                 reinterpret_cast<const __m256i *>(weights + block * 32));
-#if defined(__AVXVNNI__)
             accumulators[block] = _mm256_dpbusd_avx_epi32(
                 accumulators[block], inputs, row);
-#else
-            const __m256i products = _mm256_maddubs_epi16(inputs, row);
-            accumulators[block] = _mm256_add_epi32(
-                accumulators[block], _mm256_madd_epi16(products, ones));
-#endif
         }
     }
+#endif
     for (size_t block = 0; block < blocks; ++block)
         _mm256_storeu_si256(
             reinterpret_cast<__m256i *>(output.data() + block * 8), accumulators[block]);
@@ -723,6 +762,33 @@ void Model::prepare_threat_weights() {
 #endif
 }
 
+// maddubs sums each output's inputs in pairs: |x0 w0 + x1 w1| <= 127 (|w0| +
+// |w1|), as the transform's outputs are at most 127. When that is at most 129
+// for every pair of two chunks, adding their maddubs results in int16 cannot
+// overflow (2 * 127 * 129 = 32766), so it is exact and one madd serves both.
+void Model::prepare_fc0_weights() {
+    const auto mark = [](auto & layer) {
+        constexpr size_t chunk_bytes = std::remove_reference_t<decltype(layer)>::fc0_out * 4;
+        layer.fc0_pairable = {};
+        for (size_t chunk = 0; chunk < layer.fc0_weights_sparse.size() / chunk_bytes; ++chunk) {
+            const int8_t * weights = layer.fc0_weights_sparse.data() + chunk * chunk_bytes;
+            int bound = 0;
+            for (size_t i = 0; i < chunk_bytes; i += 2)
+                bound = std::max(bound, std::abs(int{weights[i]}) + std::abs(int{weights[i + 1]}));
+            if (bound <= 129)
+                layer.fc0_pairable[chunk / 64] |= uint64_t{1} << (chunk % 64);
+        }
+    };
+    for (LayerStack & layer : layers_)
+        mark(layer);
+    for (WideLayerStack & layer : wide_layers_)
+        mark(layer);
+    for (LayerStack1280 & layer : layers_1280_)
+        mark(layer);
+    for (WideLayerStack1280 & layer : wide_layers_1280_)
+        mark(layer);
+}
+
 void Model::get_threat_features(
     const enyo::Board & board,
     std::array<ThreatFeatures, 2> & features) const
@@ -957,6 +1023,7 @@ LoadResult Model::load(const char * path) {
         return {LoadStatus::invalid, "trailing bytes after the .nnue payload"};
     reorder_neurons();
     prepare_threat_weights();
+    prepare_fc0_weights();
     return {LoadStatus::loaded, {}};
 }
 

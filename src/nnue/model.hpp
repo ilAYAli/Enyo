@@ -49,6 +49,9 @@ struct BasicLayerStack {
 
     std::array<int32_t, fc0_out> fc0_biases{};
     alignas(64) std::array<int8_t, fc0_out * Hidden> fc0_weights_sparse{};
+    // Bit c % 64 of word c / 64: fc0 input chunk c may share an int16 sum
+    // with another such chunk (see Model::prepare_fc0_weights).
+    std::array<uint64_t, Hidden / 256> fc0_pairable{};
     std::array<int32_t, fc1_out> fc1_biases{};
     std::array<int8_t, fc1_out * fc1_in> fc1_weights{};
     int32_t fc2_bias = 0;
@@ -176,6 +179,7 @@ public:
 private:
     void reorder_neurons();
     void prepare_threat_weights();
+    void prepare_fc0_weights();
 
     // current: FullThreats (nnue-pytorch Full_Threats+HalfKAv2_hm^ nets);
     // legacy: LegacyFullThreats (nn-0ee0657fb25e); current_with_pairs:
