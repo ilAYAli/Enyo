@@ -513,8 +513,10 @@ int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimi
 
 // Brings plies[ply] up to date with `board`: from its parent when that holds
 // the previous position, from scratch otherwise.
+// Out of line, so that prepare_in's check of an already prepared ply, the
+// common case, inlines into the move without rebuild's large frame.
 template <KingInputs Inputs, size_t Hidden>
-void rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
+[[gnu::noinline]] void rebuild(Stack<Hidden> & stack, const enyo::Board & board, size_t ply) {
     auto & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
     // A child still pending, or with neither its own HalfKA lists nor a king
@@ -574,9 +576,11 @@ constexpr size_t initial_plies = 512;
 // releases the stack it does not use.
 template <size_t Hidden, size_t Other>
 Stack<Hidden> & stack_for(Stack<Hidden> & stack, Stack<Other> & other, size_t ply) {
-    if (ply >= stack.plies.size()) {
-        stack.plies.resize(std::max(ply + 1, initial_plies));
-        other = {};
+    if (ply >= stack.plies.size()) [[unlikely]] {
+        [&] [[gnu::noinline, gnu::cold]] {
+            stack.plies.resize(std::max(ply + 1, initial_plies));
+            other = {};
+        }();
     }
     return stack;
 }
