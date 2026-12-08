@@ -37,10 +37,12 @@ constexpr int net_piece_color(uint8_t piece) {
     return piece >> 3;
 }
 
+// The sizes come first: with them after a long array, every use of a list
+// touches one more cache line.
 template <size_t Capacity>
 struct FeatureList {
-    std::array<FeatureIndex, Capacity> values{};
     size_t size = 0;
+    std::array<FeatureIndex, Capacity> values{};
 
     void push(FeatureIndex index) {
         assert(size < values.max_size());
@@ -56,10 +58,10 @@ struct FeatureList {
 // are left uninitialised: zeroing them costs stores on every update.
 template <size_t Capacity>
 struct DeltaList {
-    std::array<FeatureIndex, Capacity> added;
-    std::array<FeatureIndex, Capacity> removed;
     size_t added_size = 0;
     size_t removed_size = 0;
+    std::array<FeatureIndex, Capacity> added;
+    std::array<FeatureIndex, Capacity> removed;
 
     void add(FeatureIndex index) {
         assert(added_size < Capacity);
