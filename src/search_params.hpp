@@ -52,7 +52,70 @@
     X(lmr_all_node,        1139,    0,  3000) \
     X(lmr_tt_move,         2182,    0,  5000) \
     X(lmr_stat_div,         430,  100,  1000) \
-    X(lmr_deeper_margin,     25,    0,    96)
+    X(lmr_deeper_margin,     25,    0,    96) \
+    X(hist_bonus_mult,      133,   40,   300) \
+    X(hist_bonus_base,       81,    0,   300) \
+    X(hist_bonus_max,      1487,  500,  3000) \
+    X(hist_bonus_tt,        364,    0,  1000) \
+    X(hist_bonus_stat_div,    28,    8,   100) \
+    X(hist_malus_mult,      968,  300,  2000) \
+    X(hist_malus_base,      235,    0,   800) \
+    X(hist_malus_max,      2244,  800,  5000) \
+    X(hist_quiet_bonus,     899,  400,  1600) \
+    X(hist_quiet_malus,    1159,  500,  2000) \
+    X(hist_malus_decay,     921,  700,  1024) \
+    X(hist_capt_bonus,     1427,  500,  2500) \
+    X(hist_prior_malus,     713,  200,  1500) \
+    X(hist_capt_malus,     1489,  500,  2500) \
+    X(hist_low_ply,         712,  200,  1500) \
+    X(hist_cont,            750,  300,  1500) \
+    X(hist_pawn_bonus,     1104,  400,  2000) \
+    X(hist_pawn_malus,      459,  100,  1200) \
+    X(tt_cut_bonus_mult,    112,    0,   300) \
+    X(tt_cut_bonus_max,     695,    0,  2000) \
+    X(tt_cut_malus,        2210,    0,  5000) \
+    X(eval_diff_main,        23,    0,    80) \
+    X(eval_diff_pawn,        27,    0,    80) \
+    X(prior_base,           241, -300,   800) \
+    X(prior_depth,           59,    0,   200) \
+    X(prior_depth_cap,      420,    0,  1200) \
+    X(prior_late,           186,    0,   500) \
+    X(prior_cont,           263,   50,   800) \
+    X(prior_main,           215,   50,   800) \
+    X(prior_pawn,           324,   50,  1000) \
+    X(prior_capt,           892,    0,  2500) \
+    X(ttmh_good,            918,    0,  2500) \
+    X(ttmh_bad,             747,    0,  2500) \
+    X(research_cont,       1334,    0,  4000) \
+    X(lmr_delta,            577,  200,  1500) \
+    X(lmr_not_improving,    197,    0,   500) \
+    X(lmr_offset,           982,    0,  2500) \
+    X(lmr_ttpv_base,        929,    0,  2500) \
+    X(lmr_ttpv_alpha,       885,    0,  2500) \
+    X(lmr_ttpv_depth,       816,    0,  2500) \
+    X(lmr_ttpv_cut,         940,    0,  2500) \
+    X(lmr_corr_div,       26310, 8000, 80000) \
+    X(stat_capt_value,     1816,  500,  4000) \
+    X(stat_main,           2252,  800,  4000) \
+    X(stat_cont0,          1126,  400,  2500) \
+    X(stat_cont1,          1093,  400,  2500) \
+    X(lmr_eval_gap,          25,    0,    80) \
+    X(lmr_all_node_scale,   276,    0,   800) \
+    X(lmr_no_tt_research,  1127,    0,  3000) \
+    X(ttmh_multicut_base,   421,    0,  1500) \
+    X(ttmh_multicut_depth,   110,    0,   400) \
+    X(se_corr_bonus,        368,    0,  1000) \
+    X(se_triple_ttpv,        39,    0,   150) \
+    X(hindsight_margin,      80,    0,   300) \
+    X(corr_pawn,          15341, 5000, 30000) \
+    X(corr_minor,         10569, 3000, 25000) \
+    X(corr_non_pawn,      12906, 3000, 25000) \
+    X(corr_cont,           8761, 2000, 20000) \
+    X(corr_bonus_best,       25,    5,    80) \
+    X(corr_bonus_none,       37,    5,   100) \
+    X(corr_update,         1061,  400,  2000) \
+    X(optimism_mult,         55,   10,   150) \
+    X(optimism_div,          41,   10,   150)
 
 namespace enyo::params {
 

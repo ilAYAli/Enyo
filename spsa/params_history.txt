@@ -1,0 +1,38 @@
+# SPSA parameter list: name, default, min, max, c_end, r_end
+#   c_end: final perturbation size (knob units)
+#   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
+# Defaults must match src/search_params.hpp.
+hist_bonus_mult,        133,    40,    300,    8,   0.03
+hist_bonus_base,         81,     0,    300,    5,   0.03
+hist_bonus_max,        1487,   500,   3000,   89,   0.03
+hist_bonus_tt,          364,     0,   1000,   22,   0.03
+hist_bonus_stat_div,     28,     8,    100,    2,   0.03
+hist_malus_mult,        968,   300,   2000,   58,   0.03
+hist_malus_base,        235,     0,    800,   14,   0.03
+hist_malus_max,        2244,   800,   5000,  135,   0.03
+hist_quiet_bonus,       899,   400,   1600,   54,   0.03
+hist_quiet_malus,      1159,   500,   2000,   70,   0.03
+hist_malus_decay,       921,   700,   1024,   55,   0.03
+hist_capt_bonus,       1427,   500,   2500,   86,   0.03
+hist_prior_malus,       713,   200,   1500,   43,   0.03
+hist_capt_malus,       1489,   500,   2500,   89,   0.03
+hist_low_ply,           712,   200,   1500,   43,   0.03
+hist_cont,              750,   300,   1500,   45,   0.03
+hist_pawn_bonus,       1104,   400,   2000,   66,   0.03
+hist_pawn_malus,        459,   100,   1200,   28,   0.03
+tt_cut_bonus_mult,      112,     0,    300,    7,   0.03
+tt_cut_bonus_max,       695,     0,   2000,   42,   0.03
+tt_cut_malus,          2210,     0,   5000,  133,   0.03
+eval_diff_main,          23,     0,     80,    1,   0.03
+eval_diff_pawn,          27,     0,     80,    2,   0.03
+prior_base,             241,  -300,    800,   14,   0.03
+prior_depth,             59,     0,    200,    4,   0.03
+prior_depth_cap,        420,     0,   1200,   25,   0.03
+prior_late,             186,     0,    500,   11,   0.03
+prior_cont,             263,    50,    800,   16,   0.03
+prior_main,             215,    50,    800,   13,   0.03
+prior_pawn,             324,    50,   1000,   19,   0.03
+prior_capt,             892,     0,   2500,   54,   0.03
+ttmh_good,              918,     0,   2500,   55,   0.03
+ttmh_bad,               747,     0,   2500,   45,   0.03
+research_cont,         1334,     0,   4000,   80,   0.03

@@ -1225,10 +1225,10 @@ inline int correction_value(const SearchState & st, const NodeInfo & ni, Color u
     int cntcv = 64049;
     if (m) {
         const auto pc = static_cast<size_t>(piece_index(~us, b.pt_mb[m.dst_sq()]));
-        cntcv = 8761 * ((*(ss - 2)->continuation_correction_history)[pc][m.dst_sq()]
+        cntcv = params::corr_cont * ((*(ss - 2)->continuation_correction_history)[pc][m.dst_sq()]
                         + (*(ss - 4)->continuation_correction_history)[pc][m.dst_sq()]);
     }
-    return 15341 * pcv + 10569 * micv + 12906 * (wnpcv + bnpcv) + cntcv;
+    return params::corr_pawn * pcv + params::corr_minor * micv + params::corr_non_pawn * (wnpcv + bnpcv) + cntcv;
 }
 
 inline int to_corrected_static_eval(int v, int cv)
@@ -1279,11 +1279,11 @@ inline void update_quiet_histories(SearchState & st, const NodeInfo & ni, Color 
 {
     apply_bonus<7183>(st.main_history[us][static_cast<size_t>(history_index(move))], bonus);
     if (ss->ply < low_ply_history_size)
-        apply_bonus<7183>(st.low_ply_history[static_cast<size_t>(ss->ply)][static_cast<size_t>(history_index(move))], bonus * 712 / 1024);
+        apply_bonus<7183>(st.low_ply_history[static_cast<size_t>(ss->ply)][static_cast<size_t>(history_index(move))], bonus * params::hist_low_ply / 1024);
     const int pc = piece_index(us, move.src_piece());
-    update_continuation_histories(ss, pc, move.dst_sq(), bonus * 750 / 1024);
+    update_continuation_histories(ss, pc, move.dst_sq(), bonus * params::hist_cont / 1024);
     apply_bonus<8192>(st.pawn_history[ni.pawn_key & (pawn_history_size - 1)][static_cast<size_t>(pc)][move.dst_sq()],
-              bonus * (bonus > -4 ? 1104 : 459) / 1024);
+              bonus * (bonus > -4 ? params::hist_pawn_bonus : params::hist_pawn_malus) / 1024);
 }
 
 struct SearchedList {
@@ -1301,40 +1301,40 @@ inline void update_all_stats(Context & c, const NodeInfo & ni, Color us, Stack *
     const Board & b = c.b;
     int moved_piece = piece_index(us, best_move.src_piece());
 
-    int bonus = std::min(133 * depth - 81, 1487) + 364 * (best_move == tt_move) + (ss - 1)->stat_score / 28;
-    const int malus = std::min(968 * depth - 235, 2244);
+    int bonus = std::min(params::hist_bonus_mult * depth - params::hist_bonus_base, params::hist_bonus_max) + params::hist_bonus_tt * (best_move == tt_move) + (ss - 1)->stat_score / params::hist_bonus_stat_div;
+    const int malus = std::min(params::hist_malus_mult * depth - params::hist_malus_base, params::hist_malus_max);
 
     if (!pv_node)
         bonus += static_cast<int>(bonus * uint64_t(quiets_searched.size() + captures_searched.size()) / 256);
 
     if (!is_tactical(best_move)) {
-        update_quiet_histories(st, ni, us, ss, best_move, bonus * 899 / 1024);
-        int actual_malus = malus * 1159 / 1024;
+        update_quiet_histories(st, ni, us, ss, best_move, bonus * params::hist_quiet_bonus / 1024);
+        int actual_malus = malus * params::hist_quiet_malus / 1024;
         for (int i = 0; i < quiets_searched.size(); ++i) {
-            actual_malus = actual_malus * 921 / 1024;
+            actual_malus = actual_malus * params::hist_malus_decay / 1024;
             update_quiet_histories(st, ni, us, ss, quiets_searched.m[i], -actual_malus);
         }
     } else {
         const PieceType captured = victim(best_move);
-        apply_bonus<10692>(st.capture_history[static_cast<size_t>(moved_piece)][best_move.dst_sq()][captured], bonus * 1427 / 1024);
+        apply_bonus<10692>(st.capture_history[static_cast<size_t>(moved_piece)][best_move.dst_sq()][captured], bonus * params::hist_capt_bonus / 1024);
     }
 
     const Move lm = last_move(b);
     if (prev_sq != 64 && ((ss - 1)->move_count == 1 + (ss - 1)->tt_hit) && !(lm && lm.dst_piece() != no_piece_type))
         update_continuation_histories(ss - 1, piece_index(~us, b.pt_mb[prev_sq]), static_cast<square_t>(prev_sq),
-                                      -malus * 713 / 1024);
+                                      -malus * params::hist_prior_malus / 1024);
 
     for (int i = 0; i < captures_searched.size(); ++i) {
         const Move m = captures_searched.m[i];
         moved_piece = piece_index(us, m.src_piece());
-        apply_bonus<10692>(st.capture_history[static_cast<size_t>(moved_piece)][m.dst_sq()][victim(m)], -malus * 1489 / 1024);
+        apply_bonus<10692>(st.capture_history[static_cast<size_t>(moved_piece)][m.dst_sq()][victim(m)], -malus * params::hist_capt_malus / 1024);
     }
 }
 
 inline int reduction(const SearchState & st, bool i, int d, int mn, int delta)
 {
     const int reduction_scale = st.reductions[d] * st.reductions[mn];
-    return reduction_scale - delta * 577 / st.root_delta + !i * reduction_scale * 197 / 512 + 982;
+    return reduction_scale - delta * params::lmr_delta / st.root_delta + !i * reduction_scale * params::lmr_not_improving / 512 + params::lmr_offset;
 }
 
 inline bool is_shuffling(Move move, Stack * ss, const Board & b)
@@ -1689,10 +1689,10 @@ PHASE bool tt_cutoff(Node<Us, node_type> & n)
         && (n.cut_node == (tt.value >= n.beta) || n.depth > 4)) {
         if (tt.move && tt.value >= n.beta) {
             if (!n.tt_capture)
-                update_quiet_histories(n.st, n.ni, Us, ss, tt.move, std::min(112 * n.depth, 695));
+                update_quiet_histories(n.st, n.ni, Us, ss, tt.move, std::min(params::tt_cut_bonus_mult * n.depth, params::tt_cut_bonus_max));
             if (n.prev_sq != 64 && (ss - 1)->move_count < 5 && !n.prior_capture)
                 update_continuation_histories(ss - 1, piece_index(Them, n.b.pt_mb[n.prev_sq]),
-                                              static_cast<square_t>(n.prev_sq), -2210);
+                                              static_cast<square_t>(n.prev_sq), -params::tt_cut_malus);
         }
         if (rule50_count(n.b) < 96) {
             if (n.depth >= 7 && tt.move && tt_move_legal<Us>(n.c, tt.move) && !is_decisive(tt.value)) {
@@ -1744,7 +1744,7 @@ PHASE void evaluate_node(Node<Us, node_type> & n)
 
     if (n.prior_reduction >= 3 && !n.opponent_worsening)
         n.depth++;
-    if (n.prior_reduction >= 2 && n.depth >= 2 && ss->static_eval + (ss - 1)->static_eval > 80)
+    if (n.prior_reduction >= 2 && n.depth >= 2 && ss->static_eval + (ss - 1)->static_eval > params::hindsight_margin)
         n.depth--;
 }
 
@@ -1797,12 +1797,12 @@ PHASE void credit_previous_move(Node<Us, node_type> & n)
     const Move prev = (ss - 1)->current_move;
     if (prev && !(ss - 1)->in_check && !n.prior_capture) {
         const int eval_diff = std::clamp(-((ss - 1)->static_eval + ss->static_eval), -91, 93) + 29;
-        apply_bonus<7183>(n.st.main_history[Them][static_cast<size_t>(history_index(prev))], eval_diff * 23);
+        apply_bonus<7183>(n.st.main_history[Them][static_cast<size_t>(history_index(prev))], eval_diff * params::eval_diff_main);
         if (!n.tt_hit && n.b.pt_mb[n.prev_sq] != pawn && !is_promotion(prev))
             apply_bonus<8192>(n.st.pawn_history[n.ni.pawn_key & (pawn_history_size - 1)]
                                                [static_cast<size_t>(piece_index(Them, n.b.pt_mb[n.prev_sq]))]
                                                [static_cast<size_t>(n.prev_sq)],
-                              eval_diff * 27);
+                              eval_diff * params::eval_diff_pawn);
     }
 }
 
@@ -1913,7 +1913,7 @@ PHASE MoveStep begin_move(Node<Us, node_type> & n, Move move)
     const int delta = n.beta - n.alpha;
     m.r = reduction(n.st, n.improving, n.depth, n.move_count, delta);
     if (ss->tt_pv)
-        m.r += 929;
+        m.r += params::lmr_ttpv_base;
     return m;
 }
 
@@ -2001,14 +2001,14 @@ PHASE std::optional<int> extend_move(Node<Us, node_type> & n, MoveStep & m)
             const int corr_val_adj = std::abs(n.correction) / 412600;
             const int double_margin = -1 + params::se_double_pv * pv_node - params::se_double_quiet * !n.tt_capture - corr_val_adj
                                     - 565 * n.st.tt_move_history / 114178 - (ss->ply > n.st.root_depth) * 18;
-            const int triple_margin = params::se_triple_base + params::se_triple_pv * pv_node - params::se_triple_quiet * !n.tt_capture + 39 * ss->tt_pv - corr_val_adj
+            const int triple_margin = params::se_triple_base + params::se_triple_pv * pv_node - params::se_triple_quiet * !n.tt_capture + params::se_triple_ttpv * ss->tt_pv - corr_val_adj
                                     - (ss->ply > n.st.root_depth) * 21;
             m.extension = 1 + (value < singular_beta - double_margin) + (value < singular_beta - triple_margin);
             n.depth++;
         } else if (value >= n.beta && !is_decisive(value)) {
-            apply_bonus<8192>(n.st.tt_move_history, -421 - 110 * n.depth);
+            apply_bonus<8192>(n.st.tt_move_history, -params::ttmh_multicut_base - params::ttmh_multicut_depth * n.depth);
             if (!ss->in_check && value > ss->static_eval) {
-                const int bonus = std::clamp((value - ss->static_eval) * singular_depth * 368 / 1024,
+                const int bonus = std::clamp((value - ss->static_eval) * singular_depth * params::se_corr_bonus / 1024,
                                              -correction_history_limit / 4, correction_history_limit / 4);
                 update_correction_history(n.st, n.ni, Us, n.b, ss, bonus);
             }
@@ -2030,12 +2030,12 @@ PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
     int & r = m.r;
 
     if (ss->tt_pv)
-        r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt.value > n.alpha) * 885
-           + (tt.depth >= depth) * (816 + n.cut_node * 940);
+        r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt.value > n.alpha) * params::lmr_ttpv_alpha
+           + (tt.depth >= depth) * (params::lmr_ttpv_depth + n.cut_node * params::lmr_ttpv_cut);
 
     r += params::lmr_base;
     r -= n.move_count * params::lmr_move_count;
-    r -= std::abs(n.correction) / 26310;
+    r -= std::abs(n.correction) / params::lmr_corr_div;
 
     if (n.cut_node)
         r += params::lmr_cut + params::lmr_cut_no_tt * !tt.move;
@@ -2050,17 +2050,17 @@ PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
 
     if (m.capture) {
         const PieceType captured = m.move.dst_piece();  // the piece the move captured
-        ss->stat_score = 1816 * PieceValueE[captured] / 128 + n.hv.capt(m.move, captured);
+        ss->stat_score = params::stat_capt_value * PieceValueE[captured] / 128 + n.hv.capt(m.move, captured);
     } else
-        ss->stat_score = (2252 * n.hv.main(m.move) + 1126 * n.hv.cont(0, m.move) + 1093 * n.hv.cont(1, m.move)) / 1024;
+        ss->stat_score = (params::stat_main * n.hv.main(m.move) + params::stat_cont0 * n.hv.cont(0, m.move) + params::stat_cont1 * n.hv.cont(1, m.move)) / 1024;
 
     r -= ss->stat_score * params::lmr_stat_div / 4096;
 
     if (!m.capture && !is_decisive(n.alpha))
-        r += std::clamp(n.alpha - n.eval, -31, 46) * 25 / 4;
+        r += std::clamp(n.alpha - n.eval, -31, 46) * params::lmr_eval_gap / 4;
 
     if (n.all_node)
-        r += r * 276 / (256 * depth + 268);
+        r += r * params::lmr_all_node_scale / (256 * depth + 268);
 }
 
 // Makes the move, searches it (reduced, then at full depth and with the full
@@ -2096,12 +2096,12 @@ PHASE int search_move(Node<Us, node_type> & n, MoveStep & m)
             m.new_depth += do_deeper_search - do_shallower_search;
             if (m.new_depth > d)
                 value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha, m.new_depth, !n.cut_node);
-            update_continuation_histories(ss, m.moved_piece, m.to, 1334);
+            update_continuation_histories(ss, m.moved_piece, m.to, params::research_cont);
         }
     }
     else if (!pv_node || n.move_count > 1) {
         if (!tt.move)
-            m.r += 1127;
+            m.r += params::lmr_no_tt_research;
         value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha,
                                                m.new_depth - (m.r > 5234) - (m.r > 5487 && m.new_depth > 2), !n.cut_node);
     }
@@ -2244,28 +2244,28 @@ PHASE int finish_node(Node<Us, node_type> & n)
         update_all_stats(n.c, n.ni, Us, ss, best_move, n.prev_sq, n.quiets_searched, n.captures_searched, history_depth,
                          n.tt.move, pv_node);
         if (!pv_node)
-            apply_bonus<8192>(st.tt_move_history, best_move == n.tt.move ? 918 : -747);
+            apply_bonus<8192>(st.tt_move_history, best_move == n.tt.move ? params::ttmh_good : -params::ttmh_bad);
     } else if (!n.prior_capture && n.prev_sq != 64) {
-        int bonus_scale = -241;
+        int bonus_scale = -params::prior_base;
         bonus_scale -= (ss - 1)->stat_score / 98;
-        bonus_scale += std::min(59 * depth, 420);
-        bonus_scale += 186 * ((ss - 1)->move_count > 9);
+        bonus_scale += std::min(params::prior_depth * depth, params::prior_depth_cap);
+        bonus_scale += params::prior_late * ((ss - 1)->move_count > 9);
         bonus_scale += 142 * (!ss->in_check && best_value <= ss->static_eval - 51);
         bonus_scale += 159 * (!(ss - 1)->in_check && best_value <= -(ss - 1)->static_eval - 33);
         bonus_scale = std::max(bonus_scale, 0);
         const int scaled_bonus = std::min(150 * depth - 85, 1337) * bonus_scale;
         const int ppc = piece_index(Them, b.pt_mb[n.prev_sq]);
-        update_continuation_histories(ss - 1, ppc, static_cast<square_t>(n.prev_sq), scaled_bonus * 263 / 16384);
-        apply_bonus<7183>(st.main_history[Them][static_cast<size_t>(history_index((ss - 1)->current_move))], scaled_bonus * 215 / 32768);
+        update_continuation_histories(ss - 1, ppc, static_cast<square_t>(n.prev_sq), scaled_bonus * params::prior_cont / 16384);
+        apply_bonus<7183>(st.main_history[Them][static_cast<size_t>(history_index((ss - 1)->current_move))], scaled_bonus * params::prior_main / 32768);
         if (b.pt_mb[n.prev_sq] != pawn && !is_promotion((ss - 1)->current_move))
             apply_bonus<8192>(st.pawn_history[n.ni.pawn_key & (pawn_history_size - 1)][static_cast<size_t>(ppc)]
                                              [static_cast<size_t>(n.prev_sq)],
-                              scaled_bonus * 324 / 8192);
+                              scaled_bonus * params::prior_pawn / 8192);
     } else if (n.prior_capture && n.prev_sq != 64) {
         const PieceType captured_piece = last_move(b).dst_piece();
         apply_bonus<10692>(st.capture_history[static_cast<size_t>(piece_index(Them, b.pt_mb[n.prev_sq]))][static_cast<size_t>(n.prev_sq)]
                                              [captured_piece],
-                           892);
+                           params::prior_capt);
     }
 
     if (pv_node)
@@ -2283,9 +2283,9 @@ PHASE int finish_node(Node<Us, node_type> & n)
                          n.unadjusted_static_eval);
 
     if (!ss->in_check && !(best_move && is_capture(best_move)) && (best_value > ss->static_eval) == bool(best_move)) {
-        const int bonus = std::clamp((best_value - ss->static_eval) * depth * (best_move ? 25 : 37) / 128,
+        const int bonus = std::clamp((best_value - ss->static_eval) * depth * (best_move ? params::corr_bonus_best : params::corr_bonus_none) / 128,
                                      -correction_history_limit / 4, correction_history_limit / 4);
-        update_correction_history(st, n.ni, Us, b, ss, 1061 * bonus / 1024);
+        update_correction_history(st, n.ni, Us, b, ss, params::corr_update * bonus / 1024);
     }
 
     return best_value;
@@ -2455,7 +2455,7 @@ int iteration(Worker & w, int depth)
     int alpha = std::max<int>(avg - window(delta), -Value::infinite);
     int beta = std::min<int>(avg + window(delta), Value::infinite);
 
-    w.optimism[Us] = 55 * avg / (std::abs(avg) + 41);
+    w.optimism[Us] = params::optimism_mult * avg / (std::abs(avg) + params::optimism_div);
     w.optimism[~Us] = -w.optimism[Us];
 
     int best_value = -Value::infinite;
