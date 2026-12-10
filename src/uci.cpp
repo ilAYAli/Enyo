@@ -247,7 +247,7 @@ TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, in
     const milliseconds lag(clock_move_overhead_ms(uci_time, uci_inc));
 
     if (si.movetime != -1) {
-        auto t = std::max(min_time, milliseconds(si.movetime) - milliseconds(50));
+        auto t = std::max(milliseconds(1), milliseconds(si.movetime - cfgmgr.move_overhead));
         return { t, t };
     }
     if (uci_time == -1) {

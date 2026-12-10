@@ -1302,6 +1302,29 @@ TEST(search, timed_root_bestmove_matches_last_reported_pv) {
     cfgmgr.use_syzygy = old_use_syzygy;
 }
 
+TEST(search, movetime_spends_all_but_move_overhead) {
+    const int old_threads = cfgmgr.num_threads;
+    const bool old_use_syzygy = cfgmgr.use_syzygy;
+    cfgmgr.num_threads = 1;
+    cfgmgr.use_syzygy = false;
+
+    Board b;
+    Uci uci{b};
+    uci("position startpos");
+
+    thread::pool.stop = false;
+    tt::ttable.clear();
+    testing::internal::CaptureStdout();
+    uci("go movetime 100");
+    const auto out = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(out.find(std::format("soft:{},hard:{},", 100 - cfgmgr.move_overhead, 100 - cfgmgr.move_overhead)),
+              std::string::npos) << out;
+
+    cfgmgr.num_threads = old_threads;
+    cfgmgr.use_syzygy = old_use_syzygy;
+}
+
 TEST(search, repeated_check_root_keeps_legal_previous_bestmove) {
     const int old_threads = cfgmgr.num_threads;
     const bool old_use_syzygy = cfgmgr.use_syzygy;
