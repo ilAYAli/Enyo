@@ -865,6 +865,13 @@ bool in_legal_list(Board & b, Move m)
 }
 
 // ------------------------------------------------------------ MovePicker --
+// Moves come in bands, each generated only when the band before it runs out:
+// the TT move, captures that hold their material, quiets the history rates
+// well, captures that lose material, then the remaining quiets. Within a band
+// the best remaining move is found by a scan, so a cutoff on the first moves
+// leaves the rest unordered. The last quiets are taken as generated: by then
+// move-count pruning drops most of them, and ordering them costs more than it
+// finds.
 // Move buffers come from a LIFO arena in SearchState (search frames stay small:
 // Enyo's search threads run on the default 512 KB stack).
 template <Color Us>
@@ -890,14 +897,16 @@ class MovePicker {
         }
     };
 
-public:
-    enum Stage {
-        main_tt, capture_init, good_capture, quiet_init, good_quiet, bad_capture, bad_quiet,
-        evasion_tt, evasion_init, evasion,
-        probcut_tt, probcut_init, probcut,
-        qsearch_tt, qcapture_init, qcapture
+    enum class Band : uint8_t {
+        tt, winning_captures, good_quiets, losing_captures, late_quiets,
+        evasions, qsearch_captures, probcut, done
     };
 
+    // Quiets the history rates at or below this are tried after the losing
+    // captures.
+    static constexpr int late_quiet_score = -14000;
+
+public:
     // Main search and quiescence search.
     MovePicker(Context & c, const NodeInfo & ni, const HistoryView & hv, bool in_check, Move ttm, int d, int pl)
         : c(c), ni(ni), hv(hv), tt_move(ttm), depth(d), ply(pl)
@@ -906,18 +915,15 @@ public:
         defer_captures = !in_check && ttm && is_normal(ttm) && !is_tactical(ttm);
         bool tt_ok = false;
         if (in_check) {
-            MoveSink sink{moves, n_all, ttm, false};
-            generate_legal_moves<Us>(c.b, sink);
-            n_capt = n_all;
-            tt_ok = sink.found;
-            stage = evasion_tt + !tt_ok;
+            tt_ok = generate(false, MoveGeneration::all);
+            score_evasions();
+            band = Band::evasions;
         } else {
             if (!defer_captures) {
-                MoveSink sink{moves, n_all, ttm, true};
-                generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
-                n_capt = n_all;
+                const bool found = generate(true, MoveGeneration::tactical);
                 if (is_tactical(ttm) || is_promotion(ttm))
-                    tt_ok = sink.found;
+                    tt_ok = found;
+                score_captures();
             }
             if (ttm && !tt_ok) {
                 if (ttm.flags() == Move::Flags::castle)
@@ -925,9 +931,11 @@ public:
                 else if (!is_tactical(ttm) && !is_promotion(ttm))
                     tt_ok = quiet_move_legal<Us>(c.b, ttm);
             }
-            stage = (depth > 0 ? main_tt : qsearch_tt) + !tt_ok;
+            band = depth > 0 ? Band::winning_captures : Band::qsearch_captures;
         }
-        cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
+        after_tt = band;
+        if (tt_ok)
+            band = Band::tt;
     }
 
     // ProbCut: captures with SEE >= threshold.
@@ -935,12 +943,11 @@ public:
         : c(c), ni(ni), hv(hv), tt_move(ttm), threshold(th), depth(0), ply(0)
     {
         acquire();
-        MoveSink sink{moves, n_all, ttm, true};
-        generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
-        const bool tt_ok = ttm && is_tactical(ttm) && sink.found;
-        n_capt = n_all;
-        cur = end_cur = end_bad_captures = end_captures = end_generated = moves;
-        stage = probcut_tt + !tt_ok;
+        const bool found = generate(true, MoveGeneration::tactical);
+        score_captures();
+        band = after_tt = Band::probcut;
+        if (ttm && is_tactical(ttm) && found)
+            band = Band::tt;
     }
 
     ~MovePicker() { c.st.arena_top -= MAX_MOVES; }
@@ -951,89 +958,81 @@ public:
 
     Move next_move()
     {
-        constexpr int good_quiet_threshold = -14000;
-    top:
-        switch (stage) {
-            case main_tt:
-            case evasion_tt:
-            case qsearch_tt:
-            case probcut_tt:
-                ++stage;
-                return tt_move;
+        for (;;) {
+            switch (band) {
+                case Band::tt:
+                    band = after_tt;
+                    return tt_move;
 
-            case capture_init:
-            case probcut_init:
-            case qcapture_init:
-                if (defer_captures) {
-                    MoveSink sink{moves, n_all, tt_move, true};
-                    generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
-                    n_capt = n_all;
-                }
-                cur = end_bad_captures = moves;
-                end_cur = end_captures = score_captures();
-                partial_insertion_sort(cur, end_cur, std::numeric_limits<int>::min());
-                ++stage;
-                goto top;
+                case Band::winning_captures:
+                    if (defer_captures) {
+                        defer_captures = false;
+                        generate(true, MoveGeneration::tactical);
+                        score_captures();
+                    }
+                    while (ScoredMove * m = take_best(end)) {
+                        if (see_ge<Us>(c.b, ni, m->move, -m->score / 37))
+                            return m->move;
+                        std::swap(*end_losing++, *m);
+                    }
+                    band = Band::good_quiets;
+                    if (!skip_quiets) {
+                        generate(false, MoveGeneration::quiet);
+                        score_quiets();
+                    }
+                    continue;
 
-            case good_capture:
-                if (select([&]() {
-                        if (see_ge<Us>(c.b, ni, cur->move, -cur->score / 37))
-                            return true;
-                        std::swap(*end_bad_captures++, *cur);
-                        return false;
-                    }))
-                    return (cur - 1)->move;
-                ++stage;
-                [[fallthrough]];
+                case Band::good_quiets:
+                    if (!skip_quiets) {
+                        ScoredMove * m = take_best(end);
+                        if (m && m->score > late_quiet_score)
+                            return m->move;
+                        if (m)
+                            --next;  // a late quiet: leave it for its band
+                    }
+                    band = Band::losing_captures;
+                    late_next = next;
+                    next = moves;
+                    continue;
 
-            case quiet_init:
-                if (!skip_quiets) {
-                    int quiet_count = 0;
-                    MoveSink sink{moves + n_capt, quiet_count, tt_move, false};
-                    generate_legal_moves<Us, true, true, MoveGeneration::quiet>(c.b, sink);
-                    n_all += quiet_count;
-                    end_cur = end_generated = score_quiets();
-                    partial_insertion_sort(cur, end_cur, -3560 * depth);
-                }
-                ++stage;
-                [[fallthrough]];
+                case Band::losing_captures:
+                    if (next < end_losing)
+                        return (next++)->move;
+                    band = Band::late_quiets;
+                    next = late_next;
+                    continue;
 
-            case good_quiet:
-                if (!skip_quiets && select([&]() { return cur->score > good_quiet_threshold; }))
-                    return (cur - 1)->move;
-                cur = moves;
-                end_cur = end_bad_captures;
-                ++stage;
-                [[fallthrough]];
+                case Band::late_quiets:
+                    if (!skip_quiets && next < end)
+                        return (next++)->move;
+                    band = Band::done;
+                    continue;
 
-            case bad_capture:
-                if (select([]() { return true; }))
-                    return (cur - 1)->move;
-                cur = end_captures;
-                end_cur = end_generated;
-                ++stage;
-                [[fallthrough]];
+                case Band::qsearch_captures:
+                    if (defer_captures) {
+                        defer_captures = false;
+                        generate(true, MoveGeneration::tactical);
+                        score_captures();
+                    }
+                    [[fallthrough]];
 
-            case bad_quiet:
-                if (!skip_quiets)
-                    return select([&]() { return cur->score <= good_quiet_threshold; });
-                return Move{};
+                case Band::evasions:
+                    if (ScoredMove * m = take_best(end))
+                        return m->move;
+                    band = Band::done;
+                    continue;
 
-            case evasion_init:
-                cur = moves;
-                end_cur = end_generated = score_evasions();
-                partial_insertion_sort(cur, end_cur, std::numeric_limits<int>::min());
-                ++stage;
-                [[fallthrough]];
+                case Band::probcut:
+                    while (ScoredMove * m = take_best(end))
+                        if (see_ge<Us>(c.b, ni, m->move, threshold))
+                            return m->move;
+                    band = Band::done;
+                    continue;
 
-            case evasion:
-            case qcapture:
-                return select([]() { return true; });
-
-            case probcut:
-                return select([&]() { return see_ge<Us>(c.b, ni, cur->move, threshold); });
+                case Band::done:
+                    return Move{};
+            }
         }
-        return Move{};
     }
 
 private:
@@ -1044,29 +1043,50 @@ private:
             std::print("info string sfsearch: move arena exhausted\n");
             std::abort();
         }
-        moves = st.arena.data() + st.arena_top;
+        moves = next = end_losing = end = st.arena.data() + st.arena_top;
         st.arena_top += MAX_MOVES;
     }
 
-    template <typename Pred>
-    Move select(Pred filter)
+    // Appends the generated moves at `end`, without the TT move (it is either
+    // returned first or not legal here); true if the generator produced it.
+    bool generate(bool captures_only, MoveGeneration kind)
     {
-        for (; cur < end_cur; ++cur)
-            if (cur->move != tt_move && filter())
-                return (cur++)->move;
-        return Move{};
+        int count = 0;
+        MoveSink sink{end, count, tt_move, captures_only};
+        switch (kind) {
+            case MoveGeneration::tactical:
+                generate_legal_moves<Us, true, true, MoveGeneration::tactical>(c.b, sink);
+                break;
+            case MoveGeneration::quiet:
+                generate_legal_moves<Us, true, true, MoveGeneration::quiet>(c.b, sink);
+                break;
+            default:
+                generate_legal_moves<Us>(c.b, sink);
+                break;
+        }
+        ScoredMove * last = end + count;
+        if (sink.found)
+            for (ScoredMove * p = end; p < last; ++p)
+                if (p->move == tt_move) {
+                    *p = *--last;
+                    break;
+                }
+        scored_begin = end;
+        end = last;
+        return sink.found;
     }
 
-    static void partial_insertion_sort(ScoredMove * begin, ScoredMove * end, int limit)
+    // Swaps the best move of [next, limit) to `next` and steps past it.
+    ScoredMove * take_best(ScoredMove * limit)
     {
-        for (ScoredMove *sorted_end = begin, *p = begin + 1; p < end; ++p)
-            if (p->score >= limit) {
-                ScoredMove tmp = *p, *q;
-                *p = *++sorted_end;
-                for (q = sorted_end; q != begin && (q - 1)->score < tmp.score; --q)
-                    *q = *(q - 1);
-                *q = tmp;
-            }
+        if (next >= limit)
+            return nullptr;
+        ScoredMove * best = next;
+        for (ScoredMove * p = next + 1; p < limit; ++p)
+            if (p->score > best->score)
+                best = p;
+        std::swap(*best, *next);
+        return next++;
     }
 
     struct QuietTerms {
@@ -1102,24 +1122,22 @@ private:
         return q;
     }
 
-    // Captures (and queen promotions) sit in moves[0, n_capt).
-    ScoredMove * score_captures()
+    // The moves of the last generate() call: captures and queen promotions.
+    void score_captures()
     {
-        for (int i = 0; i < n_capt; ++i) {
-            const Move m = moves[i].move;
-            const PieceType captured = victim(m);
-            moves[i].score = hv.capt(m, captured) + 15 * PieceValueE[captured];
+        for (ScoredMove * p = scored_begin; p < end; ++p) {
+            const PieceType captured = victim(p->move);
+            p->score = hv.capt(p->move, captured) + 15 * PieceValueE[captured];
         }
-        return moves + n_capt;
     }
 
-    // Quiets (and underpromotions) sit in moves[n_capt, n_all); cur == moves + n_capt here.
-    ScoredMove * score_quiets()
+    // The moves of the last generate() call: quiets and underpromotions.
+    void score_quiets()
     {
         const QuietTerms q = quiet_terms();
         const Board & b = c.b;
-        for (int i = n_capt; i < n_all; ++i) {
-            const Move m = moves[i].move;
+        for (ScoredMove * p = scored_begin; p < end; ++p) {
+            const Move m = p->move;
             const square_t from = m.src_sq(), to = m.dst_sq();
             const PieceType pt = m.src_piece();
             int v = 2 * hv.main(m);
@@ -1135,31 +1153,26 @@ private:
             v += PieceValueE[pt] * t;
             if (ply < low_ply_history_size)
                 v += 8 * hv.lowply(m) / (1 + ply);
-            moves[i].score = v;
+            p->score = v;
         }
-        return moves + n_all;
     }
 
-    ScoredMove * score_evasions()
+    void score_evasions()
     {
-        for (int i = 0; i < n_all; ++i) {
-            const Move m = moves[i].move;
-            if (is_tactical(m))
-                moves[i].score = PieceValueE[victim(m)] + (1 << 28);
-            else
-                moves[i].score = hv.main(m) + hv.cont(0, m);
+        for (ScoredMove * p = scored_begin; p < end; ++p) {
+            const Move m = p->move;
+            p->score = is_tactical(m) ? PieceValueE[victim(m)] + (1 << 28)
+                                      : hv.main(m) + hv.cont(0, m);
         }
-        return moves + n_all;
     }
 
     Context & c;
     const NodeInfo & ni;
     const HistoryView & hv;
     Move tt_move;
-    ScoredMove * moves = nullptr;
-    ScoredMove *cur, *end_cur, *end_bad_captures, *end_captures, *end_generated;
-    int n_capt = 0, n_all = 0;
-    int stage = 0;
+    // [moves, end_losing): losing captures; [next, end): moves not yet tried.
+    ScoredMove *moves, *next, *end_losing, *end, *scored_begin = nullptr, *late_next = nullptr;
+    Band band = Band::done, after_tt = Band::done;
     int threshold = 0;
     int depth;
     int ply;
