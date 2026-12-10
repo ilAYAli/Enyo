@@ -1434,61 +1434,115 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
 }
 
 // --------------------------------------------------------------- search ---
+// A node runs in phases: enter (draws, mate bounds), open (TT probe, in
+// Node's constructor), evaluate, prune the whole node, then begin, prune,
+// extend, search and record each move, and finish (histories, TT store).
+// The phases are forced inline, so a node keeps one stack frame and the
+// compiler optimises it as one function.
+#define PHASE inline __attribute__((always_inline))
+
 template <Color Us, NodeType node_type>
-int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool cut_node)
+int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, bool cut_node);
+
+template <Color Us, NodeType node_type>
+struct Node {
+    static constexpr bool pv_node = node_type != NodeType::NonPV;
+    static constexpr bool root_node = node_type == NodeType::Root;
+
+    Node(Context & ctx, Stack * s, int a, int bt, int d, bool cut)
+        : c(ctx), b(ctx.b), st(ctx.st), w(ctx.w), ss(s), alpha(a), beta(bt), depth(d), cut_node(cut),
+          all_node(!(pv_node || cut)),
+          seek_mate(st.root_depth >= 16 && std::abs(st.root_moves[st.pv_idx].score) >= from_internal(2000)),
+          bare_king(b.color_bb[white] == b.pt_bb[white][king] || b.color_bb[black] == b.pt_bb[black][king]),
+          prior_capture(last_move(b) && last_move(b).dst_piece() != no_piece_type),
+          prev_sq((ss - 1)->current_move ? (ss - 1)->current_move.dst_sq() : 64),
+          prior_reduction((ss - 1)->reduction),
+          ni(b, ss->keys),
+          correction(correction_value(st, ni, Us, b, ss)),
+          hv(history_view(ctx, ss, Us, ni)),
+          excluded_move(ss->excluded_move),
+          pos_key(tt_key(b))
+    {
+        (ss - 1)->reduction = 0;
+        ss->stat_score = 0;
+        (ss + 2)->cutoff_count = 0;
+
+        tt_hit = tt::ttable.read(pos_key, tt);
+        ss->tt_hit = tt_hit;
+        tt.move = root_node ? st.root_moves[st.pv_idx].pv[0] : tt_hit ? tt.move : Move{};
+        tt.value = tt_hit ? value_from_tt(tt.value, ss->ply, rule50_count(b)) : Value::none;
+        ss->tt_pv = excluded_move ? ss->tt_pv : pv_node || (tt_hit && tt.is_pv);
+        tt_capture = tt.move && is_tactical(tt.move);
+    }
+
+    Context & c;
+    Board & b;
+    SearchState & st;
+    Worker & w;
+    Stack * const ss;
+    int alpha, beta, depth;
+    const bool cut_node, all_node;
+    const bool seek_mate;
+    // Against a bare king every position scores the same known win, so pruning
+    // on the static eval cuts the mating lines before the search reaches them.
+    const bool bare_king;
+    const bool prior_capture;
+    const int prev_sq;  // 64 without a previous move
+    const int prior_reduction;
+    const NodeInfo ni;
+    const int correction;
+    const HistoryView hv;
+    const Move excluded_move;
+    const uint64_t pos_key;
+    tt::Transposition::Probe tt;
+    bool tt_hit, tt_capture;
+    int eval = Value::none;
+    int unadjusted_static_eval = Value::none;
+    bool improving = false, opponent_worsening = false;
+    int best_value = -Value::infinite, max_value = Value::infinite;
+    Move best_move {};
+    int move_count = 0;
+    int us_non_pawn_material = 0;
+    PvLine pv;
+    SearchedList captures_searched, quiets_searched;
+};
+
+// One move of the move loop, from its first look to its search.
+struct MoveStep {
+    Move move;
+    bool capture, gives_check;
+    int moved_piece;
+    square_t to;
+    int new_depth;
+    int extension = 0;
+    int r;  // reduction in 1/1024 plies
+};
+
+// Repetition, the stop flag, draws and the mate-distance window: everything
+// that can end the node before the TT probe.
+template <Color Us, NodeType node_type>
+PHASE std::optional<int> enter_node(Context & c, Stack * ss, int & alpha, int & beta)
 {
-    constexpr Color Them = ~Us;
     constexpr bool pv_node = node_type != NodeType::NonPV;
     constexpr bool root_node = node_type == NodeType::Root;
-    const bool all_node = !(pv_node || cut_node);
     Board & b = c.b;
     SearchState & st = c.st;
     Worker & w = c.w;
-    const bool seek_mate = st.root_depth >= 16 && std::abs(st.root_moves[st.pv_idx].score) >= from_internal(2000);
-    // Against a bare king every position scores the same known win, so pruning
-    // on the static eval cuts the mating lines before the search reaches them.
-    const bool bare_king = b.color_bb[white] == b.pt_bb[white][king] || b.color_bb[black] == b.pt_bb[black][king];
 
-    // Dive into quiescence search when the depth reaches zero
-    if (depth <= 0)
-        return qsearch<Us, pv_node ? NodeType::PV : NodeType::NonPV>(c, ss, alpha, beta);
-
-    // Limit the depth if extensions made it too large
-    depth = std::min(depth, MAX_PLY - 1);
-
-    // Check if we have an upcoming move that draws by repetition
     if (!root_node && alpha < draw_bound(ss) && upcoming_repetition(b, ss->ply)) {
         alpha = draw_score(ss, w.si.nodes);
         if (alpha >= beta)
             return alpha;
     }
 
-    PvLine pv;
-    Move move, best_move;
-    int extension, new_depth;
-    int best_value, value, eval, max_value, prob_cut_beta;
-    bool gives_check, improving, prior_capture, opponent_worsening;
-    bool capture, tt_capture;
-    int prior_reduction;
-    int moved_piece;
-    SearchedList captures_searched, quiets_searched;
-
     ss->in_check = is_check<Us>(b);
-    {
-        const Move lm = last_move(b);
-        prior_capture = lm && lm.dst_piece() != no_piece_type;
-    }
     ss->move_count = 0;
-    best_value = -Value::infinite;
-    max_value = Value::infinite;
-
     ss->follow_pv = root_node
                 || ((ss - 1)->follow_pv
                     && (static_cast<size_t>(ss->ply - 1) < st.last_iteration_pv.size()
                         && (ss - 1)->current_move == st.last_iteration_pv[static_cast<size_t>(ss->ply - 1)]));
 
-    // Check for the available remaining time (sets the stop flag)
-    (void)w.time_expired();
+    (void)w.time_expired();  // sets the stop flag
 
     if (pv_node && st.sel_depth < ss->ply + 1)
         st.sel_depth = ss->ply + 1;
@@ -1503,500 +1557,580 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         if (alpha >= beta)
             return alpha;
     }
+    return std::nullopt;
+}
 
-    const int prev_sq = (ss - 1)->current_move ? (ss - 1)->current_move.dst_sq() : 64;
-    best_move = Move{};
-    prior_reduction = (ss - 1)->reduction;
-    (ss - 1)->reduction = 0;
-    ss->stat_score = 0;
-    (ss + 2)->cutoff_count = 0;
+template <Color Us, NodeType node_type>
+PHASE bool tt_cutoff(Node<Us, node_type> & n)
+{
+    constexpr Color Them = ~Us;
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    Stack * ss = n.ss;
+    const auto & tt = n.tt;
 
-    const NodeInfo ni(b, ss->keys);
-    const int correction = correction_value(st, ni, Us, b, ss);
-    const HistoryView hv = history_view(c, ss, Us, ni);
-
-    const Move excluded_move = ss->excluded_move;
-    const uint64_t pos_key = tt_key(b);
-    tt::Transposition::Probe tt_data;
-    const bool tt_hit = tt::ttable.read(pos_key, tt_data);
-    ss->tt_hit = tt_hit;
-    tt_data.move = root_node ? st.root_moves[st.pv_idx].pv[0] : tt_hit ? tt_data.move : Move{};
-    tt_data.value = tt_hit ? value_from_tt(tt_data.value, ss->ply, rule50_count(b)) : Value::none;
-    ss->tt_pv = excluded_move ? ss->tt_pv : pv_node || (tt_hit && tt_data.is_pv);
-    tt_capture = tt_data.move && is_tactical(tt_data.move);
-
-    // When the hindsight adjustment below cannot change the depth, the cutoff
-    // is tried before the static evaluation, which it does not depend on.
-    const auto tt_cutoff = [&]() -> bool {
-        if (!pv_node && !excluded_move && tt_data.depth > depth - (tt_data.value <= beta) && is_valid(tt_data.value)
-            && (tt_data.bound & (tt_data.value >= beta ? bound_lower : bound_upper))
-            && (cut_node == (tt_data.value >= beta) || depth > 4)) {
-            if (tt_data.move && tt_data.value >= beta) {
-                if (!tt_capture)
-                    update_quiet_histories(st, ni, Us, ss, tt_data.move, std::min(112 * depth, 695));
-                if (prev_sq != 64 && (ss - 1)->move_count < 5 && !prior_capture)
-                    update_continuation_histories(ss - 1, piece_index(Them, b.pt_mb[prev_sq]), static_cast<square_t>(prev_sq),
-                                                  -2210);
-            }
-            if (rule50_count(b) < 96) {
-                if (depth >= 7 && tt_data.move && tt_move_legal<Us>(c, tt_data.move) && !is_decisive(tt_data.value)) {
-                    apply_move<Us, true, false>(b, tt_data.move);
-                    const uint64_t next_pos_key = tt_key(b);
-                    tt::Transposition::Probe tt_data_next;
-                    const bool hit_next = tt::ttable.read(next_pos_key, tt_data_next);
-                    revert_move<Us, true, false>(b);
-                    const int next_value = hit_next ? tt_data_next.value : Value::none;
-                    if (!is_valid(next_value))
-                        return true;
-                    if ((tt_data.value >= beta) == (-next_value >= beta))
-                        return true;
-                } else
-                    return true;
-            }
-        } else if (!pv_node && !excluded_move && tt_data.depth > depth - (tt_data.value <= beta) && is_valid(tt_data.value)
-                   && tt_data.bound != bound_exact && (tt_data.bound & (tt_data.value >= beta ? bound_upper : bound_lower))
-                   && depth > 5) {
-            tt::ttable.penalize(pos_key);
+    if (!pv_node && !n.excluded_move && tt.depth > n.depth - (tt.value <= n.beta) && is_valid(tt.value)
+        && (tt.bound & (tt.value >= n.beta ? bound_lower : bound_upper))
+        && (n.cut_node == (tt.value >= n.beta) || n.depth > 4)) {
+        if (tt.move && tt.value >= n.beta) {
+            if (!n.tt_capture)
+                update_quiet_histories(n.st, n.ni, Us, ss, tt.move, std::min(112 * n.depth, 695));
+            if (n.prev_sq != 64 && (ss - 1)->move_count < 5 && !n.prior_capture)
+                update_continuation_histories(ss - 1, piece_index(Them, n.b.pt_mb[n.prev_sq]),
+                                              static_cast<square_t>(n.prev_sq), -2210);
         }
-        return false;
-    };
-    const bool depth_fixed = prior_reduction < 2;
-    if (depth_fixed && tt_cutoff())
-        return tt_data.value;
+        if (rule50_count(n.b) < 96) {
+            if (n.depth >= 7 && tt.move && tt_move_legal<Us>(n.c, tt.move) && !is_decisive(tt.value)) {
+                apply_move<Us, true, false>(n.b, tt.move);
+                const uint64_t next_pos_key = tt_key(n.b);
+                tt::Transposition::Probe tt_next;
+                const bool hit_next = tt::ttable.read(next_pos_key, tt_next);
+                revert_move<Us, true, false>(n.b);
+                const int next_value = hit_next ? tt_next.value : Value::none;
+                if (!is_valid(next_value))
+                    return true;
+                if ((tt.value >= n.beta) == (-next_value >= n.beta))
+                    return true;
+            } else
+                return true;
+        }
+    } else if (!pv_node && !n.excluded_move && tt.depth > n.depth - (tt.value <= n.beta) && is_valid(tt.value)
+               && tt.bound != bound_exact && (tt.bound & (tt.value >= n.beta ? bound_upper : bound_lower))
+               && n.depth > 5) {
+        tt::ttable.penalize(n.pos_key);
+    }
+    return false;
+}
 
-    int unadjusted_static_eval = Value::none;
+// Static eval, its correction and the TT bound on it; the hindsight depth
+// adjustment for the parent's reduction.
+template <Color Us, NodeType node_type>
+PHASE void evaluate_node(Node<Us, node_type> & n)
+{
+    Stack * ss = n.ss;
     if (ss->in_check)
-        ss->static_eval = eval = (ss - 2)->static_eval;
-    else if (excluded_move)
-        unadjusted_static_eval = eval = ss->static_eval;
+        ss->static_eval = n.eval = (ss - 2)->static_eval;
+    else if (n.excluded_move)
+        n.unadjusted_static_eval = n.eval = ss->static_eval;
     else if (ss->tt_hit) {
-        unadjusted_static_eval = is_valid(tt_data.eval) ? tt_data.eval : clamped_evaluate<Us>(c);
-        ss->static_eval = eval = to_corrected_static_eval(unadjusted_static_eval, correction);
-        if (is_valid(tt_data.value) && (tt_data.bound & (tt_data.value > eval ? bound_lower : bound_upper)))
-            eval = tt_data.value;
+        n.unadjusted_static_eval = is_valid(n.tt.eval) ? n.tt.eval : clamped_evaluate<Us>(n.c);
+        ss->static_eval = n.eval = to_corrected_static_eval(n.unadjusted_static_eval, n.correction);
+        if (is_valid(n.tt.value) && (n.tt.bound & (n.tt.value > n.eval ? bound_lower : bound_upper)))
+            n.eval = n.tt.value;
     } else {
-        unadjusted_static_eval = clamped_evaluate<Us>(c);
-        ss->static_eval = eval = to_corrected_static_eval(unadjusted_static_eval, correction);
-        tt::ttable.write(pos_key, Value::none, ss->tt_pv, bound_none, unsearched_depth, Move{},
-                         unadjusted_static_eval);
+        n.unadjusted_static_eval = clamped_evaluate<Us>(n.c);
+        ss->static_eval = n.eval = to_corrected_static_eval(n.unadjusted_static_eval, n.correction);
+        tt::ttable.write(n.pos_key, Value::none, ss->tt_pv, bound_none, unsearched_depth, Move{},
+                         n.unadjusted_static_eval);
     }
 
-    improving = ss->static_eval > (ss - 2)->static_eval;
-    opponent_worsening = ss->static_eval > -(ss - 1)->static_eval;
+    n.improving = ss->static_eval > (ss - 2)->static_eval;
+    n.opponent_worsening = ss->static_eval > -(ss - 1)->static_eval;
 
-    // Hindsight adjustment of reductions based on static evaluation difference
-    if (prior_reduction >= 3 && !opponent_worsening)
-        depth++;
-    if (prior_reduction >= 2 && depth >= 2 && ss->static_eval + (ss - 1)->static_eval > from_internal(166))
-        depth--;
+    if (n.prior_reduction >= 3 && !n.opponent_worsening)
+        n.depth++;
+    if (n.prior_reduction >= 2 && n.depth >= 2 && ss->static_eval + (ss - 1)->static_eval > from_internal(166))
+        n.depth--;
+}
 
-    if (!depth_fixed && tt_cutoff())
-        return tt_data.value;
-
+template <Color Us, NodeType node_type>
+PHASE std::optional<int> probe_tablebase(Node<Us, node_type> & n)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    constexpr bool root_node = node_type == NodeType::Root;
     if constexpr (Constexpr::use_syzygy) {
-        if (!root_node && !excluded_move && cfgmgr.use_syzygy && !w.si.suppress_tablebase_cutoffs) {
+        Board & b = n.b;
+        if (!root_node && !n.excluded_move && cfgmgr.use_syzygy && !n.w.si.suppress_tablebase_cutoffs) {
             const int cardinality = static_cast<int>(syzygy::largest());
             const int pieces_count = count_bits(b.color_bb[white] | b.color_bb[black]);
-            if (cardinality > 0 && pieces_count <= cardinality && (pieces_count < cardinality || depth >= 1)
+            if (cardinality > 0 && pieces_count <= cardinality && (pieces_count < cardinality || n.depth >= 1)
                 && rule50_count(b) == 0 && !b.gamestate.can_castle(CastlingRights::any_castling)) {
                 const auto status = syzygy::WDL_probe(b);
                 if (status != syzygy::Status::Error) {
-                    const int tb_value = tb_score - ss->ply;
-                    value = status == syzygy::Status::Loss ? -tb_value
-                          : status == syzygy::Status::Win  ? tb_value
-                                                           : Value::draw;
+                    const int tb_value = tb_score - n.ss->ply;
+                    const int value = status == syzygy::Status::Loss ? -tb_value
+                                    : status == syzygy::Status::Win  ? tb_value
+                                                                     : Value::draw;
                     const int bnd = status == syzygy::Status::Loss ? bound_upper
                                   : status == syzygy::Status::Win  ? bound_lower
                                                                    : bound_exact;
-                    if (bnd == bound_exact || (bnd == bound_lower ? value >= beta : value <= alpha)) {
-                        tt::ttable.write(pos_key, value_to_tt(value, ss->ply), ss->tt_pv, bnd,
-                                            std::min(MAX_PLY - 1, depth + 6), Move{});
+                    if (bnd == bound_exact || (bnd == bound_lower ? value >= n.beta : value <= n.alpha)) {
+                        tt::ttable.write(n.pos_key, value_to_tt(value, n.ss->ply), n.ss->tt_pv, bnd,
+                                         std::min(MAX_PLY - 1, n.depth + 6), Move{});
                         return value;
                     }
                     if (pv_node) {
                         if (bnd == bound_lower)
-                            best_value = value, alpha = std::max(alpha, best_value);
+                            n.best_value = value, n.alpha = std::max(n.alpha, n.best_value);
                         else
-                            max_value = value;
+                            n.max_value = value;
                     }
                 }
             }
         }
     }
+    return std::nullopt;
+}
 
-    if (!ss->in_check) {
-        // Use static evaluation difference to improve quiet move ordering
-        const Move prev = (ss - 1)->current_move;
-        if (prev && !(ss - 1)->in_check && !prior_capture) {
-            const int eval_diff = std::clamp(-to_internal((ss - 1)->static_eval + ss->static_eval), -189, 194) + 60;
-            apply_bonus<7183>(st.main_history[Them][static_cast<size_t>(history_index(prev))], eval_diff * 11);
-            if (!tt_hit && b.pt_mb[prev_sq] != pawn && !is_promotion(prev))
-                apply_bonus<8192>(st.pawn_history[ni.pawn_key & (pawn_history_size - 1)]
-                              [static_cast<size_t>(piece_index(Them, b.pt_mb[prev_sq]))][static_cast<size_t>(prev_sq)],
-                          eval_diff * 13);
+// The opponent's last quiet move is rewarded by how much it worsened our
+// static eval.
+template <Color Us, NodeType node_type>
+PHASE void credit_previous_move(Node<Us, node_type> & n)
+{
+    constexpr Color Them = ~Us;
+    Stack * ss = n.ss;
+    const Move prev = (ss - 1)->current_move;
+    if (prev && !(ss - 1)->in_check && !n.prior_capture) {
+        const int eval_diff = std::clamp(-to_internal((ss - 1)->static_eval + ss->static_eval), -189, 194) + 60;
+        apply_bonus<7183>(n.st.main_history[Them][static_cast<size_t>(history_index(prev))], eval_diff * 11);
+        if (!n.tt_hit && n.b.pt_mb[n.prev_sq] != pawn && !is_promotion(prev))
+            apply_bonus<8192>(n.st.pawn_history[n.ni.pawn_key & (pawn_history_size - 1)]
+                                               [static_cast<size_t>(piece_index(Them, n.b.pt_mb[n.prev_sq]))]
+                                               [static_cast<size_t>(n.prev_sq)],
+                              eval_diff * 13);
+    }
+}
+
+// Razoring, reverse futility, null move, the depth cut without a TT move and
+// ProbCut; only out of check and not against a bare king.
+template <Color Us, NodeType node_type>
+PHASE std::optional<int> prune_node(Node<Us, node_type> & n)
+{
+    constexpr Color Them = ~Us;
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    Context & c = n.c;
+    Stack * ss = n.ss;
+    const int depth = n.depth;
+    const int beta = n.beta;
+    const int eval = n.eval;
+
+    if (!pv_node && eval < n.alpha - from_internal(params::razor_mult * depth * depth))
+        return qsearch<Us, NodeType::NonPV>(c, ss, n.alpha, beta);
+
+    if (!ss->tt_pv && depth < (n.seek_mate ? 6 : 19) && eval >= beta && (!n.tt.move || n.tt_capture)
+        && !is_loss(beta) && !is_win(eval)) {
+        int futility_mult = std::min(params::rfp_mult_base + depth * 4, params::rfp_mult_cap);
+        futility_mult -= params::rfp_tt_miss * !ss->tt_hit;
+        const int futility_margin = futility_mult * depth
+                                 - (params::rfp_improving * n.improving + params::rfp_worsening * n.opponent_worsening) * futility_mult / 1024
+                                 + std::abs(n.correction) / 198435;
+        if (eval - from_internal(futility_margin) >= beta)
+            return (params::rfp_beta_weight * beta + (1024 - params::rfp_beta_weight) * eval) / 1024;
+    }
+
+    if (n.cut_node && ss->static_eval >= beta + from_internal(-params::nmp_depth_mult * depth - params::nmp_improving * n.improving + params::nmp_base) && !n.excluded_move
+        && non_pawn_material(n.b, Us) && ss->ply >= n.st.nmp_min_ply && beta >= from_internal(-2000)) {
+        const int R = params::nmp_r_base + depth / params::nmp_r_div + std::max(to_internal(ss->static_eval - beta) / 256, 0);
+        do_null_move<Us>(c, ss);
+        const int null_value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -beta, -beta + 1, depth - R, false);
+        undo_null_move<Us>(c);
+
+        if (null_value >= beta && !is_win(null_value)) {
+            if (n.st.nmp_min_ply || depth < 16)
+                return null_value;
+            n.st.nmp_min_ply = ss->ply + 3 * (depth - R) / 4;
+            const int v = negamax<Us, NodeType::NonPV>(c, ss, beta - 1, beta, depth - R, false);
+            n.st.nmp_min_ply = 0;
+            if (v >= beta)
+                return null_value;
         }
     }
 
-    if (!ss->in_check && !bare_king) {
-        if (!pv_node && eval < alpha - from_internal(params::razor_mult * depth * depth))
-            return qsearch<Us, NodeType::NonPV>(c, ss, alpha, beta);
+    n.improving |= ss->static_eval >= beta;
 
-        if (!ss->tt_pv && depth < (seek_mate ? 6 : 19) && eval >= beta && (!tt_data.move || tt_capture)
-            && !is_loss(beta) && !is_win(eval)) {
-            int futility_mult = std::min(params::rfp_mult_base + depth * 4, params::rfp_mult_cap);
-            futility_mult -= params::rfp_tt_miss * !ss->tt_hit;
-            const int futility_margin = futility_mult * depth
-                                     - (params::rfp_improving * improving + params::rfp_worsening * opponent_worsening) * futility_mult / 1024
-                                     + std::abs(correction) / 198435;
-            if (eval - from_internal(futility_margin) >= beta)
-                return (params::rfp_beta_weight * beta + (1024 - params::rfp_beta_weight) * eval) / 1024;
-        }
+    if (!ss->follow_pv && !n.all_node && n.depth >= 6 && !n.tt.move)
+        n.depth--;
 
-        if (cut_node && ss->static_eval >= beta + from_internal(-params::nmp_depth_mult * depth - params::nmp_improving * improving + params::nmp_base) && !excluded_move
-            && non_pawn_material(b, Us) && ss->ply >= st.nmp_min_ply && beta >= from_internal(-2000)) {
-            const int R = params::nmp_r_base + depth / params::nmp_r_div + std::max(to_internal(ss->static_eval - beta) / 256, 0);
-            do_null_move<Us>(c, ss);
-            const int null_value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -beta, -beta + 1, depth - R, false);
-            undo_null_move<Us>(c);
-
-            if (null_value >= beta && !is_win(null_value)) {
-                if (st.nmp_min_ply || depth < 16)
-                    return null_value;
-                st.nmp_min_ply = ss->ply + 3 * (depth - R) / 4;
-                const int v = negamax<Us, NodeType::NonPV>(c, ss, beta - 1, beta, depth - R, false);
-                st.nmp_min_ply = 0;
-                if (v >= beta)
-                    return null_value;
-            }
-        }
-
-        improving |= ss->static_eval >= beta;
-
-        if (!ss->follow_pv && !all_node && depth >= 6 && !tt_data.move)
-            depth--;
-
-        prob_cut_beta = beta + from_internal(params::probcut_margin - params::probcut_improving * improving);
-        if (depth >= 3 && !is_decisive(beta) && !(is_valid(tt_data.value) && tt_data.value < prob_cut_beta)) {
-            MovePicker<Us> mp(c, ni, hv, tt_data.move, prob_cut_beta - ss->static_eval);
-            const int prob_cut_depth = depth - (improving ? 5 : 3);
-            while ((move = mp.next_move())) {
-                if (move == excluded_move)
-                    continue;
-                do_move<Us>(c, move, ss);
-                value = -qsearch<Them, NodeType::NonPV>(c, ss + 1, -prob_cut_beta, -prob_cut_beta + 1);
-                if (value >= prob_cut_beta && prob_cut_depth > 0)
-                    value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -prob_cut_beta, -prob_cut_beta + 1, prob_cut_depth,
-                                                           !cut_node);
-                undo_move<Us>(c);
-                if (value >= prob_cut_beta) {
-                    tt::ttable.write(pos_key, value_to_tt(value, ss->ply), ss->tt_pv, bound_lower, prob_cut_depth + 1,
-                                        move, unadjusted_static_eval);
-                    if (!is_decisive(value))
-                        return value - (prob_cut_beta - beta);
-                }
+    const int prob_cut_beta = beta + from_internal(params::probcut_margin - params::probcut_improving * n.improving);
+    if (n.depth >= 3 && !is_decisive(beta) && !(is_valid(n.tt.value) && n.tt.value < prob_cut_beta)) {
+        MovePicker<Us> mp(c, n.ni, n.hv, n.tt.move, prob_cut_beta - ss->static_eval);
+        const int prob_cut_depth = n.depth - (n.improving ? 5 : 3);
+        Move move;
+        while ((move = mp.next_move())) {
+            if (move == n.excluded_move)
+                continue;
+            do_move<Us>(c, move, ss);
+            int value = -qsearch<Them, NodeType::NonPV>(c, ss + 1, -prob_cut_beta, -prob_cut_beta + 1);
+            if (value >= prob_cut_beta && prob_cut_depth > 0)
+                value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -prob_cut_beta, -prob_cut_beta + 1, prob_cut_depth,
+                                                       !n.cut_node);
+            undo_move<Us>(c);
+            if (value >= prob_cut_beta) {
+                tt::ttable.write(n.pos_key, value_to_tt(value, ss->ply), ss->tt_pv, bound_lower, prob_cut_depth + 1,
+                                 move, n.unadjusted_static_eval);
+                if (!is_decisive(value))
+                    return value - (prob_cut_beta - beta);
             }
         }
     }
+    return std::nullopt;
+}
 
-    // moves_loop: when in check, search starts here
-
-    prob_cut_beta = beta + from_internal(params::probcut_tt_margin);
-    if ((tt_data.bound & bound_lower) && tt_data.depth >= depth - 4 && tt_data.value >= prob_cut_beta
-        && !is_decisive(beta) && is_valid(tt_data.value) && !is_decisive(tt_data.value))
+// A TT lower bound well above beta from nearly this depth cuts the node,
+// in check too.
+template <Color Us, NodeType node_type>
+PHASE std::optional<int> tt_probcut(Node<Us, node_type> & n)
+{
+    const int prob_cut_beta = n.beta + from_internal(params::probcut_tt_margin);
+    if ((n.tt.bound & bound_lower) && n.tt.depth >= n.depth - 4 && n.tt.value >= prob_cut_beta
+        && !is_decisive(n.beta) && is_valid(n.tt.value) && !is_decisive(n.tt.value))
         return prob_cut_beta;
+    return std::nullopt;
+}
 
-    MovePicker<Us> mp(c, ni, hv, ss->in_check, tt_data.move, depth, ss->ply);
+template <Color Us, NodeType node_type>
+PHASE MoveStep begin_move(Node<Us, node_type> & n, Move move)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    Stack * ss = n.ss;
+    ss->move_count = ++n.move_count;
+    if (pv_node)
+        (ss + 1)->pv = nullptr;
 
-    value = best_value;
-    int move_count = 0;
-    const int us_non_pawn_material = !root_node && !bare_king ? non_pawn_material(b, Us) : 0;
+    MoveStep m;
+    m.move = move;
+    m.capture = is_tactical(move);
+    m.moved_piece = piece_index(Us, move.src_piece());
+    m.gives_check = node_gives_check<Us>(n.b, n.ni, &n.w.si.nnue, move);
+    m.to = move.dst_sq();
+    m.new_depth = n.depth - 1;
 
-    while ((move = mp.next_move())) {
-        if (move == excluded_move)
-            continue;
+    // A null window stays 1 so null-window nodes reduce as tuned.
+    const int delta = (n.beta - n.alpha == 1) ? 1 : to_internal(n.beta - n.alpha);
+    m.r = reduction(n.st, n.improving, n.depth, n.move_count, delta);
+    if (ss->tt_pv)
+        m.r += 929;
+    return m;
+}
 
-        if (root_node
-            && std::find(st.root_moves.begin() + static_cast<std::ptrdiff_t>(st.pv_idx),
-                         st.root_moves.begin() + static_cast<std::ptrdiff_t>(st.pv_last), move)
-                   == st.root_moves.begin() + static_cast<std::ptrdiff_t>(st.pv_last))
-            continue;
+// Move-count, futility, SEE and history pruning; true skips the move.
+template <Color Us, NodeType node_type>
+PHASE bool prune_move(Node<Us, node_type> & n, MovePicker<Us> & mp, const MoveStep & m)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    Stack * ss = n.ss;
+    const Move move = m.move;
+    const int depth = n.depth;
 
-        ss->move_count = ++move_count;
+    if (!n.us_non_pawn_material || is_loss(n.best_value))
+        return false;
 
-        if (pv_node)
-            (ss + 1)->pv = nullptr;
+    if (n.move_count >= (3 + depth * depth) / (2 - n.improving))
+        mp.skip_quiet_moves();
 
-        extension = 0;
-        capture = is_tactical(move);
-        moved_piece = piece_index(Us, move.src_piece());
-        gives_check = node_gives_check<Us>(b, ni, &w.si.nnue, move);
-        const square_t to = move.dst_sq();
+    int lmr_depth = m.new_depth - m.r / 1024;
 
-        // Calculate new depth for this move
-        new_depth = depth - 1;
+    if (m.capture || m.gives_check) {
+        const PieceType captured_piece = victim(move);
+        const int capt_hist = n.hv.capt(move, captured_piece);
 
-        // A null window stays 1 so null-window nodes reduce as tuned.
-        const int delta = (beta - alpha == 1) ? 1 : to_internal(beta - alpha);
-        int r = reduction(st, improving, depth, move_count, delta);
+        if (!m.gives_check && lmr_depth < 8) {
+            const int futility_value = ss->static_eval
+                + from_internal(params::fut_cap_base + params::fut_cap_mult * lmr_depth + PieceValueInternal[captured_piece] + params::fut_cap_hist * capt_hist / 1024);
+            if (futility_value <= n.alpha)
+                return true;
+        }
 
-        if (ss->tt_pv)
-            r += 929;
+        const int margin = params::see_cap_mult * depth + capt_hist * params::see_cap_hist / 1024;
+        if ((n.alpha >= Value::draw || n.us_non_pawn_material != PieceValueInternal[move.src_piece()])
+            && !see_ge<Us>(n.b, n.ni, move, -from_internal(margin)))
+            return true;
+    } else if (!ss->follow_pv || !pv_node) {
+        const int d_index = std::min(depth, static_cast<int>(lmr_divisor.size())) - 1;
+        int history = n.hv.cont(0, move) + n.hv.cont(1, move) + n.hv.pawn(move);
 
-        if (us_non_pawn_material && !is_loss(best_value)) {
-            if (move_count >= (3 + depth * depth) / (2 - improving))
-                mp.skip_quiet_moves();
+        if (history < -params::hist_prune * depth)
+            return true;
 
-            int lmr_depth = new_depth - r / 1024;
+        history += params::hist_main_mult * n.hv.main(move) / 32;
+        lmr_depth += history / lmr_divisor[static_cast<size_t>(d_index)];
 
-            if (capture || gives_check) {
-                const PieceType captured_piece = victim(move);
-                const int capt_hist = hv.capt(move, captured_piece);
+        const int futility_value =
+            ss->static_eval + from_internal(params::fut_mult * lmr_depth + params::fut_above_alpha * (ss->static_eval > n.alpha) + params::fut_base);
 
-                // Futility pruning for captures
-                if (!gives_check && lmr_depth < 8) {
-                    const int futility_value = ss->static_eval
-                        + from_internal(params::fut_cap_base + params::fut_cap_mult * lmr_depth + PieceValueInternal[captured_piece] + params::fut_cap_hist * capt_hist / 1024);
-                    if (futility_value <= alpha)
-                        continue;
-                }
+        if (!ss->in_check && lmr_depth < 12 && futility_value <= n.alpha) {
+            if (n.best_value <= futility_value && !is_decisive(n.best_value) && !is_win(futility_value))
+                n.best_value = futility_value;
+            return true;
+        }
 
-                // SEE based pruning for captures and checks.
-                const int margin = params::see_cap_mult * depth + capt_hist * params::see_cap_hist / 1024;
-                if ((alpha >= Value::draw || us_non_pawn_material != PieceValueInternal[move.src_piece()])
-                    && !see_ge<Us>(b, ni, move, -from_internal(margin)))
-                    continue;
-            } else if (!ss->follow_pv || !pv_node) {
-                const int d_index = std::min(depth, static_cast<int>(lmr_divisor.size())) - 1;
-                int history = hv.cont(0, move) + hv.cont(1, move) + hv.pawn(move);
+        lmr_depth = std::max(lmr_depth, 0);
 
-                // Continuation history based pruning
-                if (history < -params::hist_prune * depth)
-                    continue;
+        if (!see_ge<Us>(n.b, n.ni, move, -from_internal(params::see_quiet_mult * lmr_depth * lmr_depth)))
+            return true;
+    }
+    return false;
+}
 
-                history += params::hist_main_mult * hv.main(move) / 32;
-                lmr_depth += history / lmr_divisor[static_cast<size_t>(d_index)];
+// Singular extension of the TT move: searched without it, the TT move is
+// extended by how far the rest fall short, and cut (multi-cut) when the rest
+// also beat beta. A value means the node returns it.
+template <Color Us, NodeType node_type>
+PHASE std::optional<int> extend_move(Node<Us, node_type> & n, MoveStep & m)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    constexpr bool root_node = node_type == NodeType::Root;
+    Stack * ss = n.ss;
+    const auto & tt = n.tt;
 
-                const int futility_value =
-                    ss->static_eval + from_internal(params::fut_mult * lmr_depth + params::fut_above_alpha * (ss->static_eval > alpha) + params::fut_base);
+    if (!root_node && m.move == tt.move && !n.excluded_move && n.depth >= 6 + ss->tt_pv && is_valid(tt.value)
+        && !is_decisive(tt.value) && (tt.bound & bound_lower) && tt.depth >= n.depth - 3
+        && !is_shuffling(m.move, ss, n.b) && !n.seek_mate) {
+        const int singular_beta = tt.value - from_internal((params::se_margin_base + params::se_margin_ttpv * (ss->tt_pv && !pv_node)) * n.depth / 63);
+        const int singular_depth = m.new_depth / 2;
 
-                // Futility pruning: parent node
-                if (!ss->in_check && lmr_depth < 12 && futility_value <= alpha) {
-                    if (best_value <= futility_value && !is_decisive(best_value) && !is_win(futility_value))
-                        best_value = futility_value;
-                    continue;
-                }
+        ss->excluded_move = m.move;
+        const int value = negamax<Us, NodeType::NonPV>(n.c, ss, singular_beta - 1, singular_beta, singular_depth, n.cut_node);
+        ss->excluded_move = Move{};
 
-                lmr_depth = std::max(lmr_depth, 0);
-
-                // Prune moves with negative SEE
-                if (!see_ge<Us>(b, ni, move, -from_internal(params::see_quiet_mult * lmr_depth * lmr_depth)))
-                    continue;
+        if (value < singular_beta) {
+            const int corr_val_adj = std::abs(n.correction) / 198368;
+            const int double_margin = from_internal(-2 + params::se_double_pv * pv_node - params::se_double_quiet * !n.tt_capture - corr_val_adj
+                                         - 1175 * n.st.tt_move_history / 114178 - (ss->ply > n.st.root_depth) * 38);
+            const int triple_margin = from_internal(params::se_triple_base + params::se_triple_pv * pv_node - params::se_triple_quiet * !n.tt_capture + 81 * ss->tt_pv - corr_val_adj
+                                         - (ss->ply > n.st.root_depth) * 43);
+            m.extension = 1 + (value < singular_beta - double_margin) + (value < singular_beta - triple_margin);
+            n.depth++;
+        } else if (value >= n.beta && !is_decisive(value)) {
+            apply_bonus<8192>(n.st.tt_move_history, -421 - 110 * n.depth);
+            if (!ss->in_check && value > ss->static_eval) {
+                const int bonus = std::clamp(to_internal(value - ss->static_eval) * singular_depth * 177 / 1024,
+                                             -correction_history_limit / 4, correction_history_limit / 4);
+                update_correction_history(n.st, n.ni, Us, n.b, ss, bonus);
             }
+            return value;
+        } else if (tt.value >= n.beta || n.cut_node)
+            m.extension = -3;
+    }
+    return std::nullopt;
+}
+
+// Late-move reduction in 1/1024 plies, refined once the move is made.
+template <Color Us, NodeType node_type>
+PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    Stack * ss = n.ss;
+    const auto & tt = n.tt;
+    const int depth = n.depth;
+    int & r = m.r;
+
+    if (ss->tt_pv)
+        r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt.value > n.alpha) * 885
+           + (tt.depth >= depth) * (816 + n.cut_node * 940);
+
+    r += params::lmr_base;
+    r -= n.move_count * params::lmr_move_count;
+    r -= std::abs(n.correction) / 26310;
+
+    if (n.cut_node)
+        r += params::lmr_cut + params::lmr_cut_no_tt * !tt.move;
+
+    if (n.tt_capture)
+        r += params::lmr_tt_capture;
+
+    if ((ss + 1)->cutoff_count > 1)
+        r += params::lmr_cutoff + params::lmr_cutoff_cnt * ((ss + 1)->cutoff_count > 2) + params::lmr_all_node * n.all_node;
+    else if (m.move == tt.move)
+        r -= params::lmr_tt_move;
+
+    if (m.capture) {
+        const PieceType captured = m.move.dst_piece();  // the piece the move captured
+        ss->stat_score = 873 * PieceValueInternal[captured] / 128 + n.hv.capt(m.move, captured);
+    } else
+        ss->stat_score = (2252 * n.hv.main(m.move) + 1126 * n.hv.cont(0, m.move) + 1093 * n.hv.cont(1, m.move)) / 1024;
+
+    r -= ss->stat_score * params::lmr_stat_div / 4096;
+
+    if (!m.capture && !is_decisive(n.alpha))
+        r += 3 * std::clamp(to_internal(n.alpha - n.eval), -64, 96);
+
+    if (n.all_node)
+        r += r * 276 / (256 * depth + 268);
+}
+
+// Makes the move, searches it (reduced, then at full depth and with the full
+// window as needed) and takes it back.
+template <Color Us, NodeType node_type>
+PHASE int search_move(Node<Us, node_type> & n, MoveStep & m)
+{
+    constexpr Color Them = ~Us;
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    Context & c = n.c;
+    Stack * ss = n.ss;
+    const auto & tt = n.tt;
+    const int alpha = n.alpha;
+    int value = Value::none;
+
+    do_move<Us>(c, m.move, ss);
+
+    m.new_depth += m.extension;
+
+    if (pv_node || n.depth > 1)
+        adjust_reduction(n, m);
+
+    if (n.depth >= 2 && n.move_count > 1) {
+        const int d = std::max(1, std::min(m.new_depth - m.r / 1024, m.new_depth + 2)) + pv_node;
+
+        ss->reduction = m.new_depth - d;
+        value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha, d, true);
+        ss->reduction = 0;
+
+        if (value > alpha) {
+            const bool do_deeper_search = d < m.new_depth && value > n.best_value + from_internal(params::lmr_deeper_margin);
+            const bool do_shallower_search = value < n.best_value + from_internal(8);
+            m.new_depth += do_deeper_search - do_shallower_search;
+            if (m.new_depth > d)
+                value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha, m.new_depth, !n.cut_node);
+            update_continuation_histories(ss, m.moved_piece, m.to, 1334);
         }
+    }
+    else if (!pv_node || n.move_count > 1) {
+        if (!tt.move)
+            m.r += 1127;
+        value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha,
+                                               m.new_depth - (m.r > 5234) - (m.r > 5487 && m.new_depth > 2), !n.cut_node);
+    }
 
-        if (!root_node && move == tt_data.move && !excluded_move && depth >= 6 + ss->tt_pv && is_valid(tt_data.value)
-            && !is_decisive(tt_data.value) && (tt_data.bound & bound_lower) && tt_data.depth >= depth - 3
-            && !is_shuffling(move, ss, b) && !seek_mate) {
-            const int singular_beta = tt_data.value - from_internal((params::se_margin_base + params::se_margin_ttpv * (ss->tt_pv && !pv_node)) * depth / 63);
-            const int singular_depth = new_depth / 2;
+    if (pv_node && (n.move_count == 1 || value > alpha)) {
+        (ss + 1)->pv = &n.pv;
+        (ss + 1)->pv->clear();
+        if (m.move == tt.move
+            && ((is_valid(tt.value) && is_decisive(tt.value) && tt.depth > 0) || tt.depth > 1))
+            m.new_depth = std::max(m.new_depth, 1);
+        value = -negamax<Them, NodeType::PV>(c, ss + 1, -n.beta, -alpha, m.new_depth, false);
+    }
 
-            ss->excluded_move = move;
-            value = negamax<Us, NodeType::NonPV>(c, ss, singular_beta - 1, singular_beta, singular_depth, cut_node);
-            ss->excluded_move = Move{};
+    undo_move<Us>(c);
+    return value;
+}
 
-            if (value < singular_beta) {
-                const int corr_val_adj = std::abs(correction) / 198368;
-                const int double_margin = from_internal(-2 + params::se_double_pv * pv_node - params::se_double_quiet * !tt_capture - corr_val_adj
-                                             - 1175 * st.tt_move_history / 114178 - (ss->ply > st.root_depth) * 38);
-                const int triple_margin = from_internal(params::se_triple_base + params::se_triple_pv * pv_node - params::se_triple_quiet * !tt_capture + 81 * ss->tt_pv - corr_val_adj
-                                             - (ss->ply > st.root_depth) * 43);
-                extension = 1 + (value < singular_beta - double_margin) + (value < singular_beta - triple_margin);
-                depth++;
-            } else if (value >= beta && !is_decisive(value)) {
-                // Multi-cut pruning
-                apply_bonus<8192>(st.tt_move_history, -421 - 110 * depth);
-                if (!ss->in_check && value > ss->static_eval) {
-                    const int bonus = std::clamp(to_internal(value - ss->static_eval) * singular_depth * 177 / 1024,
-                                                 -correction_history_limit / 4, correction_history_limit / 4);
-                    update_correction_history(st, ni, Us, b, ss, bonus);
-                }
-                return value;
-            } else if (tt_data.value >= beta || cut_node)
-                extension = -3;
+// Root bookkeeping for one searched move: effort, averaged scores, its PV,
+// and the best move published to Enyo's ID loop.
+template <Color Us, NodeType node_type>
+PHASE void update_root_move(Node<Us, node_type> & n, Move move, int value, uint64_t node_count)
+{
+    SearchState & st = n.st;
+    Worker & w = n.w;
+    Stack * ss = n.ss;
+    const int alpha = n.alpha, beta = n.beta;
+
+    RootMove & rm = *std::find(st.root_moves.begin(), st.root_moves.end(), move);
+    const uint64_t N = w.si.nodes - node_count;
+    rm.effort += N;
+    w.root_move_nodes[move.src_sq()][move.dst_sq()] += N;
+    const uint64_t E_prev = std::max(uint64_t(1), rm.effort - N);
+    constexpr uint64_t Scale = 32, chi_numerator = 3, chi_denominator = 2, min_weight = 12, max_weight = 24;
+    const uint64_t wgt = std::clamp((Scale * N * chi_denominator) / (N * chi_denominator + chi_numerator * E_prev),
+                                    min_weight, max_weight);
+    const uint64_t w_mss = std::min(wgt, uint64_t(16));
+    const int64_t v2 = int64_t(value) * std::abs(value);
+    if (rm.average_score == -Value::infinite)
+        rm.average_score = value;
+    else
+        rm.average_score = static_cast<int>((int64_t(value) * int64_t(wgt) + int64_t(rm.average_score) * int64_t(Scale - wgt))
+                                           / int64_t(Scale));
+    if (rm.mean_squared_score == -int64_t(Value::infinite) * Value::infinite)
+        rm.mean_squared_score = v2;
+    else
+        rm.mean_squared_score = (v2 * int64_t(w_mss) + rm.mean_squared_score * int64_t(Scale - w_mss)) / int64_t(Scale);
+
+    if (n.move_count == 1 || value > alpha) {
+        rm.score = rm.uci_score = value;
+        rm.sel_depth = st.sel_depth;
+        rm.inexact_lower = rm.inexact_upper = false;
+        if (value >= beta) {
+            rm.inexact_lower = true;
+            rm.uci_score = beta;
+        } else if (value <= alpha) {
+            rm.inexact_upper = true;
+            rm.uci_score = alpha;
         }
+        rm.pv.resize(1);
+        if ((ss + 1)->pv)
+            for (int i = 0; i < (ss + 1)->pv->length; ++i)
+                rm.pv.push_back((ss + 1)->pv->moves[i]);
+        if (n.move_count > 1 && !st.pv_idx)
+            ++st.best_move_changes;
 
-        const uint64_t node_count = root_node ? w.si.nodes : 0;
-
-        do_move<Us>(c, move, ss);
-
-        new_depth += extension;
-
-        if (pv_node || depth > 1) {
-            if (ss->tt_pv)
-                r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt_data.value > alpha) * 885
-                   + (tt_data.depth >= depth) * (816 + cut_node * 940);
-
-            r += params::lmr_base;
-            r -= move_count * params::lmr_move_count;
-            r -= std::abs(correction) / 26310;
-
-            if (cut_node)
-                r += params::lmr_cut + params::lmr_cut_no_tt * !tt_data.move;
-
-            if (tt_capture)
-                r += params::lmr_tt_capture;
-
-            if ((ss + 1)->cutoff_count > 1)
-                r += params::lmr_cutoff + params::lmr_cutoff_cnt * ((ss + 1)->cutoff_count > 2) + params::lmr_all_node * all_node;
-            else if (move == tt_data.move)
-                r -= params::lmr_tt_move;
-
-            if (capture) {
-                const PieceType captured = move.dst_piece();  // the piece the move captured
-                ss->stat_score = 873 * PieceValueInternal[captured] / 128 + hv.capt(move, captured);
-            } else
-                ss->stat_score = (2252 * hv.main(move) + 1126 * hv.cont(0, move) + 1093 * hv.cont(1, move)) / 1024;
-
-            r -= ss->stat_score * params::lmr_stat_div / 4096;
-
-            if (!capture && !is_decisive(alpha))
-                r += 3 * std::clamp(to_internal(alpha - eval), -64, 96);
-
-            if (all_node)
-                r += r * 276 / (256 * depth + 268);
+        // A root move that raised alpha is published at once, so an
+        // interrupted iteration can keep it (search_position).
+        if (value > alpha) {
+            w.bestmove = move;
+            w.bestmove_scored = true;
+            w.bestmove_lowerbound = value >= beta;
+            w.bestmove_value = static_cast<Value>(value);
+            const int len = std::min<int>(static_cast<int>(rm.pv.size()), MAX_PLY);
+            for (int i = 0; i < len; ++i)
+                w.pvline.table[0][i] = rm.pv[static_cast<size_t>(i)];
+            w.pvline.len[0] = static_cast<uint8_t>(len);
         }
+    } else
+        rm.score = -Value::infinite;
+}
 
-        if (depth >= 2 && move_count > 1) {
-            const int d = std::max(1, std::min(new_depth - r / 1024, new_depth + 2)) + pv_node;
+// Best value, best move, alpha and the searched lists; true on a beta cutoff.
+template <Color Us, NodeType node_type>
+PHASE bool record_move(Node<Us, node_type> & n, const MoveStep & m, int value)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    constexpr bool root_node = node_type == NodeType::Root;
+    Stack * ss = n.ss;
 
-            ss->reduction = new_depth - d;
-            value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha, d, true);
-            ss->reduction = 0;
+    // Promote an equal alternative now and then.
+    const int inc = (value == n.best_value && ss->ply + 2 >= n.st.root_depth && (int(n.w.si.nodes) & 14) == 0
+                     && !is_win(std::abs(value) + 1));
 
-            if (value > alpha) {
-                const bool do_deeper_search = d < new_depth && value > best_value + from_internal(params::lmr_deeper_margin);
-                const bool do_shallower_search = value < best_value + from_internal(8);
-                new_depth += do_deeper_search - do_shallower_search;
-                if (new_depth > d)
-                    value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha, new_depth, !cut_node);
-                update_continuation_histories(ss, moved_piece, to, 1334);
+    if (value + inc > n.best_value) {
+        n.best_value = value;
+        if (value + inc > n.alpha) {
+            n.best_move = m.move;
+            if (pv_node && !root_node)
+                ss->pv->update(m.move, (ss + 1)->pv);
+            if (value >= n.beta) {
+                ss->cutoff_count += (m.extension < 2) || pv_node;
+                return true;
             }
-        }
-        else if (!pv_node || move_count > 1) {
-            if (!tt_data.move)
-                r += 1127;
-            value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha,
-                                                   new_depth - (r > 5234) - (r > 5487 && new_depth > 2), !cut_node);
-        }
-
-        if (pv_node && (move_count == 1 || value > alpha)) {
-            (ss + 1)->pv = &pv;
-            (ss + 1)->pv->clear();
-            if (move == tt_data.move
-                && ((is_valid(tt_data.value) && is_decisive(tt_data.value) && tt_data.depth > 0) || tt_data.depth > 1))
-                new_depth = std::max(new_depth, 1);
-            value = -negamax<Them, NodeType::PV>(c, ss + 1, -beta, -alpha, new_depth, false);
-        }
-
-        undo_move<Us>(c);
-
-        if (thread::pool.stop.load(std::memory_order_relaxed))
-            return Value::draw;
-
-        if constexpr (root_node) {
-            RootMove & rm = *std::find(st.root_moves.begin(), st.root_moves.end(), move);
-            const uint64_t N = w.si.nodes - node_count;
-            rm.effort += N;
-            w.root_move_nodes[move.src_sq()][move.dst_sq()] += N;
-            const uint64_t E_prev = std::max(uint64_t(1), rm.effort - N);
-            constexpr uint64_t Scale = 32, chi_numerator = 3, chi_denominator = 2, min_weight = 12, max_weight = 24;
-            const uint64_t wgt = std::clamp((Scale * N * chi_denominator) / (N * chi_denominator + chi_numerator * E_prev),
-                                            min_weight, max_weight);
-            const uint64_t w_mss = std::min(wgt, uint64_t(16));
-            const int64_t v2 = int64_t(value) * std::abs(value);
-            if (rm.average_score == -Value::infinite)
-                rm.average_score = value;
-            else
-                rm.average_score = static_cast<int>((int64_t(value) * int64_t(wgt) + int64_t(rm.average_score) * int64_t(Scale - wgt))
-                                                   / int64_t(Scale));
-            if (rm.mean_squared_score == -int64_t(Value::infinite) * Value::infinite)
-                rm.mean_squared_score = v2;
-            else
-                rm.mean_squared_score = (v2 * int64_t(w_mss) + rm.mean_squared_score * int64_t(Scale - w_mss)) / int64_t(Scale);
-
-            if (move_count == 1 || value > alpha) {
-                rm.score = rm.uci_score = value;
-                rm.sel_depth = st.sel_depth;
-                rm.inexact_lower = rm.inexact_upper = false;
-                if (value >= beta) {
-                    rm.inexact_lower = true;
-                    rm.uci_score = beta;
-                } else if (value <= alpha) {
-                    rm.inexact_upper = true;
-                    rm.uci_score = alpha;
-                }
-                rm.pv.resize(1);
-                if ((ss + 1)->pv)
-                    for (int i = 0; i < (ss + 1)->pv->length; ++i)
-                        rm.pv.push_back((ss + 1)->pv->moves[i]);
-                if (move_count > 1 && !st.pv_idx)
-                    ++st.best_move_changes;
-
-                // Enyo glue: publish a root move that raised alpha, so an
-                // interrupted iteration can keep it (search_position).
-                if (value > alpha) {
-                    w.bestmove = move;
-                    w.bestmove_scored = true;
-                    w.bestmove_lowerbound = value >= beta;
-                    w.bestmove_value = static_cast<Value>(value);
-                    const int len = std::min<int>(static_cast<int>(rm.pv.size()), MAX_PLY);
-                    for (int i = 0; i < len; ++i)
-                        w.pvline.table[0][i] = rm.pv[static_cast<size_t>(i)];
-                    w.pvline.len[0] = static_cast<uint8_t>(len);
-                }
-            } else
-                rm.score = -Value::infinite;
-        }
-
-        // Promote an equal alternative now and then.
-        const int inc = (value == best_value && ss->ply + 2 >= st.root_depth && (int(w.si.nodes) & 14) == 0
-                         && !is_win(std::abs(value) + 1));
-
-        if (value + inc > best_value) {
-            best_value = value;
-            if (value + inc > alpha) {
-                best_move = move;
-                if (pv_node && !root_node)
-                    ss->pv->update(move, (ss + 1)->pv);
-                if (value >= beta) {
-                    ss->cutoff_count += (extension < 2) || pv_node;
-                    break;
-                }
-                if (depth > 3 && depth < 12 && !is_decisive(value))
-                    depth -= 3;
-                alpha = value;
-            }
-        }
-
-        if (move != best_move && move_count <= searched_list_capacity) {
-            if (capture)
-                captures_searched.push_back(move);
-            else
-                quiets_searched.push_back(move);
+            if (n.depth > 3 && n.depth < 12 && !is_decisive(value))
+                n.depth -= 3;
+            n.alpha = value;
         }
     }
 
-    if (best_value >= beta && !is_decisive(best_value) && !is_decisive(alpha))
-        best_value = (best_value * depth + beta) / (depth + 1);
+    if (m.move != n.best_move && n.move_count <= searched_list_capacity) {
+        if (m.capture)
+            n.captures_searched.push_back(m.move);
+        else
+            n.quiets_searched.push_back(m.move);
+    }
+    return false;
+}
 
-    if (!move_count)
-        best_value = excluded_move ? alpha : ss->in_check ? mated_in_ply(ss->ply) : Value::draw;
+// Mate and stalemate, history updates, the TT store and correction history.
+template <Color Us, NodeType node_type>
+PHASE int finish_node(Node<Us, node_type> & n)
+{
+    constexpr Color Them = ~Us;
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    constexpr bool root_node = node_type == NodeType::Root;
+    Board & b = n.b;
+    SearchState & st = n.st;
+    Stack * ss = n.ss;
+    const int depth = n.depth;
+    int best_value = n.best_value;
+    const Move best_move = n.best_move;
+
+    if (best_value >= n.beta && !is_decisive(best_value) && !is_decisive(n.alpha))
+        best_value = (best_value * depth + n.beta) / (depth + 1);
+
+    if (!n.move_count)
+        best_value = n.excluded_move ? n.alpha : ss->in_check ? mated_in_ply(ss->ply) : Value::draw;
     else if (best_move) {
         const int history_depth = depth + (!ss->in_check && ss->static_eval <= best_value);
-        update_all_stats(c, ni, Us, ss, best_move, prev_sq, quiets_searched, captures_searched, history_depth, tt_data.move, pv_node);
+        update_all_stats(n.c, n.ni, Us, ss, best_move, n.prev_sq, n.quiets_searched, n.captures_searched, history_depth,
+                         n.tt.move, pv_node);
         if (!pv_node)
-            apply_bonus<8192>(st.tt_move_history, best_move == tt_data.move ? 918 : -747);
-    } else if (!prior_capture && prev_sq != 64) {
+            apply_bonus<8192>(st.tt_move_history, best_move == n.tt.move ? 918 : -747);
+    } else if (!n.prior_capture && n.prev_sq != 64) {
         int bonus_scale = -241;
         bonus_scale -= (ss - 1)->stat_score / 98;
         bonus_scale += std::min(59 * depth, 420);
@@ -2005,43 +2139,118 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         bonus_scale += 159 * (!(ss - 1)->in_check && best_value <= -(ss - 1)->static_eval - from_internal(68));
         bonus_scale = std::max(bonus_scale, 0);
         const int scaled_bonus = std::min(150 * depth - 85, 1337) * bonus_scale;
-        const int ppc = piece_index(Them, b.pt_mb[prev_sq]);
-        update_continuation_histories(ss - 1, ppc, static_cast<square_t>(prev_sq), scaled_bonus * 263 / 16384);
+        const int ppc = piece_index(Them, b.pt_mb[n.prev_sq]);
+        update_continuation_histories(ss - 1, ppc, static_cast<square_t>(n.prev_sq), scaled_bonus * 263 / 16384);
         apply_bonus<7183>(st.main_history[Them][static_cast<size_t>(history_index((ss - 1)->current_move))], scaled_bonus * 215 / 32768);
-        if (b.pt_mb[prev_sq] != pawn && !is_promotion((ss - 1)->current_move))
-            apply_bonus<8192>(st.pawn_history[ni.pawn_key & (pawn_history_size - 1)][static_cast<size_t>(ppc)]
-                          [static_cast<size_t>(prev_sq)],
-                      scaled_bonus * 324 / 8192);
-    } else if (prior_capture && prev_sq != 64) {
+        if (b.pt_mb[n.prev_sq] != pawn && !is_promotion((ss - 1)->current_move))
+            apply_bonus<8192>(st.pawn_history[n.ni.pawn_key & (pawn_history_size - 1)][static_cast<size_t>(ppc)]
+                                             [static_cast<size_t>(n.prev_sq)],
+                              scaled_bonus * 324 / 8192);
+    } else if (n.prior_capture && n.prev_sq != 64) {
         const PieceType captured_piece = last_move(b).dst_piece();
-        apply_bonus<10692>(st.capture_history[static_cast<size_t>(piece_index(Them, b.pt_mb[prev_sq]))][static_cast<size_t>(prev_sq)]
-                       [captured_piece],
-                   892);
+        apply_bonus<10692>(st.capture_history[static_cast<size_t>(piece_index(Them, b.pt_mb[n.prev_sq]))][static_cast<size_t>(n.prev_sq)]
+                                             [captured_piece],
+                           892);
     }
 
     if (pv_node)
-        best_value = std::min(best_value, max_value);
+        best_value = std::min(best_value, n.max_value);
 
-    if (best_value <= alpha)
+    if (best_value <= n.alpha)
         ss->tt_pv = ss->tt_pv || (ss - 1)->tt_pv;
 
-    if (!excluded_move && !(root_node && st.pv_idx))
-        tt::ttable.write(pos_key, value_to_tt(best_value, ss->ply), ss->tt_pv,
-                            best_value >= beta    ? bound_lower
-                            : pv_node && best_move ? bound_exact
-                                                 : bound_upper,
-                            move_count != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), best_move,
-                            unadjusted_static_eval);
+    if (!n.excluded_move && !(root_node && st.pv_idx))
+        tt::ttable.write(n.pos_key, value_to_tt(best_value, ss->ply), ss->tt_pv,
+                         best_value >= n.beta   ? bound_lower
+                         : pv_node && best_move ? bound_exact
+                                                : bound_upper,
+                         n.move_count != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), best_move,
+                         n.unadjusted_static_eval);
 
-    // Adjust correction history
     if (!ss->in_check && !(best_move && is_capture(best_move)) && (best_value > ss->static_eval) == bool(best_move)) {
         const int bonus = std::clamp(to_internal(best_value - ss->static_eval) * depth * (best_move ? 12 : 18) / 128,
                                      -correction_history_limit / 4, correction_history_limit / 4);
-        update_correction_history(st, ni, Us, b, ss, 1061 * bonus / 1024);
+        update_correction_history(st, n.ni, Us, b, ss, 1061 * bonus / 1024);
     }
 
     return best_value;
 }
+
+template <Color Us, NodeType node_type>
+int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool cut_node)
+{
+    constexpr bool pv_node = node_type != NodeType::NonPV;
+    constexpr bool root_node = node_type == NodeType::Root;
+    SearchState & st = c.st;
+
+    if (depth <= 0)
+        return qsearch<Us, pv_node ? NodeType::PV : NodeType::NonPV>(c, ss, alpha, beta);
+    depth = std::min(depth, MAX_PLY - 1);  // extensions can grow it past the stack
+
+    if (const auto v = enter_node<Us, node_type>(c, ss, alpha, beta))
+        return *v;
+
+    Node<Us, node_type> n(c, ss, alpha, beta, depth, cut_node);
+
+    // When the hindsight adjustment in evaluate_node cannot change the depth,
+    // the cutoff is tried before the static evaluation, which it does not
+    // depend on.
+    const bool depth_fixed = n.prior_reduction < 2;
+    if (depth_fixed && tt_cutoff(n))
+        return n.tt.value;
+    evaluate_node(n);
+    if (!depth_fixed && tt_cutoff(n))
+        return n.tt.value;
+
+    if (const auto v = probe_tablebase(n))
+        return *v;
+
+    if (!ss->in_check) {
+        credit_previous_move(n);
+        if (!n.bare_king)
+            if (const auto v = prune_node(n))
+                return *v;
+    }
+
+    if (const auto v = tt_probcut(n))
+        return *v;
+
+    MovePicker<Us> mp(c, n.ni, n.hv, ss->in_check, n.tt.move, n.depth, ss->ply);
+    n.us_non_pawn_material = !root_node && !n.bare_king ? non_pawn_material(c.b, Us) : 0;
+
+    Move move;
+    while ((move = mp.next_move())) {
+        if (move == n.excluded_move)
+            continue;
+        if (root_node
+            && std::find(st.root_moves.begin() + static_cast<std::ptrdiff_t>(st.pv_idx),
+                         st.root_moves.begin() + static_cast<std::ptrdiff_t>(st.pv_last), move)
+                   == st.root_moves.begin() + static_cast<std::ptrdiff_t>(st.pv_last))
+            continue;
+
+        MoveStep m = begin_move(n, move);
+        if (prune_move(n, mp, m))
+            continue;
+        if (const auto v = extend_move(n, m))
+            return *v;
+
+        const uint64_t node_count = root_node ? c.w.si.nodes : 0;
+        const int value = search_move(n, m);
+
+        if (thread::pool.stop.load(std::memory_order_relaxed))
+            return Value::draw;
+
+        if constexpr (root_node)
+            update_root_move(n, move, value, node_count);
+
+        if (record_move(n, m, value))
+            break;
+    }
+
+    return finish_node(n);
+}
+
+#undef PHASE
 
 inline void reset_frames(SearchState & st)
 {
