@@ -22,6 +22,7 @@
 #include "uci.hpp"
 #include "util.hpp"
 #include "movegen.hpp"
+#include "negamax.hpp"
 #include "config.hpp"
 #include "tt.hpp"
 
@@ -31,32 +32,6 @@ using namespace eventlog;
 namespace enyo {
 
 namespace {
-
-// Castling and en passant are too rare to be worth their own bitboard case.
-template <Color Us>
-bool move_gives_check(Board & b, nnue::Net * nnue, Move move)
-{
-    if (move.flags() & (Move::Flags::castle | Move::Flags::enpassant)) {
-        apply_move<Us, true, true>(b, move, nnue);
-        const bool gives_check = is_check<~Us>(b);
-        revert_move<Us, true, true>(b, nnue);
-        return gives_check;
-    }
-
-    const square_t ksq = lsb(b.pt_bb[~Us][king]);
-    const bitboard_t from = 1ULL << move.src_sq();
-    const bitboard_t to = 1ULL << move.dst_sq();
-    const PieceType moved = (move.flags() & Move::Flags::promote) ? move.promo_piece() : move.src_piece();
-    const auto ours = [&](PieceType pt) {
-        return (b.pt_bb[Us][pt] & ~from) | (pt == moved ? to : 0);
-    };
-    const bitboard_t occupied = ((b.color_bb[white] | b.color_bb[black]) & ~from) | to;
-
-    return (ours(pawn) & pawn_attack_table[Us][ksq])
-        || (ours(knight) & knight_attack_table[ksq])
-        || (get_bishop_attacks(ksq, occupied) & (ours(bishop) | ours(queen)))
-        || (get_rook_attacks(ksq, occupied) & (ours(rook) | ours(queen)));
-}
 
 const char* tablebase_verdict(syzygy::Status status)
 {
@@ -123,20 +98,6 @@ bool is_repetition(const Board & b, int draw)
     return false;
 }
 
-bool is_fifty_move_draw(const Board & b)
-{
-    return b.half_moves + static_cast<int>(b.gamestate.half_moves) >= 100;
-}
-
-// Mate on the hundredth halfmove is still mate.
-template <Color Us>
-bool fifty_move_draw_at_node(Board & b, bool in_check)
-{
-    if (!is_fifty_move_draw(b))
-        return false;
-    return !in_check || !generate_legal_moves<Us>(b).empty();
-}
-
 std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const & pvline)
 {
     Board board { root };
@@ -157,74 +118,6 @@ std::string root_pv_string_until_terminal(Board const & root, QuadraticPV const 
             break;
     }
     return out;
-}
-
-// Holding a win must be worth less than converting it, or nothing makes the
-// search reset the clock. Kept out of the net's cache, whose key lacks the
-// clock; the TT eval keeps the scale of the clock it was stored at.
-Value scale_by_halfmove_clock(const Board & b, Value score)
-{
-    const auto clock = b.half_moves + static_cast<int>(b.gamestate.half_moves);
-    const auto scale = cfgmgr.rule50_eval_scale;
-    const auto remaining = std::clamp(scale - clock, 0, scale);
-    return static_cast<Value>(static_cast<int>(score) * remaining / scale);
-}
-
-// Bare king against mating material without pawns: the nets score these alike
-// whatever the kings do, so the search makes no progress (KQvK took 38 moves,
-// KBNvK was never converted). The textbook terms instead.
-template <Color Us>
-bool mop_up_score(Board const & b, Value & score)
-{
-    Color loser;
-    if (b.color_bb[black] == b.pt_bb[black][king])
-        loser = black;
-    else if (b.color_bb[white] == b.pt_bb[white][king])
-        loser = white;
-    else
-        return false;
-    const Color winner = ~loser;
-    if (b.pt_bb[winner][pawn])
-        return false;
-
-    const auto bishops = b.pt_bb[winner][bishop];
-    const int knights = count_bits(b.pt_bb[winner][knight]);
-    constexpr bitboard_t light_squares = 0xaa55aa55aa55aa55ULL; // h1 (bit 0) is light
-    const bool light_bishop = bishops & light_squares;
-    const bool dark_bishop = bishops & ~light_squares;
-    const bool heavy = b.pt_bb[winner][queen] | b.pt_bb[winner][rook];
-    const bool bishop_knight = !heavy && (light_bishop != dark_bishop) && knights > 0;
-    if (!heavy && !(light_bishop && dark_bishop) && !bishop_knight)
-        return false;
-
-    const int lk = lsb(b.pt_bb[loser][king]);
-    const int wk = lsb(b.pt_bb[winner][king]);
-    const int lf = lk % 8, lr = lk / 8;
-    const auto from_centre = [](int c) { return c < 4 ? 3 - c : c - 4; };
-    const int edge = from_centre(lf) + from_centre(lr);                     // 0..6
-    const int kings = std::abs(lf - wk % 8) + std::abs(lr - wk / 8);        // 1..14
-    int bonus = 20 * (14 - kings);
-    if (bishop_knight) {
-        // Mate is only forced in a corner of the bishop's colour. Distance
-        // from the long diagonal of the other colour is 7 in exactly those
-        // two corners and falls off steeply.
-        // Light corners: h1, a8; dark: a1, h8.
-        const int corner = light_bishop ? std::abs(lf + lr - 7) : std::abs(lf - lr);
-        bonus += 150 * corner;
-    } else
-        bonus += 40 * edge;
-    constexpr int known_win = 2500;
-    score = static_cast<Value>(Us == winner ? known_win + bonus : -(known_win + bonus));
-    return true;
-}
-
-template <Color Us>
-Value evaluate(Board & b, Worker & worker)
-{
-    if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
-        return scale_by_halfmove_clock(b, known);
-    return scale_by_halfmove_clock(
-        b, static_cast<Value>(worker.si.nnue.evaluate(b, worker.optimism[Us])));
 }
 
 int tablebase_status_rank(syzygy::Status status)
@@ -482,8 +375,6 @@ Move tablebase_win_choice(TablebaseWinPlan const & plan, Move searched, Value va
     reason = "lowest dtz, search overruled";
     return plan.move;
 }
-
-#include "negamax.inc"
 
 namespace {
 
@@ -771,7 +662,7 @@ void search_position(Worker & worker)
         }
         best_move_changes /= 2;
         if (!increase_depth)
-            ++search::state_for(worker.id).search_again_counter;
+            search::count_search_again(worker.id);
 
         // Past the soft limit no new iteration starts, except once when the last one
         // changed the best move or swung the score, and only with 10 * inc + 1 s left.
@@ -974,16 +865,15 @@ void search_position(Worker & worker)
         }
 
         {
-            search::SearchState & st = search::state_for(worker.id);
-            best_move_changes += static_cast<double>(st.best_move_changes);
-            st.best_move_changes = 0;
+            best_move_changes += static_cast<double>(search::take_best_move_changes(worker.id));
             if (worker.bestmove != last_best_move) {
                 last_best_move = worker.bestmove;
                 last_best_move_depth = depth;
             }
             bool stop = false;
-            if (si.stockfish_time && !st.root_moves.empty()) {
-                const double nodes_effort = static_cast<double>(st.root_moves[0].effort) * 100000.0
+            const search::RootSummary best = search::best_root_move(worker.id);
+            if (si.stockfish_time && best.moves) {
+                const double nodes_effort = static_cast<double>(best.effort) * 100000.0
                     / static_cast<double>(std::max<uint64_t>(1, si.nodes));
                 const double falling_eval = std::clamp(
                     (11.48 + 2.30 * (search::to_internal(history.best_previous_average) - search::to_internal(value))
@@ -997,7 +887,7 @@ void search_position(Worker & worker)
                 const double effort = std::clamp(interpolate(nodes_effort, 75800, 104510, 0.969, 0.714), 0.693, 0.838);
                 double total = static_cast<double>(si.soft_time_budget.count()) * falling_eval * reduction
                              * instability * effort;
-                if (st.root_moves.size() == 1)
+                if (best.moves == 1)
                     total = std::min(500.0, total);
                 const double maximum = static_cast<double>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(si.stoptime - si.starttime).count());
@@ -1021,9 +911,9 @@ void search_position(Worker & worker)
     
     if (worker.id == 0) {
         history.previous_time_reduction = time_reduction;
-        if (const search::SearchState & st = search::state_for(0); !st.root_moves.empty()) {
-            history.best_previous_score = st.root_moves[0].score;
-            history.best_previous_average = st.root_moves[0].average_score;
+        if (const search::RootSummary best = search::best_root_move(0); best.moves) {
+            history.best_previous_score = best.score;
+            history.best_previous_average = best.average_score;
         }
         si.update_elapsed_time();
         if (si.has_searchmoves)

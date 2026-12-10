@@ -252,6 +252,7 @@ set(ENYO_ENGINE_SOURCES
     src/nnue.cpp
     ${ENYO_NNUE_MODEL_SOURCES}
     src/search.cpp
+    src/negamax.cpp
     src/probe.cpp
 )
 
@@ -349,6 +350,7 @@ if(BUILD_TESTS)
         src/nnue.cpp
         ${ENYO_NNUE_MODEL_SOURCES}
             src/search.cpp
+            src/negamax.cpp
         src/probe.cpp
     )
 

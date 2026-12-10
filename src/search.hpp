@@ -167,6 +167,10 @@ struct Worker {
 
 
 bool is_repetition(const Board & b, int draw = 1);
+inline bool is_fifty_move_draw(const Board & b)
+{
+    return b.half_moves + static_cast<int>(b.gamestate.half_moves) >= 100;
+}
 
 void search_position(Worker &);
 

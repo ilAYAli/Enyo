@@ -5,6 +5,138 @@
 // from_internal(), and eval differences that feed histories, reductions or
 // correction histories go through to_internal() to keep the tuned ranges.
 
+#include "negamax.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <vector>
+
+#include "config.hpp"
+#include "movegen.hpp"
+#include "nnue.hpp"
+#include "probe.hpp"
+#include "search.hpp"
+#include "thread.hpp"
+#include "tt.hpp"
+#include "types.hpp"
+#include "uci.hpp"
+#include "util.hpp"
+
+using namespace enyo;
+using namespace eventlog;
+
+namespace enyo {
+
+namespace {
+
+// Castling and en passant are too rare to be worth their own bitboard case.
+template <Color Us>
+bool move_gives_check(Board & b, nnue::Net * nnue, Move move)
+{
+    if (move.flags() & (Move::Flags::castle | Move::Flags::enpassant)) {
+        apply_move<Us, true, true>(b, move, nnue);
+        const bool gives_check = is_check<~Us>(b);
+        revert_move<Us, true, true>(b, nnue);
+        return gives_check;
+    }
+
+    const square_t ksq = lsb(b.pt_bb[~Us][king]);
+    const bitboard_t from = 1ULL << move.src_sq();
+    const bitboard_t to = 1ULL << move.dst_sq();
+    const PieceType moved = (move.flags() & Move::Flags::promote) ? move.promo_piece() : move.src_piece();
+    const auto ours = [&](PieceType pt) {
+        return (b.pt_bb[Us][pt] & ~from) | (pt == moved ? to : 0);
+    };
+    const bitboard_t occupied = ((b.color_bb[white] | b.color_bb[black]) & ~from) | to;
+
+    return (ours(pawn) & pawn_attack_table[Us][ksq])
+        || (ours(knight) & knight_attack_table[ksq])
+        || (get_bishop_attacks(ksq, occupied) & (ours(bishop) | ours(queen)))
+        || (get_rook_attacks(ksq, occupied) & (ours(rook) | ours(queen)));
+}
+
+} // namespace
+
+// Mate on the hundredth halfmove is still mate.
+template <Color Us>
+bool fifty_move_draw_at_node(Board & b, bool in_check)
+{
+    if (!is_fifty_move_draw(b))
+        return false;
+    return !in_check || !generate_legal_moves<Us>(b).empty();
+}
+
+// Holding a win must be worth less than converting it, or nothing makes the
+// search reset the clock. Kept out of the net's cache, whose key lacks the
+// clock; the TT eval keeps the scale of the clock it was stored at.
+Value scale_by_halfmove_clock(const Board & b, Value score)
+{
+    const auto clock = b.half_moves + static_cast<int>(b.gamestate.half_moves);
+    const auto scale = cfgmgr.rule50_eval_scale;
+    const auto remaining = std::clamp(scale - clock, 0, scale);
+    return static_cast<Value>(static_cast<int>(score) * remaining / scale);
+}
+
+// Bare king against mating material without pawns: the nets score these alike
+// whatever the kings do, so the search makes no progress (KQvK took 38 moves,
+// KBNvK was never converted). The textbook terms instead.
+template <Color Us>
+bool mop_up_score(Board const & b, Value & score)
+{
+    Color loser;
+    if (b.color_bb[black] == b.pt_bb[black][king])
+        loser = black;
+    else if (b.color_bb[white] == b.pt_bb[white][king])
+        loser = white;
+    else
+        return false;
+    const Color winner = ~loser;
+    if (b.pt_bb[winner][pawn])
+        return false;
+
+    const auto bishops = b.pt_bb[winner][bishop];
+    const int knights = count_bits(b.pt_bb[winner][knight]);
+    constexpr bitboard_t light_squares = 0xaa55aa55aa55aa55ULL; // h1 (bit 0) is light
+    const bool light_bishop = bishops & light_squares;
+    const bool dark_bishop = bishops & ~light_squares;
+    const bool heavy = b.pt_bb[winner][queen] | b.pt_bb[winner][rook];
+    const bool bishop_knight = !heavy && (light_bishop != dark_bishop) && knights > 0;
+    if (!heavy && !(light_bishop && dark_bishop) && !bishop_knight)
+        return false;
+
+    const int lk = lsb(b.pt_bb[loser][king]);
+    const int wk = lsb(b.pt_bb[winner][king]);
+    const int lf = lk % 8, lr = lk / 8;
+    const auto from_centre = [](int c) { return c < 4 ? 3 - c : c - 4; };
+    const int edge = from_centre(lf) + from_centre(lr);                     // 0..6
+    const int kings = std::abs(lf - wk % 8) + std::abs(lr - wk / 8);        // 1..14
+    int bonus = 20 * (14 - kings);
+    if (bishop_knight) {
+        // Mate is only forced in a corner of the bishop's colour. Distance
+        // from the long diagonal of the other colour is 7 in exactly those
+        // two corners and falls off steeply.
+        // Light corners: h1, a8; dark: a1, h8.
+        const int corner = light_bishop ? std::abs(lf + lr - 7) : std::abs(lf - lr);
+        bonus += 150 * corner;
+    } else
+        bonus += 40 * edge;
+    constexpr int known_win = 2500;
+    score = static_cast<Value>(Us == winner ? known_win + bonus : -(known_win + bonus));
+    return true;
+}
+
+template <Color Us>
+Value evaluate(Board & b, Worker & worker)
+{
+    if (Value known; mop_up_score<Us>(b, known)) [[unlikely]]
+        return scale_by_halfmove_clock(b, known);
+    return scale_by_halfmove_clock(
+        b, static_cast<Value>(worker.si.nnue.evaluate(b, worker.optimism[Us])));
+}
+
 namespace search {
 
 // ---------------------------------------------------------------- units ---
@@ -13,10 +145,6 @@ constexpr int from_internal(int internal)
     // Division truncates toward zero, so rounding half away from zero needs
     // only the sign of the bias: no branch on the sign of the value.
     return (internal * 100 + (internal >= 0 ? 104 : -104)) / 208;
-}
-constexpr int to_internal(int enyo_units)
-{
-    return enyo_units * 208 / 100;
 }
 
 // ---------------------------------------------------------------- values --
@@ -2386,6 +2514,28 @@ int iteration(Worker & w, int depth)
     return best.score == -Value::infinite ? best_value : best.score;
 }
 
+RootSummary best_root_move(int thread_id)
+{
+    const SearchState & st = state_for(thread_id);
+    if (st.root_moves.empty())
+        return {};
+    const RootMove & rm = st.root_moves[0];
+    return {st.root_moves.size(), rm.effort, rm.score, rm.average_score};
+}
+
+uint64_t take_best_move_changes(int thread_id)
+{
+    SearchState & st = state_for(thread_id);
+    const uint64_t changes = st.best_move_changes;
+    st.best_move_changes = 0;
+    return changes;
+}
+
+void count_search_again(int thread_id)
+{
+    ++state_for(thread_id).search_again_counter;
+}
+
 } // namespace search
 
 Value aspiration_window(Worker & worker, int depth)
@@ -2414,3 +2564,5 @@ void prepare_search_states(int threads)
     for (int id = 0; id < threads; ++id)
         (void)search::state_for(id);
 }
+
+} // namespace enyo
