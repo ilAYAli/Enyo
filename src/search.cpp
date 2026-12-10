@@ -910,8 +910,8 @@ struct RootSearch {
             const double nodes_effort = static_cast<double>(best.effort) * 100000.0
                 / static_cast<double>(std::max<uint64_t>(1, si.nodes));
             const double falling_eval = std::clamp(
-                (11.48 + 2.30 * (search::to_internal(history.best_previous_average) - search::to_internal(value))
-                     + 1.1 * (search::to_internal(iteration_values[iteration_index]) - search::to_internal(value)))
+                (11.48 + 4.78 * (history.best_previous_average - value)
+                     + 2.29 * (iteration_values[iteration_index] - value))
                     / 100.0,
                 0.576, 1.728);
             time_reduction = std::clamp(

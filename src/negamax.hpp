@@ -8,13 +8,6 @@
 
 namespace enyo::search {
 
-// Eval differences in centipawns to the internal units (208 per pawn) the
-// search constants were tuned in.
-constexpr int to_internal(int enyo_units)
-{
-    return enyo_units * 208 / 100;
-}
-
 // The thread's best root move after an iteration; moves is 0 before the
 // first one.
 struct RootSummary {
