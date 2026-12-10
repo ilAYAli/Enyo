@@ -411,196 +411,17 @@ TimeHistory & time_history()
     return history;
 }
 
-void search_position(Worker & worker)
-{
-    auto & si = worker.si;
-    auto & board = si.board;
+namespace {
 
-    const auto legal_fallback = board.side == white
-        ? generate_legal_moves<white>(board)
-        : generate_legal_moves<black>(board);
-
-    worker.root_moves = legal_fallback;
-    worker.optimism = {};
-    if (legal_fallback.empty()) {
-        if (worker.id == 0)
-            log_terminal_root_bestmove(board);
-        return;
-    }
-
-    const auto is_legal_root_move = [&](Move move) {
-        return std::ranges::find(legal_fallback, move) != legal_fallback.end();
-    };
-    const auto is_active_root_move = [&](Move move) {
-        if (!is_legal_root_move(move))
-            return false;
-        return !si.has_searchmoves
-            || std::ranges::find(si.searchmoves, move) != si.searchmoves.end();
-    };
-    const auto active_root_fallback = [&]() {
-        if (si.has_searchmoves) {
-            for (const auto move : si.searchmoves) {
-                if (is_legal_root_move(move))
-                    return move;
-            }
-        }
-        return legal_fallback.empty() ? Move{} : legal_fallback[0];
-    };
-
-    worker.pvline.clear();
-
-    if (worker.id == 0) {
-        eventlog::log<eventlog::Log::debug>(
-            "search_position start: fen={}, legal_moves={}, legal[0]={}\n",
-            board.fen(),
-            legal_fallback.size(),
-            legal_fallback.empty() ? Move{} : legal_fallback[0]);
-    }
-
-    const auto& root_candidates = si.has_searchmoves ? si.searchmoves : legal_fallback;
-    if (worker.id == 0) {
-        const auto mate_move = find_immediate_mate(board, root_candidates, legal_fallback);
-        if (mate_move && is_active_root_move(mate_move)) {
-            thread::pool.stop = true;
-            ucilog("info depth 1 score mate 1 nodes 1 nps 0 time 0 hashfull {} pv {}\n",
-                tt::ttable.get_hashfull(), mate_move);
-            ucilog("bestmove {}\n", mate_move);
-            return;
-        }
-    }
+// One go on one worker: the answers the root gives without searching, then
+// iterative deepening, then the bestmove report.
+struct RootSearch {
+    Worker & worker;
+    SearchInfo & si;
+    Board & board;
+    const Movelist legal_fallback;
 
     TablebaseWinPlan tb_win_plan;
-    if (Constexpr::use_syzygy && cfgmgr.use_syzygy) {
-        const auto num_pieces = count_bits(board.color_bb[white] | board.color_bb[black]);
-        const auto tb_max = static_cast<int>(syzygy::largest());
-        if (tb_max > 0
-         && num_pieces <= tb_max
-         && !board.gamestate.can_castle(CastlingRights::any_castling)) {
-            syzygy::Status tb_status = syzygy::Status::Error;
-            int tb_dtz = -1;
-            auto [tb_score, tb_move] = syzygy::DTZ_probe(board, tb_status, &tb_dtz);
-            (void)tb_score;
-            if (tb_status == syzygy::Status::Error)
-                tb_status = syzygy::WDL_probe(board);
-
-            if (tb_status != syzygy::Status::Error) {
-                const char* verdict = tablebase_verdict(tb_status);
-                if (worker.id == 0)
-                    log_tablebase_root_hit(tb_status, tb_dtz);
-                const auto root_candidate_count = root_candidates.size();
-                bool let_search_choose = false;
-                bool wdl_filter_complete = false;
-
-                const auto use_root_filter = [&](const Movelist & filtered, const char * description) {
-                    if (filtered.empty())
-                        return false;
-
-                    si.searchmoves = filtered;
-                    si.has_searchmoves = true;
-                    if (tb_status == syzygy::Status::Win && num_pieces <= 5)
-                        si.suppress_tablebase_cutoffs = true;
-                    if (worker.id == 0)
-                        ucilog("info string tbhit {} {} root moves {}/{}\n",
-                            verdict, description, filtered.size(), root_candidate_count);
-                    return true;
-                };
-
-                bool tb_root_complete = false;
-                const auto tb_root_moves = (worker.id == 0 && tb_dtz >= 0)
-                    ? syzygy::root_moves(board, root_candidates, &tb_root_complete)
-                    : std::vector<syzygy::RootMove>{};
-                const bool has_dtz_ranking = tb_root_complete && !tb_root_moves.empty()
-                    && std::ranges::all_of(tb_root_moves, [](const auto & move) {
-                        return move.dtz >= 0;
-                    });
-
-                if (worker.id == 0 && has_dtz_ranking) {
-                    if (tb_status == syzygy::Status::Win) {
-                        auto plan = plan_tablebase_win(board, tb_root_moves);
-                        if (plan.move && is_active_root_move(plan.move)) {
-                            ucilog("info string tbhit win plan {} dtz {} candidates {} fastest {}\n",
-                                plan.strict ? "strict" : "free", plan.dtz,
-                                plan.candidates.size(), plan.fastest.size());
-                            // Nothing for the search to decide: play it now.
-                            if (plan.strict || plan.candidates.size() == 1) {
-                                thread::pool.stop = true;
-                                log_tablebase_root_bestmove(tb_status, plan.move);
-                                ucilog("info string tbhit win plays {} (lowest dtz)\n", plan.move);
-                                ucilog("bestmove {}\n", plan.move);
-                                return;
-                            }
-                            tb_win_plan = std::move(plan);
-                            let_search_choose = use_root_filter(tb_win_plan.candidates, "safe win");
-                        }
-                    } else {
-                        const auto ordered = order_tablebase_root_candidates(worker, tb_root_moves);
-                        const auto best = ordered.empty() ? Move{} : ordered.front().root.move;
-                        if (best && is_active_root_move(best)) {
-                            thread::pool.stop = true;
-                            log_tablebase_root_bestmove(tb_status, best);
-                            ucilog("bestmove {}\n", best);
-                            return;
-                        }
-                    }
-                }
-
-                if (tb_status == syzygy::Status::Win && !let_search_choose) {
-                    const auto filtered = syzygy::root_WDL_filter(board, root_candidates, &wdl_filter_complete);
-                    if (wdl_filter_complete && !filtered.empty()) {
-                        let_search_choose = use_root_filter(filtered, "winning");
-                        if (worker.id == 0)
-                            ucilog("info string tbhit {} WDL root filter complete {}/{}\n",
-                                verdict, filtered.size(), root_candidate_count);
-                    }
-                }
-
-                if (worker.id == 0 && !let_search_choose) {
-                    if (tb_move && is_active_root_move(tb_move)) {
-                        thread::pool.stop = true;
-                        log_tablebase_root_bestmove(tb_status, tb_move);
-                        ucilog("bestmove {}\n", tb_move);
-                        return;
-                    }
-
-                    bool filter_complete = false;
-                    const auto filtered = syzygy::root_WDL_filter(board, root_candidates, &filter_complete);
-                    if (!filtered.empty() && filtered.size() < root_candidate_count) {
-                        let_search_choose = use_root_filter(filtered, "WDL-filtered");
-                    }
-                    if (filter_complete && !filtered.empty()) {
-                        ucilog("info string tbhit {} WDL root filter complete {}/{}\n",
-                            verdict, filtered.size(), root_candidate_count);
-                    }
-
-                    // WDL ranks every losing move alike; DTZ finds the most resistant.
-                    if (tb_status == syzygy::Status::Loss && !let_search_choose) {
-                        int best_child_dtz = -1;
-                        Move best_resistance {};
-                        for (const auto root_move : root_candidates) {
-                            Board child {board};
-                            if (board.side == white) apply_move<white>(child, root_move);
-                            else                     apply_move<black>(child, root_move);
-                            syzygy::Status child_status;
-                            int child_dtz = -1;
-                            syzygy::DTZ_probe(child, child_status, &child_dtz);
-                            if (child_status == syzygy::Status::Win && child_dtz > best_child_dtz) {
-                                best_child_dtz = child_dtz;
-                                best_resistance = root_move;
-                            }
-                        }
-                        if (best_resistance && is_active_root_move(best_resistance)) {
-                            thread::pool.stop = true;
-                            ucilog("info string tbhit loss best-resistance {} dtz {}\n",
-                                best_resistance, best_child_dtz);
-                            log_tablebase_root_bestmove(tb_status, best_resistance);
-                            ucilog("bestmove {}\n", best_resistance);
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     struct Mate {
         int moves { MAX_PLY };
@@ -608,7 +429,6 @@ void search_position(Worker & worker)
     } shortest_mate;
 
     Value value = Value::draw;
-    auto const max_depth = std::min(si.depth, MAX_PLY);
 
     // The extension past the soft limit is granted at most once per go.
     bool bestmove_changed_last_iter = false;
@@ -626,23 +446,17 @@ void search_position(Worker & worker)
     // actually reached, not the last depth whose score or PV changed.
     std::string suppressed_info;
 
-    // The root publishes bestmove mid-iteration; a cut iteration must report the
-    // last completed one, which is what its PV shows.
-    const auto restore_completed_bestmove = [&] {
-        if (worker.id == 0)
-            worker.bestmove = is_active_root_move(last_legal_bestmove)
-                ? last_legal_bestmove
-                : Move{};
-    };
+    // Cumulative: info nodes, nps and go nodes all count the whole search.
+    uint64_t iteration_start_nodes = 0;
+    // Taken before the search, which rewrites worker.bestmove as it goes.
+    Move bestmove_before_iter {};
+    Value completed_value = Value::draw;
 
-    // Stockfish 19's stop rule (si.stockfish_time): after each iteration,
-    // the optimum scaled by a falling score, by how long the best move has
-    // been stable, by how often it changed and by its share of the nodes.
+    // The stop rule (si.stockfish_time): after each iteration, the optimum
+    // scaled by a falling score, by how long the best move has been stable,
+    // by how often it changed and by its share of the nodes.
     TimeHistory & history = time_history();
     std::array<int, 4> iteration_values;
-    iteration_values.fill(0);
-    if (worker.id == 0)
-        iteration_values.fill(history.best_previous_score == Value::infinite ? 0 : history.best_previous_score);
     size_t iteration_index = 0;
     double best_move_changes = 0;
     double time_reduction = 1;
@@ -651,14 +465,231 @@ void search_position(Worker & worker)
     // Past half of the time the stop rule allows, the next iteration
     // searches at a lower depth (search_again_counter) so it can still finish.
     bool increase_depth = true;
-    const auto interpolate = [](double x, double x0, double x1, double y0, double y1) {
-        return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
-    };
 
-    for (auto depth = 1; depth <= max_depth; ++depth) {
+    explicit RootSearch(Worker & w)
+        : worker(w)
+        , si(w.si)
+        , board(w.si.board)
+        , legal_fallback(board.side == white
+              ? generate_legal_moves<white>(board)
+              : generate_legal_moves<black>(board))
+    {
+    }
+
+    bool is_legal_root_move(Move move) const
+    {
+        return std::ranges::find(legal_fallback, move) != legal_fallback.end();
+    }
+
+    bool is_active_root_move(Move move) const
+    {
+        if (!is_legal_root_move(move))
+            return false;
+        return !si.has_searchmoves
+            || std::ranges::find(si.searchmoves, move) != si.searchmoves.end();
+    }
+
+    Move active_root_fallback() const
+    {
+        if (si.has_searchmoves) {
+            for (const auto move : si.searchmoves) {
+                if (is_legal_root_move(move))
+                    return move;
+            }
+        }
+        return legal_fallback.empty() ? Move{} : legal_fallback[0];
+    }
+
+    // The root publishes bestmove mid-iteration; a cut iteration must report the
+    // last completed one, which is what its PV shows.
+    void restore_completed_bestmove()
+    {
+        if (worker.id == 0)
+            worker.bestmove = is_active_root_move(last_legal_bestmove)
+                ? last_legal_bestmove
+                : Move{};
+    }
+
+    // True when bestmove is decided (or there is none) without a search.
+    bool answered_without_search()
+    {
+        worker.root_moves = legal_fallback;
+        worker.optimism = {};
+        if (legal_fallback.empty()) {
+            if (worker.id == 0)
+                log_terminal_root_bestmove(board);
+            return true;
+        }
+
+        worker.pvline.clear();
+
+        if (worker.id == 0) {
+            eventlog::log<eventlog::Log::debug>(
+                "search_position start: fen={}, legal_moves={}, legal[0]={}\n",
+                board.fen(),
+                legal_fallback.size(),
+                legal_fallback.empty() ? Move{} : legal_fallback[0]);
+        }
+
+        const auto& root_candidates = si.has_searchmoves ? si.searchmoves : legal_fallback;
+        if (worker.id == 0) {
+            const auto mate_move = find_immediate_mate(board, root_candidates, legal_fallback);
+            if (mate_move && is_active_root_move(mate_move)) {
+                thread::pool.stop = true;
+                ucilog("info depth 1 score mate 1 nodes 1 nps 0 time 0 hashfull {} pv {}\n",
+                    tt::ttable.get_hashfull(), mate_move);
+                ucilog("bestmove {}\n", mate_move);
+                return true;
+            }
+        }
+
+        return answered_by_tablebase(root_candidates);
+    }
+
+    // Plays a tablebase move outright, or narrows the root moves to the ones
+    // that keep the tablebase result and leaves the choice to the search.
+    bool answered_by_tablebase(const Movelist & root_candidates)
+    {
+        if (Constexpr::use_syzygy && cfgmgr.use_syzygy) {
+            const auto num_pieces = count_bits(board.color_bb[white] | board.color_bb[black]);
+            const auto tb_max = static_cast<int>(syzygy::largest());
+            if (tb_max > 0
+             && num_pieces <= tb_max
+             && !board.gamestate.can_castle(CastlingRights::any_castling)) {
+                syzygy::Status tb_status = syzygy::Status::Error;
+                int tb_dtz = -1;
+                auto [tb_score, tb_move] = syzygy::DTZ_probe(board, tb_status, &tb_dtz);
+                (void)tb_score;
+                if (tb_status == syzygy::Status::Error)
+                    tb_status = syzygy::WDL_probe(board);
+
+                if (tb_status != syzygy::Status::Error) {
+                    const char* verdict = tablebase_verdict(tb_status);
+                    if (worker.id == 0)
+                        log_tablebase_root_hit(tb_status, tb_dtz);
+                    const auto root_candidate_count = root_candidates.size();
+                    bool let_search_choose = false;
+                    bool wdl_filter_complete = false;
+
+                    const auto use_root_filter = [&](const Movelist & filtered, const char * description) {
+                        if (filtered.empty())
+                            return false;
+
+                        si.searchmoves = filtered;
+                        si.has_searchmoves = true;
+                        if (tb_status == syzygy::Status::Win && num_pieces <= 5)
+                            si.suppress_tablebase_cutoffs = true;
+                        if (worker.id == 0)
+                            ucilog("info string tbhit {} {} root moves {}/{}\n",
+                                verdict, description, filtered.size(), root_candidate_count);
+                        return true;
+                    };
+
+                    bool tb_root_complete = false;
+                    const auto tb_root_moves = (worker.id == 0 && tb_dtz >= 0)
+                        ? syzygy::root_moves(board, root_candidates, &tb_root_complete)
+                        : std::vector<syzygy::RootMove>{};
+                    const bool has_dtz_ranking = tb_root_complete && !tb_root_moves.empty()
+                        && std::ranges::all_of(tb_root_moves, [](const auto & move) {
+                            return move.dtz >= 0;
+                        });
+
+                    if (worker.id == 0 && has_dtz_ranking) {
+                        if (tb_status == syzygy::Status::Win) {
+                            auto plan = plan_tablebase_win(board, tb_root_moves);
+                            if (plan.move && is_active_root_move(plan.move)) {
+                                ucilog("info string tbhit win plan {} dtz {} candidates {} fastest {}\n",
+                                    plan.strict ? "strict" : "free", plan.dtz,
+                                    plan.candidates.size(), plan.fastest.size());
+                                // Nothing for the search to decide: play it now.
+                                if (plan.strict || plan.candidates.size() == 1) {
+                                    thread::pool.stop = true;
+                                    log_tablebase_root_bestmove(tb_status, plan.move);
+                                    ucilog("info string tbhit win plays {} (lowest dtz)\n", plan.move);
+                                    ucilog("bestmove {}\n", plan.move);
+                                    return true;
+                                }
+                                tb_win_plan = std::move(plan);
+                                let_search_choose = use_root_filter(tb_win_plan.candidates, "safe win");
+                            }
+                        } else {
+                            const auto ordered = order_tablebase_root_candidates(worker, tb_root_moves);
+                            const auto best = ordered.empty() ? Move{} : ordered.front().root.move;
+                            if (best && is_active_root_move(best)) {
+                                thread::pool.stop = true;
+                                log_tablebase_root_bestmove(tb_status, best);
+                                ucilog("bestmove {}\n", best);
+                                return true;
+                            }
+                        }
+                    }
+
+                    if (tb_status == syzygy::Status::Win && !let_search_choose) {
+                        const auto filtered = syzygy::root_WDL_filter(board, root_candidates, &wdl_filter_complete);
+                        if (wdl_filter_complete && !filtered.empty()) {
+                            let_search_choose = use_root_filter(filtered, "winning");
+                            if (worker.id == 0)
+                                ucilog("info string tbhit {} WDL root filter complete {}/{}\n",
+                                    verdict, filtered.size(), root_candidate_count);
+                        }
+                    }
+
+                    if (worker.id == 0 && !let_search_choose) {
+                        if (tb_move && is_active_root_move(tb_move)) {
+                            thread::pool.stop = true;
+                            log_tablebase_root_bestmove(tb_status, tb_move);
+                            ucilog("bestmove {}\n", tb_move);
+                            return true;
+                        }
+
+                        bool filter_complete = false;
+                        const auto filtered = syzygy::root_WDL_filter(board, root_candidates, &filter_complete);
+                        if (!filtered.empty() && filtered.size() < root_candidate_count) {
+                            let_search_choose = use_root_filter(filtered, "WDL-filtered");
+                        }
+                        if (filter_complete && !filtered.empty()) {
+                            ucilog("info string tbhit {} WDL root filter complete {}/{}\n",
+                                verdict, filtered.size(), root_candidate_count);
+                        }
+
+                        // WDL ranks every losing move alike; DTZ finds the most resistant.
+                        if (tb_status == syzygy::Status::Loss && !let_search_choose) {
+                            int best_child_dtz = -1;
+                            Move best_resistance {};
+                            for (const auto root_move : root_candidates) {
+                                Board child {board};
+                                if (board.side == white) apply_move<white>(child, root_move);
+                                else                     apply_move<black>(child, root_move);
+                                syzygy::Status child_status;
+                                int child_dtz = -1;
+                                syzygy::DTZ_probe(child, child_status, &child_dtz);
+                                if (child_status == syzygy::Status::Win && child_dtz > best_child_dtz) {
+                                    best_child_dtz = child_dtz;
+                                    best_resistance = root_move;
+                                }
+                            }
+                            if (best_resistance && is_active_root_move(best_resistance)) {
+                                thread::pool.stop = true;
+                                ucilog("info string tbhit loss best-resistance {} dtz {}\n",
+                                    best_resistance, best_child_dtz);
+                                log_tablebase_root_bestmove(tb_status, best_resistance);
+                                ucilog("bestmove {}\n", best_resistance);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // False when no new iteration may start.
+    bool may_start_iteration(int depth)
+    {
         if (worker.time_expired()) {
             restore_completed_bestmove();
-            break;
+            return false;
         }
         best_move_changes /= 2;
         if (!increase_depth)
@@ -680,67 +711,58 @@ void search_position(Worker & worker)
                 && !used_instability_extension;
             if (!may_extend) {
                 thread::pool.stop = true;
-                break;
+                return false;
             }
             used_instability_extension = true;
         }
+        return true;
+    }
 
-        // Cumulative: info nodes, nps and go nodes all count the whole search.
-        const uint64_t iteration_start_nodes = si.nodes;
-        si.depth = depth;
-        worker.root_move_nodes = {};
-
-        // Taken before the search, which rewrites worker.bestmove as it goes.
-        const Move bestmove_before_iter = worker.bestmove;
-        const Value completed_value = value;
-        worker.bestmove_scored = false;
-
-        value = aspiration_window(worker, depth);
-
-        if (worker.time_expired()) {
-            // Interrupted: keep its move only if a root move raised alpha before the
-            // stop. The previous best is searched first, so a replacement scored better;
-            // a fail-low or an unproven loss keeps the previous move.
-            const bool keep_partial =
-                   worker.id == 0
-                && worker.bestmove_scored
-                && is_active_root_move(worker.bestmove)
-                && worker.bestmove_value > -Value::mate_in_max_ply;
-            if (!keep_partial) {
-                restore_completed_bestmove();
-                value = completed_value;
-                break;
-            }
-
-            value = worker.bestmove_value;
-            if (worker.bestmove != last_legal_bestmove) {
-                // Report the partial iteration so the last info PV leads
-                // with the move played.
-                const auto mate_distance = mate_in_moves(value);
-                si.update_elapsed_time();
-                std::string info_string = std::format(
-                    "info depth {} score {}{} nodes {} nps {} time {} hashfull {} pv {}",
-                    depth,
-                    mate_distance ? std::format("mate {}", mate_distance) : std::format("cp {}", uci_cp(value, board)),
-                    worker.bestmove_lowerbound ? " lowerbound" : "",
-                    thread::pool.get_nodes(),
-                    thread::pool.get_nps(),
-                    std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
-                    tt::ttable.get_hashfull(),
-                    worker.pvline.bestmove() == worker.bestmove
-                        ? root_pv_string_until_terminal(board, worker.pvline)
-                        : std::format("{}", worker.bestmove));
-                ucilog("{}\n", info_string);
-                score_info_emitted = true;
-                suppressed_info.clear();
-                last_legal_bestmove = worker.bestmove;
-            }
-            break;
+    // Interrupted: keep its move only if a root move raised alpha before the
+    // stop. The previous best is searched first, so a replacement scored better;
+    // a fail-low or an unproven loss keeps the previous move.
+    void finish_interrupted_iteration(int depth)
+    {
+        const bool keep_partial =
+               worker.id == 0
+            && worker.bestmove_scored
+            && is_active_root_move(worker.bestmove)
+            && worker.bestmove_value > -Value::mate_in_max_ply;
+        if (!keep_partial) {
+            restore_completed_bestmove();
+            value = completed_value;
+            return;
         }
 
-        if (worker.id)
-            continue;
+        value = worker.bestmove_value;
+        if (worker.bestmove != last_legal_bestmove) {
+            // Report the partial iteration so the last info PV leads
+            // with the move played.
+            const auto mate_distance = mate_in_moves(value);
+            si.update_elapsed_time();
+            std::string info_string = std::format(
+                "info depth {} score {}{} nodes {} nps {} time {} hashfull {} pv {}",
+                depth,
+                mate_distance ? std::format("mate {}", mate_distance) : std::format("cp {}", uci_cp(value, board)),
+                worker.bestmove_lowerbound ? " lowerbound" : "",
+                thread::pool.get_nodes(),
+                thread::pool.get_nps(),
+                std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
+                tt::ttable.get_hashfull(),
+                worker.pvline.bestmove() == worker.bestmove
+                    ? root_pv_string_until_terminal(board, worker.pvline)
+                    : std::format("{}", worker.bestmove));
+            ucilog("{}\n", info_string);
+            score_info_emitted = true;
+            suppressed_info.clear();
+            last_legal_bestmove = worker.bestmove;
+        }
+    }
 
+    // Takes the completed iteration's best move and lets its share of the
+    // nodes move the soft limit. Returns the PV's first move.
+    Move accept_iteration(int depth)
+    {
         thread::pool.first_iteration_done.store(true, std::memory_order_relaxed);
         if (is_active_root_move(worker.bestmove))
             last_legal_bestmove = worker.bestmove;
@@ -827,7 +849,12 @@ void search_position(Worker & worker)
                 board.fen());
             worker.bestmove = last_legal_bestmove;
         }
+        return pvbm;
+    }
 
+    void report_iteration(int depth, Move pvbm)
+    {
+        const auto mate_distance = mate_in_moves(value);
         const std::string score_info = mate_distance
             ? std::format("mate {}", mate_distance)
             : std::format("cp {}", uci_cp(value, board));
@@ -863,53 +890,96 @@ void search_position(Worker & worker)
             score_info_emitted = true;
             suppressed_info.clear();
         }
+    }
 
-        {
-            best_move_changes += static_cast<double>(search::take_best_move_changes(worker.id));
-            if (worker.bestmove != last_best_move) {
-                last_best_move = worker.bestmove;
-                last_best_move_depth = depth;
+    static double interpolate(double x, double x0, double x1, double y0, double y1)
+    {
+        return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    }
+
+    bool time_to_stop(int depth)
+    {
+        best_move_changes += static_cast<double>(search::take_best_move_changes(worker.id));
+        if (worker.bestmove != last_best_move) {
+            last_best_move = worker.bestmove;
+            last_best_move_depth = depth;
+        }
+        bool stop = false;
+        const search::RootSummary best = search::best_root_move(worker.id);
+        if (si.stockfish_time && best.moves) {
+            const double nodes_effort = static_cast<double>(best.effort) * 100000.0
+                / static_cast<double>(std::max<uint64_t>(1, si.nodes));
+            const double falling_eval = std::clamp(
+                (11.48 + 2.30 * (search::to_internal(history.best_previous_average) - search::to_internal(value))
+                     + 1.1 * (search::to_internal(iteration_values[iteration_index]) - search::to_internal(value)))
+                    / 100.0,
+                0.576, 1.728);
+            time_reduction = std::clamp(
+                interpolate(depth - last_best_move_depth, 4.96, 18.79, 0.639, 1.712), 0.629, 1.544);
+            const double reduction = (1.468 + history.previous_time_reduction) / (2.284 * time_reduction);
+            const double instability = 1.077 + 2.229 * best_move_changes;
+            const double effort = std::clamp(interpolate(nodes_effort, 75800, 104510, 0.969, 0.714), 0.693, 0.838);
+            double total = static_cast<double>(si.soft_time_budget.count()) * falling_eval * reduction
+                         * instability * effort;
+            if (best.moves == 1)
+                total = std::min(500.0, total);
+            const double maximum = static_cast<double>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(si.stoptime - si.starttime).count());
+            stop = static_cast<double>(si.elapsed_time.count()) > std::min(total, maximum);
+            increase_depth = static_cast<double>(si.elapsed_time.count()) <= total * 0.50;
+        }
+        iteration_values[iteration_index] = value;
+        iteration_index = (iteration_index + 1) & 3;
+        return stop;
+    }
+
+    void iterate()
+    {
+        iteration_values.fill(0);
+        if (worker.id == 0)
+            iteration_values.fill(history.best_previous_score == Value::infinite ? 0 : history.best_previous_score);
+        auto const max_depth = std::min(si.depth, MAX_PLY);
+
+        for (auto depth = 1; depth <= max_depth; ++depth) {
+            if (!may_start_iteration(depth))
+                break;
+
+            iteration_start_nodes = si.nodes;
+            si.depth = depth;
+            worker.root_move_nodes = {};
+
+            bestmove_before_iter = worker.bestmove;
+            completed_value = value;
+            worker.bestmove_scored = false;
+
+            value = aspiration_window(worker, depth);
+
+            if (worker.time_expired()) {
+                finish_interrupted_iteration(depth);
+                break;
             }
-            bool stop = false;
-            const search::RootSummary best = search::best_root_move(worker.id);
-            if (si.stockfish_time && best.moves) {
-                const double nodes_effort = static_cast<double>(best.effort) * 100000.0
-                    / static_cast<double>(std::max<uint64_t>(1, si.nodes));
-                const double falling_eval = std::clamp(
-                    (11.48 + 2.30 * (search::to_internal(history.best_previous_average) - search::to_internal(value))
-                         + 1.1 * (search::to_internal(iteration_values[iteration_index]) - search::to_internal(value)))
-                        / 100.0,
-                    0.576, 1.728);
-                time_reduction = std::clamp(
-                    interpolate(depth - last_best_move_depth, 4.96, 18.79, 0.639, 1.712), 0.629, 1.544);
-                const double reduction = (1.468 + history.previous_time_reduction) / (2.284 * time_reduction);
-                const double instability = 1.077 + 2.229 * best_move_changes;
-                const double effort = std::clamp(interpolate(nodes_effort, 75800, 104510, 0.969, 0.714), 0.693, 0.838);
-                double total = static_cast<double>(si.soft_time_budget.count()) * falling_eval * reduction
-                             * instability * effort;
-                if (best.moves == 1)
-                    total = std::min(500.0, total);
-                const double maximum = static_cast<double>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(si.stoptime - si.starttime).count());
-                stop = static_cast<double>(si.elapsed_time.count()) > std::min(total, maximum);
-                increase_depth = static_cast<double>(si.elapsed_time.count()) <= total * 0.50;
-            }
-            iteration_values[iteration_index] = value;
-            iteration_index = (iteration_index + 1) & 3;
-            if (stop) {
+
+            if (worker.id)
+                continue;
+
+            const Move pvbm = accept_iteration(depth);
+            report_iteration(depth, pvbm);
+
+            if (time_to_stop(depth)) {
                 thread::pool.stop = true;
                 break;
             }
-        }
 
-        if (shortest_mate.moves == 1) {
-            eventlog::log<eventlog::Log::info>("Breaking search loop: found mate in 1, shortest_mate.move={}, worker.bestmove={}\n", 
-                shortest_mate.move, worker.bestmove);
-            break;
+            if (shortest_mate.moves == 1) {
+                eventlog::log<eventlog::Log::info>("Breaking search loop: found mate in 1, shortest_mate.move={}, worker.bestmove={}\n", 
+                    shortest_mate.move, worker.bestmove);
+                break;
+            }
         }
     }
-    
-    if (worker.id == 0) {
+
+    void report_bestmove()
+    {
         history.previous_time_reduction = time_reduction;
         if (const search::RootSummary best = search::best_root_move(0); best.moves) {
             history.best_previous_score = best.score;
@@ -978,6 +1048,18 @@ void search_position(Worker & worker)
         }
         ucilog("bestmove {}\n", out);
     }
+};
+
+}
+
+void search_position(Worker & worker)
+{
+    RootSearch root(worker);
+    if (root.answered_without_search())
+        return;
+    root.iterate();
+    if (worker.id == 0)
+        root.report_bestmove();
 }
 
 } // enyo ns
