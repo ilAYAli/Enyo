@@ -22,6 +22,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ENYO_USE_SYZYGY "Enable Syzygy tablebase probing via Pyrrhic" ON)
+option(ENYO_TUNE "Search parameters as UCI options for SPSA instead of constants" OFF)
+add_compile_definitions(ENYO_TUNE=$<BOOL:${ENYO_TUNE}>)
 
 #---[ git versioning/output ]--------------------------------------------------
 string(ASCII 27 Esc)

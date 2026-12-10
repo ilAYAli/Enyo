@@ -133,8 +133,25 @@ else
 fi
 verify_nodes
 
+# SPSA needs the search parameters as UCI options, which release builds
+# compile as constants; enyo_<hash>_tune is that build, same search tree.
+build_tune() {
+    rm -rf build-tune
+    cmake -S . -B build-tune -DCMAKE_BUILD_TYPE=Release -DENYO_PGO=off -DENYO_TUNE=ON \
+        "${CMAKE_COMPILER_ARGS[@]}" > /dev/null
+    cmake --build build-tune -j "$JOBS" --target enyo > /dev/null
+    local tune
+    tune=$(bench_nodes ./build-tune/enyo)
+    if [[ "$tune" != "$TRAIN_NODES" ]]; then
+        echo "error: tune build bench $tune differs from $TRAIN_NODES; not deploying" >&2
+        exit 1
+    fi
+}
+build_tune
+
 mkdir -p "$ENGINES_DIR"
 cp build/enyo "$ENGINES_DIR/enyo_$HASH"
+cp build-tune/enyo "$ENGINES_DIR/enyo_${HASH}_tune"
 for MODE in "${MODES[@]}"; do
     ln -sfn "$ENGINES_DIR/enyo_$HASH" "$ENGINES_DIR/$MODE"
     ls -l "$ENGINES_DIR/$MODE"

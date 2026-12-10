@@ -1,7 +1,11 @@
 #pragma once
 
-// Search parameters exposed as UCI spin options so SPSA can tune them; the
-// defaults are the values the search plays with.
+#include <array>
+
+// Search parameters. A tuning build (cmake -DENYO_TUNE=ON) exposes them as
+// UCI spin options for SPSA; a release build compiles them as constants, so
+// the search reads immediates instead of globals. The defaults are the
+// values the search plays with; margins are in centipawns.
 //
 // X(name, default, min, max)
 #define ENYO_SEARCH_PARAMS(X)                \
@@ -119,7 +123,11 @@
 
 namespace enyo::params {
 
+#if ENYO_TUNE
 #define ENYO_PARAM_VARIABLE(name, def, lo, hi) inline int name = def;
+#else
+#define ENYO_PARAM_VARIABLE(name, def, lo, hi) inline constexpr int name = def;
+#endif
 ENYO_SEARCH_PARAMS(ENYO_PARAM_VARIABLE)
 #undef ENYO_PARAM_VARIABLE
 
@@ -130,10 +138,14 @@ struct Param {
     int max;
 };
 
+#if ENYO_TUNE
 inline const Param all[] = {
 #define ENYO_PARAM_ENTRY(name, def, lo, hi) {#name, &name, lo, hi},
     ENYO_SEARCH_PARAMS(ENYO_PARAM_ENTRY)
 #undef ENYO_PARAM_ENTRY
 };
+#else
+inline constexpr std::array<Param, 0> all {};
+#endif
 
 } // namespace enyo::params

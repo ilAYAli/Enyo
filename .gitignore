@@ -5,6 +5,7 @@ cmake_install.cmake
 compile_commands.json
 build/
 build-verify/
+build-tune/
 logs/*
 bugs/*
 .DS_Store
