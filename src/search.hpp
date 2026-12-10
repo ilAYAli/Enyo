@@ -48,8 +48,8 @@ struct SearchInfo {
     // The budget before node-fraction rescaling; -1 when there is no clock to
     // rescale against.
     std::chrono::milliseconds soft_time_budget{-1};
-    // Sudden death with increment: the time is allocated and the search
-    // stopped as Stockfish 19 does (time_history, search_position).
+    // Sudden death with increment: stockfish_allocation sets the budget and
+    // the iteration loop's stop rule decides when to stop within it.
     bool stockfish_time = false;
     std::chrono::milliseconds elapsed_time{};
     int depth = MAX_PLY;

@@ -299,12 +299,11 @@ TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, in
     return alloc;
 }
 
-// Sudden death with increment, allocated as Stockfish 19 does: the optimum
-// grows with the game ply, the maximum leaves room for several optima in
-// unstable positions, and the search decides when to stop between the two.
-// Enyo's own split spent 22% less than Stockfish in the first 20 moves after
-// the book (331 vs 422 ms at 10+0.1) and more late, at equal strength per
-// node.
+// Sudden death with increment: the optimum grows with the game ply, the
+// maximum leaves room for several optima in unstable positions, and the
+// search decides when to stop between the two. Enyo's earlier split spent
+// 22% less than this one in the first 20 moves after the book (331 vs 422 ms
+// at 10+0.1) and more late, at equal strength per node.
 TimeAllocation stockfish_allocation(const Board & b, int uci_time, int uci_inc)
 {
     using namespace std::chrono;
