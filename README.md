@@ -39,7 +39,7 @@ converts square and bitboard layouts at external boundaries such as Syzygy and
 Pyrrhic probing, NNUE export/import, FEN, PGN, and UCI handling.
 
 <p align="center">
-  <img src="docs/board.png" alt="Square indices from h1" width="480">
+  <img src="docs/board.png" alt="Square indices from h1" width="640">
   <br>
   H1 indexed: white king = 3, black king = 59
 </p>
