@@ -1642,6 +1642,8 @@ struct Node {
     Move best_move {};
     int move_count = 0;
     int us_non_pawn_material = 0;
+    // The part of adjust_reduction that is the same for every move, in 1/1024 plies.
+    int reduction_bias = 0;
     PvLine pv;
     SearchedList captures_searched, quiets_searched;
 };
@@ -2042,15 +2044,8 @@ PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
         r -= params::lmr_ttpv + pv_node * params::lmr_ttpv_pv + (tt.value > n.alpha) * params::lmr_ttpv_alpha
            + (tt.depth >= depth) * (params::lmr_ttpv_depth + n.cut_node * params::lmr_ttpv_cut);
 
-    r += params::lmr_base;
+    r += n.reduction_bias;
     r -= n.move_count * params::lmr_move_count;
-    r -= std::abs(n.correction) / params::lmr_corr_div;
-
-    if (n.cut_node)
-        r += params::lmr_cut + params::lmr_cut_no_tt * !tt.move;
-
-    if (n.tt_capture)
-        r += params::lmr_tt_capture;
 
     if ((ss + 1)->cutoff_count > 1)
         r += params::lmr_cutoff + params::lmr_cutoff_cnt * ((ss + 1)->cutoff_count > 2) + params::lmr_all_node * n.all_node;
@@ -2107,10 +2102,14 @@ PHASE int search_move(Node<Us, node_type> & n, MoveStep & m)
         }
     }
     else if (!pv_node || n.move_count > 1) {
+        // Without LMR a heavily reduced move still loses a ply, or two when
+        // there is depth to spare.
+        constexpr int one_ply_less = 5234, two_plies_less = 5487;
         if (!tt.move)
             m.r += params::lmr_no_tt_research;
         value = -negamax<Them, NodeType::NonPV>(c, ss + 1, -(alpha + 1), -alpha,
-                                               m.new_depth - (m.r > 5234) - (m.r > 5487 && m.new_depth > 2), !n.cut_node);
+                                               m.new_depth - (m.r > one_ply_less) - (m.r > two_plies_less && m.new_depth > 2),
+                                               !n.cut_node);
     }
 
     if (pv_node && (n.move_count == 1 || value > alpha)) {
@@ -2334,6 +2333,9 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
 
     MovePicker<Us> mp(c, n.ni, n.hv, ss->in_check, n.tt.move, n.depth, ss->ply);
     n.us_non_pawn_material = !root_node && !n.bare_king ? non_pawn_material(c.b, Us) : 0;
+    n.reduction_bias = params::lmr_base - std::abs(n.correction) / params::lmr_corr_div
+                     + n.cut_node * (params::lmr_cut + params::lmr_cut_no_tt * !n.tt.move)
+                     + n.tt_capture * params::lmr_tt_capture;
 
     Move move;
     while ((move = mp.next_move())) {
