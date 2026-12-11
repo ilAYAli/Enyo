@@ -126,8 +126,6 @@ validation, and development utilities.
 
 ## Acknowledgments
 
-- Bluefever Software's [Vice](https://github.com/bluefeversoft/vice), from the
-  Chess Engine In C series.
-- The Chess Programming [BBC video series](https://www.youtube.com/playlist?list=PLmN0neTso3Jxh8ZIylk74JpwfiWNI76Cs).
-- The broader chess-engine community and the many engines that make serious
-  engine development possible to study.
+Thanks to the many open-source chess engines, and the people behind them,
+whose ideas make it possible to build a competitive modern engine and have
+inspired this one.
