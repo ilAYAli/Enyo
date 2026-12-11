@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Publishes a promoted net: makes it the net the build downloads and creates
-# release net-<version> holding it; publishing that release runs the
-# workflow that attaches the binaries. Run from a clean main on a host where
-# gh is logged in, after the net became reference.nn on pwa-llm.
+# Publishes a promoted net as release net-<version> and makes it the net the
+# build downloads. Engine releases are separate (scripts/release_engine.sh).
+# Run from a clean main on a host where gh is logged in, after the net became
+# reference.nn on pwa-llm.
 #
 #   scripts/publish_net.sh [--dry-run] <enyo-A.P.I | path to the .nn>
 set -euo pipefail
@@ -55,29 +55,27 @@ bench=$("$build/enyo" bench | awk '/^Nodes searched:/ { print $3 }')
 echo "bench $bench"
 
 if (( dry )); then
-    echo "dry run: would commit the build default, push main to origin and"
-    echo "public, and create release net-$version"
+    echo "dry run: would create release net-$version, commit the build default"
+    echo "and push main to origin and public"
     exit 0
 fi
 
-echo "==> build default"
+echo "==> release net-$version"
+gh release create "net-$version" "$net" -R "$repo" --target main --latest=false \
+    --title "Enyo net $version" \
+    --notes "The default evaluation network for Enyo. The build downloads it automatically when no net is present."
 url=https://github.com/$repo/releases/download/net-$version/$name.nn
+[[ $(curl -sfL "$url" | shasum -a 256 | cut -d' ' -f1) == "$sha" ]] \
+    || die "the uploaded net does not match $net"
+
+echo "==> build default"
 perl -pi -e "s|^set\(ENYO_NET_URL \".*\"\)|set(ENYO_NET_URL \"$url\")|;
              s|^set\(ENYO_NET_SHA256 \".*\"\)|set(ENYO_NET_SHA256 \"$sha\")|" CMakeLists.txt
-if ! git diff --quiet CMakeLists.txt; then
-    git commit -q -F - CMakeLists.txt <<EOF
+git commit -q -F - CMakeLists.txt <<EOF
 net: $name is the default net, bench $bench
 
 Published as release net-$version, sha256 ${sha:0:16}.
 EOF
-fi
 git push -q origin HEAD:refs/heads/main
 git push -q public HEAD:refs/heads/main
-
-echo "==> release net-$version"
-gh release create "net-$version" "$net" -R "$repo" --target "$(git rev-parse HEAD)" --latest \
-    --title "Enyo $version" --notes "$("$(dirname "$0")/release_notes.sh" "$version" "$bench")"
-[[ $(curl -sfL "$url" | shasum -a 256 | cut -d' ' -f1) == "$sha" ]] \
-    || die "the uploaded net does not match $net"
-sleep 10
-gh run list -R "$repo" -w release -L 1 --json url -q '.[0].url'
+echo "main is $(git rev-parse --short HEAD); scripts/release_engine.sh makes an engine release"

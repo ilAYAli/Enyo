@@ -1,11 +1,11 @@
 name: release
 
-# One binary per OS and instruction-set level, attached to the release of
-# the net they embed (net-A.P.I). Each must reproduce the bench node count of
-# the last commit subject that records one; a build that cannot run on the
-# runner's CPU is skipped, not failed. Run by hand with a release name to
-# attach binaries built from the chosen ref to an existing release; without
-# one, the run only builds and checks.
+# One binary per OS and instruction-set level for each engine release (made
+# by scripts/release_engine.sh); net releases (net-A.P.I) get none. Each must
+# reproduce the bench node count of the last commit subject that records one;
+# a build that cannot run on the runner's CPU is skipped, not failed. Run by
+# hand with a release name to attach binaries built from the chosen ref to an
+# existing release; without one, the run only builds and checks.
 on:
   release:
     types: [published]
@@ -25,6 +25,7 @@ env:
 
 jobs:
   build:
+    if: ${{ !startsWith(github.event.release.tag_name, 'net-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +98,6 @@ jobs:
       - name: Package
         run: |
           version=${{ github.event.release.tag_name || inputs.release }}
-          version=${version#net-}
           [ -n "$version" ] || version=$(git rev-parse --short HEAD)
           name=enyo-$version-${{ matrix.os }}-${{ matrix.arch }}
           mkdir -p dist/$name
@@ -109,7 +109,7 @@ jobs:
             cp build/enyo dist/$name/$name
             tar -C dist -czf dist/$name.tar.gz $name
           fi
-          git log --format=%s | grep -m1 -oE 'bench [0-9]+$' | cut -d' ' -f2 > dist/expected-bench
+          git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$' > dist/expected-bench
 
       - name: Bench
         if: matrix.os != 'windows'
