@@ -2,7 +2,7 @@
 #   c_end: final perturbation size (knob units)
 #   r_end: final learning-rate factor (fishtest convention, a = r * c^2)
 # Defaults must match the engine's UCI defaults in ../src/config.hpp.
-# Shaping of the Stockfish-format net output (ScaleNetOutput); own state
+# Shaping of the net output (scale_net_output); own state
 # file so the main batch's state.json stays valid.
 eval_psqt_weight,          127,    64,    192,     4,   0.03
 eval_positional_weight,    129,    64,    192,     4,   0.03

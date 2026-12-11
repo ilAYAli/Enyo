@@ -687,7 +687,7 @@ struct RootSearch {
 
         // Past the soft limit no new iteration starts, except once when the last one
         // changed the best move or swung the score, and only with 10 * inc + 1 s left.
-        if (worker.id == 0 && depth > 1 && !si.stockfish_time && si.soft_time_expired()) {
+        if (worker.id == 0 && depth > 1 && !si.inc_time && si.soft_time_expired()) {
             const int uci_time = si.board.side == white ? si.wtime : si.btime;
             const int uci_inc  = si.board.side == white
                 ? (si.winc != -1 ? si.winc : 0)
@@ -795,7 +795,7 @@ struct RootSearch {
 
             // Shallow iterations' node counts are noise, and without a clock there is no
             // deadline to move.
-            if (!si.stockfish_time
+            if (!si.inc_time
                 && depth >= cfgmgr.node_tm_depth_gate
                 && si.soft_time_budget.count() >= 0
                 && is_active_root_move(worker.bestmove)
@@ -895,7 +895,7 @@ struct RootSearch {
         }
         bool stop = false;
         const search::RootSummary best = search::best_root_move(worker.id);
-        if (si.stockfish_time && best.moves) {
+        if (si.inc_time && best.moves) {
             const double nodes_effort = static_cast<double>(best.effort) * 100000.0
                 / static_cast<double>(std::max<uint64_t>(1, si.nodes));
             const double falling_eval = std::clamp(

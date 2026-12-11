@@ -303,7 +303,7 @@ TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, in
 // search decides when to stop between the two. Enyo's earlier split spent
 // 22% less than this one in the first 20 moves after the book (331 vs 422 ms
 // at 10+0.1) and more late, at equal strength per node.
-TimeAllocation stockfish_allocation(const Board & b, int uci_time, int uci_inc)
+TimeAllocation inc_allocation(const Board & b, int uci_time, int uci_inc)
 {
     using namespace std::chrono;
     const double move_overhead = cfgmgr.move_overhead;
@@ -338,7 +338,7 @@ TimeAllocation stockfish_allocation(const Board & b, int uci_time, int uci_inc)
 
 TimeAllocation handle_time_management(Board& b, SearchInfo & si)
 {
-    si.stockfish_time = false;
+    si.inc_time = false;
     if (si.nodes_limit != 0) {
         si.stoptime      = std::chrono::high_resolution_clock::time_point::max();
         si.soft_stoptime = std::chrono::high_resolution_clock::time_point::max();
@@ -359,13 +359,13 @@ TimeAllocation handle_time_management(Board& b, SearchInfo & si)
         uci_inc = si.binc != -1 ? si.binc : 0;
     }
     auto alloc = calculate_time_allocation(si, uci_time, uci_inc);
-    si.stockfish_time = alloc.hard.count() > 0 && si.movetime == -1 && si.movestogo == 0 && uci_inc > 0;
-    if (si.stockfish_time) {
-        alloc = stockfish_allocation(b, uci_time, uci_inc);
+    si.inc_time = alloc.hard.count() > 0 && si.movetime == -1 && si.movestogo == 0 && uci_inc > 0;
+    if (si.inc_time) {
+        alloc = inc_allocation(b, uci_time, uci_inc);
         alloc.hard = std::min(alloc.hard, safe_clock_hard_cap(uci_time, uci_inc));
         alloc.soft = std::min(alloc.soft, alloc.hard);
     }
-    if (!si.stockfish_time && alloc.hard.count() != -1 && si.movetime == -1 && si.movestogo == 0 && uci_inc > 0 && uci_time >= 3000) {
+    if (!si.inc_time && alloc.hard.count() != -1 && si.movetime == -1 && si.movestogo == 0 && uci_inc > 0 && uci_time >= 3000) {
         const auto legal_count = b.side == white
             ? generate_legal_moves<white>(b).size()
             : generate_legal_moves<black>(b).size();
@@ -375,7 +375,7 @@ TimeAllocation handle_time_management(Board& b, SearchInfo & si)
             alloc.hard = std::min(budget * 3 / 4, std::max(alloc.hard, alloc.soft * 2));
         }
     }
-    if (!si.stockfish_time && alloc.hard.count() != -1 && si.movetime == -1 && si.movestogo == 0)
+    if (!si.inc_time && alloc.hard.count() != -1 && si.movetime == -1 && si.movestogo == 0)
         cap_clock_managed_allocation(alloc, uci_time, uci_inc);
     if (alloc.hard.count() == -1) {
         si.stoptime      = std::chrono::high_resolution_clock::time_point::max();

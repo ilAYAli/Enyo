@@ -48,7 +48,7 @@ struct SearchInfo {
     // The budget before node-fraction rescaling; -1 when there is no clock to
     // rescale against.
     std::chrono::milliseconds soft_time_budget{-1};
-    bool stockfish_time = false;
+    bool inc_time = false;
     std::chrono::milliseconds elapsed_time{};
     int depth = MAX_PLY;
     int wtime = -1;

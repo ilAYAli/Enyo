@@ -99,7 +99,7 @@ public:
     // matches; online play loses more to network lag: on lichess the maximum
     // of 81% of the clock left too little and lost games on time.
     int move_overhead = 10;
-    // Shaping of the net's output (see ScaleNetOutput).
+    // Shaping of the net's output (see scale_net_output).
     int eval_psqt_weight = 127;          // /128
     int eval_positional_weight = 129;    // /128
     int eval_complexity_div = 17911;

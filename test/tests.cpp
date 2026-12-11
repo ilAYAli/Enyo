@@ -1595,9 +1595,9 @@ TEST(nnue_model, format_probe_distinguishes_invalid_from_unknown) {
 // Scores under Enyo's tuned eval shaping, not the net's raw output: they
 // pin the net's inference and change only when the shaping knobs do.
 TEST(nnue_model, production_net_matches_reference_evaluations) {
-    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_TEST_FILE");
+    const char * path = std::getenv("ENYO_NNUE_TEST_FILE");
     if (!path || !fs::exists(path))
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_TEST_FILE is not available";
+        GTEST_SKIP() << "ENYO_NNUE_TEST_FILE is not available";
 
     const auto loaded = nnue::load_network(path);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1622,9 +1622,9 @@ TEST(nnue_model, production_net_matches_reference_evaluations) {
 }
 
 TEST(nnue_model, sfnnv16_net_matches_reference_evaluations) {
-    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_V16_TEST_FILE");
+    const char * path = std::getenv("ENYO_NNUE_V16_TEST_FILE");
     if (!path || !fs::exists(path))
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_V16_TEST_FILE is not available";
+        GTEST_SKIP() << "ENYO_NNUE_V16_TEST_FILE is not available";
 
     const auto loaded = nnue::load_network(path);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1661,9 +1661,9 @@ void expect_move_matches_refresh(Board & board, Move move) {
 }
 
 TEST(nnue_model, special_moves_match_fresh_accumulators) {
-    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_TEST_FILE");
+    const char * path = std::getenv("ENYO_NNUE_TEST_FILE");
     if (!path || !fs::exists(path))
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_TEST_FILE is not available";
+        GTEST_SKIP() << "ENYO_NNUE_TEST_FILE is not available";
 
     const auto loaded = nnue::load_network(path);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1696,9 +1696,9 @@ TEST(nnue_model, special_moves_match_fresh_accumulators) {
 }
 
 TEST(nnue_model, null_move_preserves_parent_accumulator) {
-    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_TEST_FILE");
+    const char * path = std::getenv("ENYO_NNUE_TEST_FILE");
     if (!path || !fs::exists(path))
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_TEST_FILE is not available";
+        GTEST_SKIP() << "ENYO_NNUE_TEST_FILE is not available";
 
     const auto loaded = nnue::load_network(path);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1723,9 +1723,9 @@ TEST(nnue_model, null_move_preserves_parent_accumulator) {
 }
 
 TEST(nnue_model, incremental_accumulator_matches_refresh) {
-    const char * path = std::getenv("ENYO_STOCKFISH_NNUE_TEST_FILE");
+    const char * path = std::getenv("ENYO_NNUE_TEST_FILE");
     if (!path || !fs::exists(path))
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_TEST_FILE is not available";
+        GTEST_SKIP() << "ENYO_NNUE_TEST_FILE is not available";
 
     const auto loaded = nnue::load_network(path);
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
@@ -1833,7 +1833,7 @@ int audit_random_trees() {
 }
 
 TEST(nnue_model, random_tree_incremental_matches_refresh) {
-    const char * env[] = {"ENYO_STOCKFISH_NNUE_TEST_FILE", "ENYO_STOCKFISH_NNUE_V16_TEST_FILE"};
+    const char * env[] = {"ENYO_NNUE_TEST_FILE", "ENYO_NNUE_V16_TEST_FILE"};
     const RestoreDefaultNet restore;
     int nets = 0;
     for (const char * name : env) {
@@ -1846,7 +1846,7 @@ TEST(nnue_model, random_tree_incremental_matches_refresh) {
         EXPECT_GT(audit_random_trees(), 1000) << name;
     }
     if (nets == 0)
-        GTEST_SKIP() << "ENYO_STOCKFISH_NNUE_TEST_FILE / _V16_TEST_FILE not available";
+        GTEST_SKIP() << "ENYO_NNUE_TEST_FILE / _V16_TEST_FILE not available";
 }
 
 TEST(native_net, random_tree_incremental_matches_refresh) {
@@ -2632,7 +2632,7 @@ TEST(native_net, refresh_cache_matches_uncached_evaluation) {
         ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
         EXPECT_GT(walk_king_lines(*live, seed++), 1000);
     }
-    for (const char * name : {"ENYO_STOCKFISH_NNUE_TEST_FILE", "ENYO_STOCKFISH_NNUE_V16_TEST_FILE"}) {
+    for (const char * name : {"ENYO_NNUE_TEST_FILE", "ENYO_NNUE_V16_TEST_FILE"}) {
         const char * path = std::getenv(name);
         if (!path || !fs::exists(path))
             continue;

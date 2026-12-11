@@ -2,7 +2,6 @@
   "uci_options": {
     "Threads": 4,
     "Hash": 1024,
-    "nnue_file": "~/code/chess/enyo/net/default.nn",
     "logfile": "/tmp/enyo.log",
     "use_syzygy": true,
     "SyzygyPath": "~/assets/tablebases"
