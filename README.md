@@ -12,8 +12,7 @@
 
 # Enyo
 
-Enyo is a C++23 UCI chess engine combining iterative-deepening principal
-variation search with its own NNUE.
+Enyo is a UCI chess engine with its own NNUE evaluation.
 
 It has been in development since 2021.
 
