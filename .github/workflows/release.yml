@@ -38,7 +38,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     name: ${{ matrix.os }}-${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -118,7 +118,7 @@ jobs:
           echo "bench $nodes, expected $expected"
           [ "$nodes" = "$expected" ]
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}-${{ matrix.arch }}
           path: |
@@ -133,7 +133,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: windows-*
       - name: Bench
@@ -148,8 +148,9 @@ jobs:
             out=$("$exe" bench 2>&1); rc=$?
             set -e
             nodes=$(echo "$out" | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$' || true)
-            # 29 is STATUS_ILLEGAL_INSTRUCTION (0xC000001D) cut to 8 bits.
-            if [ $rc -eq 29 ] || [ $rc -eq 3221225501 ]; then
+            # Git Bash reports STATUS_ILLEGAL_INSTRUCTION as 132 (SIGILL), a
+            # WSL shell as 29 (0xC000001D cut to 8 bits).
+            if [ $rc -eq 132 ] || [ $rc -eq 29 ]; then
               echo "::notice::$(basename "$exe") does not run on this runner's CPU; bench skipped"
             elif [ "$nodes" = "$expected" ]; then
               echo "$(basename "$exe"): bench $nodes"
@@ -165,7 +166,7 @@ jobs:
     if: github.event_name == 'release'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: dist
