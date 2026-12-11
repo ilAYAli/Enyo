@@ -1,12 +1,19 @@
 name: release
 
-# One binary per OS and instruction-set level. Each must reproduce the bench
-# node count of the last commit subject that records one; a build that
-# cannot run on the runner's CPU is skipped, not failed.
+# One binary per OS and instruction-set level, attached to the release of
+# the net they embed (net-A.P.I). Each must reproduce the bench node count of
+# the last commit subject that records one; a build that cannot run on the
+# runner's CPU is skipped, not failed. Run by hand with a release name to
+# attach binaries built from the chosen ref to an existing release; without
+# one, the run only builds and checks.
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      release:
+        description: Release to attach the binaries to (empty to build and check only)
+        required: false
 
 permissions:
   contents: write
@@ -89,7 +96,8 @@ jobs:
 
       - name: Package
         run: |
-          version=${{ github.event.release.tag_name }}
+          version=${{ github.event.release.tag_name || inputs.release }}
+          version=${version#net-}
           [ -n "$version" ] || version=$(git rev-parse --short HEAD)
           name=enyo-$version-${{ matrix.os }}-${{ matrix.arch }}
           mkdir -p dist/$name
@@ -163,7 +171,7 @@ jobs:
 
   publish:
     needs: [build, bench-windows]
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || inputs.release != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
@@ -174,5 +182,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload ${{ github.event.release.tag_name }} dist/*.zip dist/*.tar.gz \
+          gh release upload ${{ github.event.release.tag_name || inputs.release }} dist/*.zip dist/*.tar.gz \
             --repo ${{ github.repository }} --clobber
