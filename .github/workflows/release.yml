@@ -138,6 +138,7 @@ jobs:
           pattern: windows-*
       - name: Bench
         run: |
+          powershell -c "(Get-CimInstance Win32_Processor).Name"
           status=0
           for zip in windows-*/*.zip; do
             expected=$(cat "$(dirname "$zip")/expected-bench")
@@ -153,7 +154,7 @@ jobs:
             elif [ "$nodes" = "$expected" ]; then
               echo "$(basename "$exe"): bench $nodes"
             else
-              echo "::error::$(basename "$exe"): bench $nodes, expected $expected"
+              echo "::error::$(basename "$exe"): bench $nodes, expected $expected (exit $rc)"
               status=1
             fi
           done
