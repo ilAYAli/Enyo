@@ -63,8 +63,7 @@ H1 indexed: white king = 3, black king = 59
   quiets by main, pawn, low-ply and continuation histories; static-eval
   correction histories.
 - Syzygy WDL/DTZ probing through Pyrrhic when tablebases are enabled.
-- Native NNUE evaluation (HalfKAv2_hm + FullThreats inputs, layer stacks);
-  Stockfish NNUE files can be loaded instead.
+- Evaluation by Enyo's own NNUE.
 
 ## Build
 
@@ -104,7 +103,7 @@ and later UCI commands take precedence.
 Example UCI override:
 
 ```text
-setoption name nnue_file value ~/assets/nets/nn-0ee0657fb25e.nnue
+setoption name nnue_file value ~/assets/nets/enyo.nn
 ```
 
 ## Acknowledgments
