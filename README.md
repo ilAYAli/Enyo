@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/enyo_logo.png" alt="Enyo logo">
+  <img src="docs/logo.png" alt="Enyo logo">
 </p>
 
 <p align="center">
@@ -7,14 +7,13 @@
     <a href="https://en.wikipedia.org/wiki/Enyo">Enyo</a>, the Greek goddess of war and destruction.
   </em>
   <br>
-  Watch Enyo play live on <a href="https://lichess.org/@/EnyoBot/tv">Lichess</a>.
-  <br>
   by Petter Wahlman
   <br><br>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-3d5a80?style=flat-square&labelColor=2b2b2b" alt="license GPLv3"></a>
-  <img src="https://img.shields.io/badge/language-C%2B%2B-3d5a80?style=flat-square&labelColor=2b2b2b&logo=cplusplus&logoColor=white" alt="language C++">
-  <img src="https://img.shields.io/badge/protocol-UCI-3d5a80?style=flat-square&labelColor=2b2b2b" alt="protocol UCI">
-  <img src="https://img.shields.io/badge/evaluation-NNUE-b8862b?style=flat-square&labelColor=2b2b2b" alt="evaluation NNUE">
+  <br>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-3d5a80?style=flat&labelColor=555" alt="license GPLv3"></a>
+  <img src="https://img.shields.io/badge/language-C%2B%2B-3d5a80?style=flat&labelColor=555&logo=cplusplus&logoColor=white" alt="language C++">
+  <img src="https://img.shields.io/badge/protocol-UCI-3d5a80?style=flat&labelColor=555" alt="protocol UCI">
+  <img src="https://img.shields.io/badge/evaluation-NNUE-b8862b?style=flat&labelColor=555" alt="evaluation NNUE">
 </p>
 
 # Enyo
