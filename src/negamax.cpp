@@ -1240,16 +1240,11 @@ inline int to_corrected_static_eval(int v, int cv)
     return std::clamp(v + corr, tb_loss_bound + 1, tb_win_bound - 1);
 }
 
-// Continuation histories by distance in plies and weight; in check only the
-// nearest two. The more of them already rate the move well, the larger the
-// step (continuation_agreement, indexed by that count).
 constexpr std::array<std::pair<int, int>, 6> continuation_weights = {
     {{1, 520}, {2, 390}, {3, 145}, {4, 251}, {5, 66}, {6, 209}}};
 constexpr int continuation_agreement[] = {94, 103, 110, 106, 119, 126, 121};
 constexpr int near_continuation_step = 73;
 
-// Every history write of the search goes through here, so each table's
-// index and limit are written once.
 struct HistoryWriter {
     SearchState & st;
     const NodeInfo & ni;
@@ -1642,7 +1637,6 @@ struct Node {
     Move best_move {};
     int move_count = 0;
     int us_non_pawn_material = 0;
-    // The part of adjust_reduction that is the same for every move, in 1/1024 plies.
     int reduction_bias = 0;
     PvLine pv;
     SearchedList captures_searched, quiets_searched;
@@ -1930,8 +1924,6 @@ PHASE MoveStep begin_move(Node<Us, node_type> & n, Move move)
     return m;
 }
 
-// Futility pruning stops at these reduced depths: deeper, the static eval
-// says too little about the move.
 constexpr int capture_futility_depth = 8;
 constexpr int quiet_futility_depth = 12;
 
@@ -2116,8 +2108,6 @@ PHASE int search_move(Node<Us, node_type> & n, MoveStep & m)
         }
     }
     else if (!pv_node || n.move_count > 1) {
-        // Without LMR a heavily reduced move still loses a ply, or two when
-        // there is depth to spare.
         constexpr int one_ply_less = 5234, two_plies_less = 5487;
         if (!tt.move)
             m.r += params::lmr_no_tt_research;
