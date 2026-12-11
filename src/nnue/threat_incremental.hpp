@@ -163,7 +163,6 @@ void update_threats_incrementally(
         return mask;
     };
 
-    // A feature from (attacker on `from`) onto (target on `to`), if it counts.
     const auto emit = [&](enyo::Color attacker_color, enyo::PieceType attacker,
                           enyo::square_t from, enyo::Color target_color,
                           enyo::PieceType target, enyo::square_t to, bool push,
@@ -196,7 +195,6 @@ void update_threats_incrementally(
         uint64_t straight;
     };
 
-    // Every feature of the piece on `sq` onto other pieces.
     const auto own_features = [&](enyo::square_t sq, const Lines & lines, bool adding) {
         const enyo::Color color = color_at(sq);
         const enyo::PieceType type = type_at[sq];
@@ -227,7 +225,6 @@ void update_threats_incrementally(
         }
     };
 
-    // Every feature of other pieces onto the piece on `sq`.
     const auto features_onto = [&](enyo::square_t sq, const Lines & lines, bool adding) {
         const enyo::Color color = color_at(sq);
         const enyo::PieceType type = type_at[sq];

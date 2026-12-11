@@ -42,14 +42,11 @@ struct NetMetadata {
     uint32_t architecture = 0;
 };
 
-// Loads a format-3 container and makes it the active evaluator. Returns
-// not_recognized when the file does not carry the Enyo magic, invalid (with a
-// reason) for any other problem. A failed load leaves the active network
+// not_recognized: no Enyo magic. A failed load leaves the active network
 // untouched.
 nnue::LoadResult load_enyo_network(const char * path);
 nnue::LoadResult load_enyo_network(const unsigned char * data, size_t size);
 
-// Metadata of the most recently loaded native network.
 const NetMetadata & loaded_net_metadata();
 
 // Reads only the header and metadata of a format-3 net, without loading or

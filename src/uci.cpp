@@ -144,7 +144,6 @@ bool reject_eval_file(const std::string & path, std::string_view reason)
     return false;
 }
 
-// Returns whether the requested net is now the active evaluator.
 bool load_eval_file(const std::string & value)
 {
     if (value.empty()) {
@@ -731,14 +730,12 @@ void Uci::position(std::istringstream& iss)
 
     while (iss >> token) {
         if (token == "moves")
-            continue; // Skip "moves" token
+            continue;
 
         auto src = str2sq(token.substr(0, 2).c_str());
         auto dst = str2sq(token.substr(2, 4).c_str());
         auto pp = get_promo_piece(token);
 
-        // A malformed position command would otherwise leave a bogus position to
-        // search.
         const auto legal = b.side == white
             ? generate_legal_moves<white>(b)
             : generate_legal_moves<black>(b);

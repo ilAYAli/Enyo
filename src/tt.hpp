@@ -440,9 +440,7 @@ public:
     uint64_t qprobes {}, qhits {}, qcuts {};
     // Search-shape counters (tt_stats): node calls and move-loop beta cutoffs.
     uint64_t nodes {}, qnodes {}, fh {}, fh1 {}, fhidx {}, qfh {}, qfh1 {};
-    // Per-depth counters (tt_stats), the same set and buckets (1,2,3,4,5,6-8,9+) as the
-    // Switch build: n q rfp razor nmp probcut fut cfut lmp see hist lmr, plus
-    // rfpe (reached the RFP test), imp (improving), ev (nodes with a static eval).
+    // Per-depth counters (tt_stats), depth buckets 1,2,3,4,5,6-8,9+.
     enum { DS_N, DS_Q, DS_RFP, DS_RAZOR, DS_NMP, DS_PROBCUT, DS_FUT, DS_CFUT, DS_LMP, DS_SEE,
            DS_HIST, DS_LMR, DS_RFPE, DS_IMP, DS_EV, DS_FH, DS_FH1, DS_FHIDX, DS_QFH, DS_QFHIDX, DS_TTM, DS_TTMCUT,
            DS_F_TT, DS_F_CAP, DS_F_Q, DS_FC_TT, DS_FC_CAP, DS_FC_Q, DS_LC_TT, DS_LC_CAP, DS_LC_Q,

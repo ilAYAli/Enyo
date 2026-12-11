@@ -62,7 +62,7 @@ struct PerspectiveFeatures {
 struct PendingUpdate {
     DeltaList<halfka_v2_hm::max_active_features> halfka;
     full_threats::IncrementalDelta threats;
-    // rebuild from this ply's own feature lists instead.
+    // Rebuild from this ply's own feature lists.
     bool refresh = false;
     // This perspective's king moved: its HalfKA rows come from the refresh
     // cache instead of `halfka`, which is left empty.
@@ -207,8 +207,6 @@ DeltaList<halfka_v2_hm::max_active_features> cache_difference(
     return delta;
 }
 
-// Rebuilds one perspective of `state`: the HalfKA rows from the refresh
-// cache, every threat row from its threat list.
 template <size_t Hidden>
 void refresh_perspective(Stack<Hidden> & stack, PlyState<Hidden> & state, enyo::Color perspective) {
     const PerspectiveFeatures & features = state.features[perspective];
@@ -305,11 +303,9 @@ void patch_features(
     dest.size = write;
 }
 
-// The changes of the move that led here, derived from the parent's features
-// instead of regenerating and diffing every feature; applied when an
-// evaluation needs them. A king move that flips its perspective's orientation
-// is refreshed instead. Returns false, leaving `state` alone, for a feature set
-// without a move-driven threat update.
+// Derived from the parent's features: cheaper than regenerating and diffing.
+// False, leaving `state` alone, for a feature set without a move-driven
+// threat update.
 template <KingInputs Inputs, size_t Hidden>
 bool update_from_move(
     const enyo::Board & board, PlyState<Hidden> & state, const PlyState<Hidden> & parent)
@@ -410,7 +406,6 @@ bool update_from_move(
     return true;
 }
 
-// `state`'s HalfKA list for `color`, built from its pieces.
 template <size_t Hidden>
 void list_halfka(PlyState<Hidden> & state, enyo::Color color) {
     DeltaList<halfka_v2_hm::max_active_features> delta;
@@ -485,10 +480,7 @@ uint64_t expected_parent_hash(const enyo::Board & board, const PlyState<Hidden> 
 
 constexpr double net_pawn_value = 208.0;
 
-// raw net output to search score: weight the two terms, damp positions where
-// they disagree and scale with material. Optimism, the search's bias toward
-// its root score, grows with the disagreement. The knobs are UCI options for
-// SPSA.
+// The knobs are UCI options for SPSA.
 int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimism) {
     using enyo::white, enyo::black;
     const auto & cfg = enyo::cfgmgr;
@@ -511,8 +503,6 @@ int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimi
     return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / net_pawn_value));
 }
 
-// Brings plies[ply] up to date with `board`: from its parent when that holds
-// the previous position, from scratch otherwise.
 // Out of line, so that prepare_in's check of an already prepared ply, the
 // common case, inlines into the move without rebuild's large frame.
 template <KingInputs Inputs, size_t Hidden>

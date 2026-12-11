@@ -356,9 +356,6 @@ TablebaseWinPlan plan_tablebase_win(Board & b, std::vector<syzygy::RootMove> con
     return plan;
 }
 
-// The move a planned tablebase win plays once the search is done: a mate the
-// last completed iteration proved, else the search's pick among the fastest
-// moves, else the first fastest move.
 Move tablebase_win_choice(TablebaseWinPlan const & plan, Move searched, Value value, const char *& reason)
 {
     const auto contains = [](Movelist const & moves, Move move) {
@@ -413,8 +410,6 @@ TimeHistory & time_history()
 
 namespace {
 
-// One go on one worker: the answers the root gives without searching, then
-// iterative deepening, then the bestmove report.
 struct RootSearch {
     Worker & worker;
     SearchInfo & si;
@@ -452,9 +447,6 @@ struct RootSearch {
     Move bestmove_before_iter {};
     Value completed_value = Value::draw;
 
-    // The stop rule (si.stockfish_time): after each iteration, the optimum
-    // scaled by a falling score, by how long the best move has been stable,
-    // by how often it changed and by its share of the nodes.
     TimeHistory & history = time_history();
     std::array<int, 4> iteration_values;
     size_t iteration_index = 0;
@@ -546,8 +538,6 @@ struct RootSearch {
         return answered_by_tablebase(root_candidates);
     }
 
-    // Plays a tablebase move outright, or narrows the root moves to the ones
-    // that keep the tablebase result and leaves the choice to the search.
     bool answered_by_tablebase(const Movelist & root_candidates)
     {
         if (Constexpr::use_syzygy && cfgmgr.use_syzygy) {
@@ -759,8 +749,7 @@ struct RootSearch {
         }
     }
 
-    // Takes the completed iteration's best move and lets its share of the
-    // nodes move the soft limit. Returns the PV's first move.
+    // Returns the PV's first move.
     Move accept_iteration(int depth)
     {
         thread::pool.first_iteration_done.store(true, std::memory_order_relaxed);
@@ -1032,10 +1021,8 @@ struct RootSearch {
                 tt::ttable.get_hashfull(),
                 out);
         } else if (out != worker.bestmove) {
-            // The move played is not the one the last PV led with: a
-            // tablebase win plan overruled the search, or a shorter mate or
-            // a fallback replaced it. Report it so the last info PV starts
-            // with bestmove, as GUIs and fastchess expect.
+            // GUIs and fastchess expect the last info PV to start with
+            // bestmove.
             const auto mate_distance = mate_in_moves(value);
             ucilog("info depth {} score {} nodes {} nps {} time {} hashfull {} pv {}\n",
                 si.depth,

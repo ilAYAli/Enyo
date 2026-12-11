@@ -537,7 +537,7 @@ inline int non_pawn_material(const Board & b, Color c)
          + PieceValueE[queen] * count_bits(b.pt_bb[c][queen]);
 }
 
-// The move that led to this position (null or none: empty move).
+// Null or no move: empty move.
 inline Move last_move(const Board & b)
 {
     return b.histply > 0 ? b.history[b.histply - 1].move : Move{};
@@ -615,8 +615,7 @@ inline StructureKeys keys_after(StructureKeys k, const Board & b, Move move)
     return k;
 }
 
-// Per-node position data: table keys, and the pins SEE needs (computed on
-// first use).
+// Pins are computed on first use: only SEE needs them.
 struct NodeInfo {
     NodeInfo(const Board & board, const StructureKeys & k)
         : pawn_key(k.pawns + k.pawns_mirror + 0x5d1f3a7c9b2e4f61ULL), minor_key(k.minors + k.minors_mirror),
@@ -899,7 +898,6 @@ class MovePicker {
     static constexpr int late_quiet_score = -14000;
 
 public:
-    // Main search and quiescence search.
     MovePicker(Context & c, const NodeInfo & ni, const HistoryView & hv, bool in_check, Move ttm, int d, int pl)
         : c(c), ni(ni), hv(hv), tt_move(ttm), depth(d), ply(pl)
     {
@@ -930,7 +928,6 @@ public:
             band = Band::tt;
     }
 
-    // ProbCut: captures with SEE >= threshold.
     MovePicker(Context & c, const NodeInfo & ni, const HistoryView & hv, Move ttm, int th)
         : c(c), ni(ni), hv(hv), tt_move(ttm), threshold(th), depth(0), ply(0)
     {
@@ -1238,7 +1235,6 @@ inline int to_corrected_static_eval(int v, int cv)
     return std::clamp(v + corr, tb_loss_bound + 1, tb_win_bound - 1);
 }
 
-// bonus in internal units.
 inline void update_correction_history(SearchState & st, const NodeInfo & ni, Color us, const Board & b, Stack * ss, int bonus)
 {
     const Move m = (ss - 1)->current_move;
@@ -1551,11 +1547,7 @@ int qsearch(Context & c, Stack * ss, int alpha, int beta)
 }
 
 // --------------------------------------------------------------- search ---
-// A node runs in phases: enter (draws, mate bounds), open (TT probe, in
-// Node's constructor), evaluate, prune the whole node, then begin, prune,
-// extend, search and record each move, and finish (histories, TT store).
-// The phases are forced inline, so a node keeps one stack frame and the
-// compiler optimises it as one function.
+// Phases are forced inline, so a node keeps one stack frame.
 #define PHASE inline __attribute__((always_inline))
 
 template <Color Us, NodeType node_type>
@@ -1624,7 +1616,6 @@ struct Node {
     SearchedList captures_searched, quiets_searched;
 };
 
-// One move of the move loop, from its first look to its search.
 struct MoveStep {
     Move move;
     bool capture, gives_check;
@@ -1635,8 +1626,6 @@ struct MoveStep {
     int r;  // reduction in 1/1024 plies
 };
 
-// Repetition, the stop flag, draws and the mate-distance window: everything
-// that can end the node before the TT probe.
 template <Color Us, NodeType node_type>
 PHASE std::optional<int> enter_node(Context & c, Stack * ss, int & alpha, int & beta)
 {
@@ -1718,8 +1707,6 @@ PHASE bool tt_cutoff(Node<Us, node_type> & n)
     return false;
 }
 
-// Static eval, its correction and the TT bound on it; the hindsight depth
-// adjustment for the parent's reduction.
 template <Color Us, NodeType node_type>
 PHASE void evaluate_node(Node<Us, node_type> & n)
 {
@@ -1788,8 +1775,6 @@ PHASE std::optional<int> probe_tablebase(Node<Us, node_type> & n)
     return std::nullopt;
 }
 
-// The opponent's last quiet move is rewarded by how much it worsened our
-// static eval.
 template <Color Us, NodeType node_type>
 PHASE void credit_previous_move(Node<Us, node_type> & n)
 {
@@ -1807,8 +1792,6 @@ PHASE void credit_previous_move(Node<Us, node_type> & n)
     }
 }
 
-// Razoring, reverse futility, null move, the depth cut without a TT move and
-// ProbCut; only out of check and not against a bare king.
 template <Color Us, NodeType node_type>
 PHASE std::optional<int> prune_node(Node<Us, node_type> & n)
 {
@@ -1882,8 +1865,6 @@ PHASE std::optional<int> prune_node(Node<Us, node_type> & n)
     return std::nullopt;
 }
 
-// A TT lower bound well above beta from nearly this depth cuts the node,
-// in check too.
 template <Color Us, NodeType node_type>
 PHASE std::optional<int> tt_probcut(Node<Us, node_type> & n)
 {
@@ -1918,7 +1899,7 @@ PHASE MoveStep begin_move(Node<Us, node_type> & n, Move move)
     return m;
 }
 
-// Move-count, futility, SEE and history pruning; true skips the move.
+// True skips the move.
 template <Color Us, NodeType node_type>
 PHASE bool prune_move(Node<Us, node_type> & n, MovePicker<Us> & mp, const MoveStep & m)
 {
@@ -1977,9 +1958,7 @@ PHASE bool prune_move(Node<Us, node_type> & n, MovePicker<Us> & mp, const MoveSt
     return false;
 }
 
-// Singular extension of the TT move: searched without it, the TT move is
-// extended by how far the rest fall short, and cut (multi-cut) when the rest
-// also beat beta. A value means the node returns it.
+// A value means the node returns it.
 template <Color Us, NodeType node_type>
 PHASE std::optional<int> extend_move(Node<Us, node_type> & n, MoveStep & m)
 {
@@ -2020,7 +1999,7 @@ PHASE std::optional<int> extend_move(Node<Us, node_type> & n, MoveStep & m)
     return std::nullopt;
 }
 
-// Late-move reduction in 1/1024 plies, refined once the move is made.
+// In 1/1024 plies.
 template <Color Us, NodeType node_type>
 PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
 {
@@ -2050,7 +2029,7 @@ PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
         r -= params::lmr_tt_move;
 
     if (m.capture) {
-        const PieceType captured = m.move.dst_piece();  // the piece the move captured
+        const PieceType captured = m.move.dst_piece();
         ss->stat_score = params::stat_capt_value * PieceValueE[captured] / 128 + n.hv.capt(m.move, captured);
     } else
         ss->stat_score = (params::stat_main * n.hv.main(m.move) + params::stat_cont0 * n.hv.cont(0, m.move) + params::stat_cont1 * n.hv.cont(1, m.move)) / 1024;
@@ -2064,8 +2043,6 @@ PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
         r += r * params::lmr_all_node_scale / (256 * depth + 268);
 }
 
-// Makes the move, searches it (reduced, then at full depth and with the full
-// window as needed) and takes it back.
 template <Color Us, NodeType node_type>
 PHASE int search_move(Node<Us, node_type> & n, MoveStep & m)
 {
@@ -2120,8 +2097,6 @@ PHASE int search_move(Node<Us, node_type> & n, MoveStep & m)
     return value;
 }
 
-// Root bookkeeping for one searched move: effort, averaged scores, its PV,
-// and the best move published to Enyo's ID loop.
 template <Color Us, NodeType node_type>
 PHASE void update_root_move(Node<Us, node_type> & n, Move move, int value, uint64_t node_count)
 {
@@ -2184,7 +2159,7 @@ PHASE void update_root_move(Node<Us, node_type> & n, Move move, int value, uint6
         rm.score = -Value::infinite;
 }
 
-// Best value, best move, alpha and the searched lists; true on a beta cutoff.
+// True on a beta cutoff.
 template <Color Us, NodeType node_type>
 PHASE bool record_move(Node<Us, node_type> & n, const MoveStep & m, int value)
 {
@@ -2221,7 +2196,6 @@ PHASE bool record_move(Node<Us, node_type> & n, const MoveStep & m, int value)
     return false;
 }
 
-// Mate and stalemate, history updates, the TT store and correction history.
 template <Color Us, NodeType node_type>
 PHASE int finish_node(Node<Us, node_type> & n)
 {
@@ -2405,8 +2379,6 @@ int score_after(Worker & w, Move move)
 }
 
 // ------------------------------------------------ one ID iteration (root) --
-// search_position keeps the loop over depths, time management, output and
-// bestmove; this is one depth with its aspiration windows.
 template <Color Us>
 int iteration(Worker & w, int depth)
 {
@@ -2417,7 +2389,6 @@ int iteration(Worker & w, int depth)
 
     Stack * ss = st.stack + 7;
     if (depth == 1) {
-        // New `go`: root moves, stack, per-go history scaling.
         st.root_moves.clear();
         const Movelist & roots = w.si.has_searchmoves ? w.si.searchmoves : w.root_moves;
         Movelist sorted = roots;
@@ -2486,7 +2457,6 @@ int iteration(Worker & w, int depth)
         delta += 47 * delta / 128;
     }
 
-    // Publish the iteration's best line to Enyo's ID loop.
     const auto & best = st.root_moves[0];
     if (!thread::pool.stop.load(std::memory_order_relaxed)) {
         w.bestmove = best.pv[0];

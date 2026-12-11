@@ -48,8 +48,6 @@ struct SearchInfo {
     // The budget before node-fraction rescaling; -1 when there is no clock to
     // rescale against.
     std::chrono::milliseconds soft_time_budget{-1};
-    // Sudden death with increment: stockfish_allocation sets the budget and
-    // the iteration loop's stop rule decides when to stop within it.
     bool stockfish_time = false;
     std::chrono::milliseconds elapsed_time{};
     int depth = MAX_PLY;
@@ -68,7 +66,6 @@ struct SearchInfo {
 };
 
 
-// What the time control carries from one search of a game to the next.
 struct TimeHistory {
     int best_previous_score = Value::infinite;
     int best_previous_average = Value::infinite;

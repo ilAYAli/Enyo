@@ -489,7 +489,6 @@ void add_wrapped(int16_t & destination, int value) {
 #define NO_ROW_UNROLL
 #endif
 
-// The accumulator update's vector ops, one register tile at a time.
 namespace simd {
 #if defined(__AVX512BW__)
 using Vec = __m512i;

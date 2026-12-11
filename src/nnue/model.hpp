@@ -66,13 +66,11 @@ using WideLayerStack = BasicLayerStack<64>;
 using LayerStack1280 = BasicLayerStack<32, hidden_size_1280>;
 using WideLayerStack1280 = BasicLayerStack<64, hidden_size_1280>;
 
-// Stores fc0 weights given as [output][input] rows in the order affine_fc0
-// reads them. Instantiated for the four layer stacks above.
+// Instantiated for the four layer stacks above.
 template <size_t Fc0Out, size_t Hidden>
 void set_fc0_weights(
     BasicLayerStack<Fc0Out, Hidden> & layer, std::span<const int8_t, Fc0Out * Hidden> rows);
 
-// What picks the layer stack and the PSQT bucket of a position.
 enum class BucketScheme : uint8_t {
     // (pieces - 1) / 4, kings and pawns counted: every .nnue net,
     // Enyo bucket_scheme 0.
@@ -86,10 +84,8 @@ enum class BucketScheme : uint8_t {
 
 size_t layer_stack_bucket(BucketScheme scheme, const enyo::Board & board);
 
-// One node's accumulator changes for one feature family.
 using FeatureDeltaList = full_threats::IncrementalDelta;
 
-// The piece-square features of the HalfKA rows.
 enum class KingInputs : uint8_t {
     halfkav2_hm,   // HalfKAv2_hm: every .nnue, Enyo input_set 0
     enyo_halfka,   // Enyo HalfKA 32 king buckets x 12 planes: input_set 1
@@ -108,8 +104,7 @@ public:
     }
 
     LoadResult load(const char * path);
-    // The weights of an Enyo net, laid out as `layout` says; defined with the
-    // rest of the format in nnue/enyo/enyo_nn_loader.cpp.
+    // Defined with the rest of the format in nnue/enyo/enyo_nn_loader.cpp.
     LoadResult load_enyo_payload(const NetLayout & layout, std::span<const unsigned char> weights);
 
     KingInputs king_inputs() const { return king_inputs_; }

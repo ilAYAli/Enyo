@@ -16,7 +16,6 @@ namespace nnue {
 class Model;
 
 LoadResult load_network(const char * path);
-// Makes `model` the active evaluator; native nets load through this too.
 void activate(std::unique_ptr<Model> model);
 bool enabled();
 bool uses_pawn_pairs();

@@ -510,12 +510,7 @@ TEST(fen, round_trips_fullmove_counter) {
     EXPECT_EQ(b.fen(), "1r3rk1/p1q1pp1p/1np1b1p1/2Q5/8/1PNB1P2/P1P3PP/2KR3R b - - 0 17");
 }
 
-// get_fen computes the fullmove counter as full_moves + histply/2, which is
-// only correct when the starting FEN was white-to-move. After parsing a
-// black-to-move FEN, black's first reply (histply=1) already completes a
-// full move and must tick the counter — histply/2 is still 0 and the FEN
-// emits the wrong number, which poisons any downstream consumer that
-// trusts the FEN (GUI display, PGN export, external reference engines).
+// From a black-to-move FEN, black's first move completes a full move.
 TEST(fen, fullmove_counter_advances_correctly_from_black_to_move_start) {
     // White-to-move baseline: counter ticks after each black move (even ply).
     {
@@ -539,16 +534,8 @@ TEST(fen, fullmove_counter_advances_correctly_from_black_to_move_start) {
     }
 }
 
-// get_fen() emits `b.half_moves + b.gamestate.half_moves`, treating
-// b.half_moves as a delta from the FEN-parsed base. When a reset event
-// (capture, pawn move, en-passant, promotion) zeroed b.half_moves but
-// left b.gamestate.half_moves at the parsed base, the emitted FEN still
-// showed the stale base instead of 0. Syzygy rule50 (which reads the
-// same sum via board2pos) then fed tablebase probing an inflated counter and its
-// WDL wrapper rejected legal probes under "nonzero rule50."
-//
-// Fix: reset_halfmove_clock() clears both fields together; Undo captures
-// gamestate before apply mutates it, so revert rolls both back.
+// A zeroing move must clear the FEN-parsed clock base too: Syzygy reads the
+// sum and refused probes with a stale base.
 TEST(fen, halfmove_clock_resets_to_zero_with_nonzero_fen_base) {
     struct Case {
         const char * fen;
@@ -637,15 +624,6 @@ TEST(movegen, lichess_fjmp5yck_endgame_sequence_preserves_position) {
     EXPECT_EQ(b.hash, initial_hash);
 }
 
-// Castling bugs caught before this was deployed:
-//   1. white O-O incorrectly SET white_ooo (copy-paste of "false" -> "true")
-//   2. black O-O-O XOR'd the wrong zobrist indices (2/3 swapped)
-//   3. opposite-side rights XOR'd unconditionally, injecting phantom bits
-//      into the hash whenever the bit was already cleared
-// Each assertion compares the incrementally-maintained hash against
-// zobrist::generate_hash (which rebuilds the hash from the current state),
-// and verifies the castling bits are correct in gamestate. Apply/revert
-// is also checked to round-trip both state and hash.
 TEST(movegen, castle_updates_rights_and_hash_white_kingside) {
     Board b{"r3k2r/pppq1ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPPQ1PPP/R3K2R w KQkq - 0 1"};
     const auto before_hash = b.hash;
@@ -714,10 +692,7 @@ TEST(movegen, castle_updates_rights_and_hash_black_queenside) {
     EXPECT_EQ(b.fen(), before_fen);
 }
 
-// Catches unconditional XOR of opposite-side rights: if the "other" castle bit
-// is already cleared when we castle, XOR'ing its zobrist key injects a phantom
-// bit into the hash. All four FENs start with only the *castling* side's
-// rights, so the only correct hash delta is the one for the side that moved.
+// A cleared opposite-side right must not be XOR'd into the hash.
 TEST(movegen, castle_does_not_touch_cleared_opposite_side_rights) {
     struct Case {
         const char * fen;
@@ -759,12 +734,7 @@ TEST(movegen, castle_does_not_touch_cleared_opposite_side_rights) {
     }
 }
 
-// When a rook is captured on its home square, the corresponding side's
-// castling right must be cleared in both state and hash. apply_move_generic's
-// switch keys on src_piece (the capturer), so historically only a rook
-// *moving* from its home cleared the right — the capture path never did.
-// Same reachable position via "rook captured" vs "rook moved and returned"
-// then produces different 64-bit hashes: TT fragmentation.
+// Otherwise the same position hashes differently by how the rook left.
 TEST(movegen, captured_home_rook_clears_castling_rights) {
     struct Case {
         const char * fen;
@@ -806,10 +776,7 @@ TEST(movegen, captured_home_rook_clears_castling_rights) {
     }
 }
 
-// Promotion-capture variant of the above. Promotion captures flow through
-// apply_promotion/revert_promotion, not apply_move_generic, so they need
-// their own path for clearing the captured home rook's castling right.
-// Same TT-fragmentation hazard as captured_home_rook_clears_castling_rights.
+// Promotion captures take their own path (apply_promotion).
 TEST(movegen, promotion_capture_home_rook_clears_castling_rights) {
     struct Case {
         const char * fen;
@@ -853,15 +820,8 @@ TEST(movegen, promotion_capture_home_rook_clears_castling_rights) {
     }
 }
 
-// Pawn double-push probes the two diagonal neighbours on the landing rank
-// for an enemy pawn that would make en-passant possible. The neighbour
-// lookup used (1ULL << (dst+1)) | (1ULL << (dst-1)) without masking to the
-// landing rank, so a-file and h-file double-pushes wrapped onto the
-// adjacent rank: e.g. white a2a4 (dst=a4=bit31) set dst+1=32=h5, and a
-// black pawn sitting on h5 was then read as a "b4 neighbour" that armed
-// en-passant. Result: bogus ep square in the post-move state, wrong FEN,
-// and a poisoned zobrist (the ep term gets XOR'd in). Legal moves generated
-// from the poisoned state can include an illegal en-passant capture.
+// Edge-file double pushes must not see a pawn on the adjacent rank as a
+// neighbour (a bogus ep square).
 TEST(movegen, double_push_does_not_wrap_ep_to_opposite_file) {
     struct Case {
         const char * fen;
@@ -903,13 +863,7 @@ TEST(movegen, double_push_does_not_wrap_ep_to_opposite_file) {
     }
 }
 
-// Castling is neither a capture nor a pawn move, so per FIDE the 50-move
-// halfmove clock must *increment* across a castle, not reset. apply_move
-// historically zeroed b.half_moves in the castle branch, which (a) emits a
-// wrong FEN, (b) mis-counts the 50-move rule, and (c) truncates the
-// is_repetition() lookback window — which uses b.half_moves as the scan
-// depth into history — allowing repetitions that straddle a castle to go
-// undetected.
+// Castling does not reset the clock; a reset also hid repetitions across it.
 TEST(movegen, castle_does_not_reset_halfmove_clock) {
     struct Case {
         const char * fen;
@@ -2690,10 +2644,7 @@ TEST(native_net, refresh_cache_matches_uncached_evaluation) {
 
 } // anon ns
 
-// Syzygy probing expects bitboards in A1=0 layout: a1=bit0, h1=bit7, a8=bit56.
-// Enyo internally uses H1=0. board2pos() applies bbconv()/sqconv() to bridge
-// the two. These tests pin down that conversion against hand-computed
-// expected values for a handful of asymmetry-sensitive positions.
+// Syzygy uses a1 = bit 0, Enyo h1 = bit 0.
 TEST(syzygy_bbconv, startpos_bitboards) {
     Board b{"startpos"};
     auto p = syzygy::board2pos(b);
@@ -3521,18 +3472,8 @@ TEST(syzygy_root, game_tb_positions_filter_to_best_wdl) {
 }
 
 // --- AccumulatorCache pieces_hash regression ---------------------------------
-// The original pieces_hash used `pt << (sq + color*6)`, which collides on
-// pawn(=1)@N and knight(=2)@(N-1) — each contributes 2^N, their XORs cancel
-// to zero. A board carrying such a pawn+knight pair therefore hashed
-// identically to a board with those squares empty. With identical king
-// squares (the cache's primary key) the stale-accumulator path was live.
-//
-// `compute_pieces_hash` is file-static, so we test the invariant that
-// refresh_with_cache must uphold: two positions with DIFFERENT piece
-// placements must produce DIFFERENT evals after refresh_with_cache, even
-// when their old-hash contributions happen to cancel. If the cache returns
-// a stale accumulator from the first position, the second position's eval
-// will match the first.
+// The old pieces hash cancelled a pawn on N against a knight on N - 1, so
+// the refresh cache returned a stale accumulator.
 int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     // Mirror the engine's embedded-default startup.
