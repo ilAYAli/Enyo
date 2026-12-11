@@ -23,7 +23,7 @@ The default evaluator is Enyo's own NNUE.
 It is trained from scratch; training uses self-play/generated positions and
 binpack datasets.
 
-Sister project: [Enyo NNUE](https://github.com/ilAYAli/nnue).
+Nets are trained with [Enyo NNUE](https://github.com/ilAYAli/nnue).
 
 ## Board Representation
 
