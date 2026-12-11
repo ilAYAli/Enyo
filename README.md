@@ -8,13 +8,18 @@
   </em>
   <br>
   Watch Enyo play live on <a href="https://lichess.org/@/EnyoBot/tv">Lichess</a>.
+  <br>
+  by Petter Wahlman
+  <br><br>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-3d5a80?style=flat-square&labelColor=2b2b2b" alt="license GPLv3"></a>
+  <img src="https://img.shields.io/badge/language-C%2B%2B-3d5a80?style=flat-square&labelColor=2b2b2b&logo=cplusplus&logoColor=white" alt="language C++">
+  <img src="https://img.shields.io/badge/protocol-UCI-3d5a80?style=flat-square&labelColor=2b2b2b" alt="protocol UCI">
+  <img src="https://img.shields.io/badge/evaluation-NNUE-b8862b?style=flat-square&labelColor=2b2b2b" alt="evaluation NNUE">
 </p>
 
 # Enyo
 
-Enyo is a UCI chess engine with its own NNUE evaluation.
-
-It has been in development since 2021.
+Enyo is a UCI chess engine with its own NNUE evaluation, in development since 2021.
 
 ## Evaluation
 
@@ -34,22 +39,11 @@ A1-indexed layout used by many chess libraries and tablebase APIs, so Enyo
 converts square and bitboard layouts at external boundaries such as Syzygy and
 Pyrrhic probing, NNUE export/import, FEN, PGN, and UCI handling.
 
-```text
-H1 indexed: white king = 3, black king = 59
-
-        A  B  C  D  E  F  G  H
-      +------------------------+
-8  63 | R  N  B  Q  K  B  N  R | 56
-7  55 | P  P  P  P  P  P  P  P | 48
-6  47 | -  -  -  -  -  -  -  - | 40
-5  39 | -  -  -  -  -  -  -  - | 32
-4  31 | -  -  -  -  -  -  -  - | 24
-3  23 | -  -  -  -  -  -  -  - | 16
-2  15 | p  p  p  p  p  p  p  p |  8
-1   7 | r  n  b  q  k  b  n  r |  0
-      +------------------------+
-        7  6  5  4  3  2  1  0
-```
+<p align="center">
+  <img src="docs/layout.png" alt="Square indices from h1" width="480">
+  <br>
+  H1 indexed: white king = 3, black king = 59
+</p>
 
 ## Features
 
