@@ -39,14 +39,14 @@ se_triple_pv,           135,     0,    288,    8,   0.03
 se_triple_quiet,         90,     0,    240,    5,   0.03
 lmr_ttpv,              3010,     0,   6000,  181,   0.03
 lmr_ttpv_pv,           1006,     0,   3000,   60,   0.03
-lmr_base,               730,     0,   2000,   42,   0.03
+lmr_base,               783,     0,   2000,   42,   0.03
 lmr_move_count,          67,     0,    200,    4,   0.03
-lmr_cut,               4067,     0,   8000,  242,   0.03
+lmr_cut,               3343,     0,   8000,  242,   0.03
 lmr_cut_no_tt,          928,     0,   3000,   56,   0.03
 lmr_tt_capture,        1072,     0,   3000,   65,   0.03
 lmr_cutoff,             264,     0,   1500,   16,   0.03
 lmr_cutoff_cnt,        1104,     0,   3000,   66,   0.03
 lmr_all_node,          1139,     0,   3000,   68,   0.03
 lmr_tt_move,           2182,     0,   5000,  131,   0.03
-lmr_stat_div,           430,   100,   1000,   26,   0.03
+lmr_stat_div,           426,   100,   1000,   26,   0.03
 lmr_deeper_margin,       25,     0,     96,    1,   0.03
