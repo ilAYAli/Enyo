@@ -107,11 +107,6 @@ Example UCI override:
 setoption name nnue_file value ~/assets/nets/nn-0ee0657fb25e.nnue
 ```
 
-## Development
-
-See [README_dev.md](README_dev.md) for benchmarks, SPSA tuning, SPRT
-validation, and development utilities.
-
 ## Acknowledgments
 
 Thanks to the many open-source chess engines, and the people behind them,
