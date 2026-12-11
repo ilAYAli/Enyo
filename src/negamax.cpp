@@ -1930,62 +1930,76 @@ PHASE MoveStep begin_move(Node<Us, node_type> & n, Move move)
     return m;
 }
 
+// Futility pruning stops at these reduced depths: deeper, the static eval
+// says too little about the move.
+constexpr int capture_futility_depth = 8;
+constexpr int quiet_futility_depth = 12;
+
+template <Color Us, NodeType node_type>
+PHASE bool prune_capture(Node<Us, node_type> & n, const MoveStep & m, int lmr_depth)
+{
+    const Move move = m.move;
+    const PieceType captured_piece = victim(move);
+    const int capt_hist = n.hv.capt(move, captured_piece);
+
+    if (!m.gives_check && lmr_depth < capture_futility_depth) {
+        const int futility_value = n.ss->static_eval + params::fut_cap_base + params::fut_cap_mult * lmr_depth
+                                 + PieceValueE[captured_piece] + params::fut_cap_hist * capt_hist / 1024;
+        if (futility_value <= n.alpha)
+            return true;
+    }
+
+    const int margin = params::see_cap_mult * n.depth + capt_hist * params::see_cap_hist / 1024;
+    return (n.alpha >= Value::draw || n.us_non_pawn_material != PieceValueE[move.src_piece()])
+        && !see_ge<Us>(n.b, n.ni, move, -margin);
+}
+
+template <Color Us, NodeType node_type>
+PHASE bool prune_quiet(Node<Us, node_type> & n, const MoveStep & m, int lmr_depth)
+{
+    Stack * ss = n.ss;
+    const Move move = m.move;
+    const int depth = n.depth;
+
+    int history = n.hv.cont(0, move) + n.hv.cont(1, move) + n.hv.pawn(move);
+    if (history < -params::hist_prune * depth)
+        return true;
+
+    history += params::hist_main_mult * n.hv.main(move) / 32;
+    const int d_index = std::min(depth, static_cast<int>(lmr_divisor.size())) - 1;
+    lmr_depth += history / lmr_divisor[static_cast<size_t>(d_index)];
+
+    const int futility_value =
+        ss->static_eval + params::fut_mult * lmr_depth + params::fut_above_alpha * (ss->static_eval > n.alpha) + params::fut_base;
+    if (!ss->in_check && lmr_depth < quiet_futility_depth && futility_value <= n.alpha) {
+        if (n.best_value <= futility_value && !is_decisive(n.best_value) && !is_win(futility_value))
+            n.best_value = futility_value;
+        return true;
+    }
+
+    lmr_depth = std::max(lmr_depth, 0);
+    return !see_ge<Us>(n.b, n.ni, move, -params::see_quiet_mult * lmr_depth * lmr_depth);
+}
+
 // True skips the move.
 template <Color Us, NodeType node_type>
 PHASE bool prune_move(Node<Us, node_type> & n, MovePicker<Us> & mp, const MoveStep & m)
 {
     constexpr bool pv_node = node_type != NodeType::NonPV;
-    Stack * ss = n.ss;
-    const Move move = m.move;
     const int depth = n.depth;
 
     if (!n.us_non_pawn_material || is_loss(n.best_value))
         return false;
 
-    if (n.move_count >= (3 + depth * depth) / (2 - n.improving))
+    const int quiet_move_limit = (3 + depth * depth) / (2 - n.improving);
+    if (n.move_count >= quiet_move_limit)
         mp.skip_quiet_moves();
 
-    int lmr_depth = m.new_depth - m.r / 1024;
-
-    if (m.capture || m.gives_check) {
-        const PieceType captured_piece = victim(move);
-        const int capt_hist = n.hv.capt(move, captured_piece);
-
-        if (!m.gives_check && lmr_depth < 8) {
-            const int futility_value = ss->static_eval
-                + params::fut_cap_base + params::fut_cap_mult * lmr_depth + PieceValueE[captured_piece] + params::fut_cap_hist * capt_hist / 1024;
-            if (futility_value <= n.alpha)
-                return true;
-        }
-
-        const int margin = params::see_cap_mult * depth + capt_hist * params::see_cap_hist / 1024;
-        if ((n.alpha >= Value::draw || n.us_non_pawn_material != PieceValueE[move.src_piece()])
-            && !see_ge<Us>(n.b, n.ni, move, -margin))
-            return true;
-    } else if (!ss->follow_pv || !pv_node) {
-        const int d_index = std::min(depth, static_cast<int>(lmr_divisor.size())) - 1;
-        int history = n.hv.cont(0, move) + n.hv.cont(1, move) + n.hv.pawn(move);
-
-        if (history < -params::hist_prune * depth)
-            return true;
-
-        history += params::hist_main_mult * n.hv.main(move) / 32;
-        lmr_depth += history / lmr_divisor[static_cast<size_t>(d_index)];
-
-        const int futility_value =
-            ss->static_eval + params::fut_mult * lmr_depth + params::fut_above_alpha * (ss->static_eval > n.alpha) + params::fut_base;
-
-        if (!ss->in_check && lmr_depth < 12 && futility_value <= n.alpha) {
-            if (n.best_value <= futility_value && !is_decisive(n.best_value) && !is_win(futility_value))
-                n.best_value = futility_value;
-            return true;
-        }
-
-        lmr_depth = std::max(lmr_depth, 0);
-
-        if (!see_ge<Us>(n.b, n.ni, move, -params::see_quiet_mult * lmr_depth * lmr_depth))
-            return true;
-    }
+    const int lmr_depth = m.new_depth - m.r / 1024;
+    if (m.capture || m.gives_check)
+        return prune_capture(n, m, lmr_depth);
+    if (!n.ss->follow_pv || !pv_node)
+        return prune_quiet(n, m, lmr_depth);
     return false;
 }
 
