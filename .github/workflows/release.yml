@@ -1,0 +1,176 @@
+name: release
+
+# One binary per OS and instruction-set level. Each must reproduce the bench
+# node count of the last commit subject that records one; a build that
+# cannot run on the runner's CPU is skipped, not failed.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # LLVM 22 miscompiled the NNUE accumulator refresh: stay on 21.
+  LLVM_VERSION: 21
+  LLVM_MINGW: llvm-mingw-20251216-ucrt-ubuntu-22.04-x86_64
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows, arch: x86-64-v2,     runner: ubuntu-24.04 }
+          - { os: windows, arch: avx2,          runner: ubuntu-24.04 }
+          - { os: windows, arch: avx2-vnni,     runner: ubuntu-24.04 }
+          - { os: windows, arch: avx512,        runner: ubuntu-24.04 }
+          - { os: windows, arch: avx512-vnni,   runner: ubuntu-24.04 }
+          - { os: linux,   arch: x86-64-v2,     runner: ubuntu-24.04 }
+          - { os: linux,   arch: avx2,          runner: ubuntu-24.04 }
+          - { os: linux,   arch: avx2-vnni,     runner: ubuntu-24.04 }
+          - { os: linux,   arch: avx512,        runner: ubuntu-24.04 }
+          - { os: linux,   arch: avx512-vnni,   runner: ubuntu-24.04 }
+          - { os: linux,   arch: armv8,         runner: ubuntu-24.04-arm }
+          - { os: linux,   arch: armv8-dotprod, runner: ubuntu-24.04-arm }
+          - { os: macos,   arch: apple-m1,      runner: macos-26 }
+    runs-on: ${{ matrix.runner }}
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          case ${{ matrix.os }} in
+          linux)
+            wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s $LLVM_VERSION
+            sudo apt-get install -y g++-14
+            echo "CC=clang-$LLVM_VERSION" >> $GITHUB_ENV
+            echo "CXX=clang++-$LLVM_VERSION" >> $GITHUB_ENV
+            echo "CMAKE_ARGS=-DENYO_STATIC=ON -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-$LLVM_VERSION" >> $GITHUB_ENV ;;
+          windows)
+            curl -sL https://github.com/mstorsjo/llvm-mingw/releases/download/20251216/$LLVM_MINGW.tar.xz \
+              | tar xJ -C "$RUNNER_TEMP"
+            echo "ENYO_MINGW_ROOT=$RUNNER_TEMP/$LLVM_MINGW" >> $GITHUB_ENV
+            echo "CMAKE_ARGS=-DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake" >> $GITHUB_ENV ;;
+          macos)
+            # Apple's libc++ headers, not Homebrew's: these match the system
+            # libc++ the binary links, so it runs on macOS 14 and later.
+            # Linking Homebrew's libc++ statically aborted at startup.
+            brew install llvm@21
+            llvm=$(brew --prefix llvm@21)
+            sdk=$(xcrun --show-sdk-path)
+            echo "CXXFLAGS=-nostdinc++ -isystem $sdk/usr/include/c++/v1" >> $GITHUB_ENV
+            echo "LLVM_PROFDATA=$llvm/bin/llvm-profdata" >> $GITHUB_ENV
+            echo "PGO=1" >> $GITHUB_ENV
+            echo "CMAKE_ARGS=-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_OSX_SYSROOT=$sdk -DCMAKE_C_COMPILER=$llvm/bin/clang -DCMAKE_CXX_COMPILER=$llvm/bin/clang++ -DCMAKE_AR=$llvm/bin/llvm-ar -DCMAKE_RANLIB=$llvm/bin/llvm-ranlib" >> $GITHUB_ENV ;;
+          esac
+
+      # PGO trains on bench: it gains 2-9% on macOS, while on Linux the plain
+      # build was faster on 5 of 6 hosts.
+      - name: Build
+        run: |
+          configure() {
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
+              -DENYO_ARCH=${{ matrix.arch }} $CMAKE_ARGS "$@"
+            cmake --build build -j4 --target enyo
+          }
+          if [ "${PGO:-}" = 1 ]; then
+            configure -DENYO_PGO=generate
+            LLVM_PROFILE_FILE="$PWD/build/pgo-data/enyo-%p.profraw" build/enyo bench
+            $LLVM_PROFDATA merge -output=build/pgo-data/enyo.profdata build/pgo-data/*.profraw
+            configure -DENYO_PGO=use
+          else
+            configure
+          fi
+
+      - name: Package
+        run: |
+          version=${{ github.event.release.tag_name }}
+          [ -n "$version" ] || version=$(git rev-parse --short HEAD)
+          name=enyo-$version-${{ matrix.os }}-${{ matrix.arch }}
+          mkdir -p dist/$name
+          cp LICENSE dist/$name/
+          if [ ${{ matrix.os }} = windows ]; then
+            cp build/enyo.exe dist/$name/$name.exe
+            (cd dist && zip -qr $name.zip $name)
+          else
+            cp build/enyo dist/$name/$name
+            tar -C dist -czf dist/$name.tar.gz $name
+          fi
+          git log --format=%s | grep -m1 -oE 'bench [0-9]+$' | cut -d' ' -f2 > dist/expected-bench
+
+      - name: Bench
+        if: matrix.os != 'windows'
+        run: |
+          expected=$(cat dist/expected-bench)
+          set +e
+          out=$(build/enyo bench 2>&1); rc=$?
+          set -e
+          if [ $rc -eq 132 ]; then
+            echo "::notice::${{ matrix.arch }} does not run on this runner's CPU; bench skipped"
+            exit 0
+          fi
+          nodes=$(echo "$out" | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+          echo "bench $nodes, expected $expected"
+          [ "$nodes" = "$expected" ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/expected-bench
+
+  bench-windows:
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-*
+      - name: Bench
+        run: |
+          status=0
+          for zip in windows-*/*.zip; do
+            expected=$(cat "$(dirname "$zip")/expected-bench")
+            unzip -qo "$zip" -d unpacked
+            exe=$(ls unpacked/$(basename "$zip" .zip)/*.exe)
+            set +e
+            out=$("$exe" bench 2>&1); rc=$?
+            set -e
+            nodes=$(echo "$out" | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+            # 29 is STATUS_ILLEGAL_INSTRUCTION (0xC000001D) cut to 8 bits.
+            if [ $rc -eq 29 ] || [ $rc -eq 3221225501 ]; then
+              echo "::notice::$(basename "$exe") does not run on this runner's CPU; bench skipped"
+            elif [ "$nodes" = "$expected" ]; then
+              echo "$(basename "$exe"): bench $nodes"
+            else
+              echo "::error::$(basename "$exe"): bench $nodes, expected $expected"
+              status=1
+            fi
+          done
+          exit $status
+
+  publish:
+    needs: [build, bench-windows]
+    if: github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload ${{ github.event.release.tag_name }} dist/*.zip dist/*.tar.gz \
+            --repo ${{ github.repository }} --clobber

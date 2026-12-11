@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.16)
 # for identical node counts (see the note below). Must be decided
 # before project(), and only when the caller has not chosen a compiler, so
 # CXX=g++ and -DCMAKE_CXX_COMPILER= keep working.
-if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux"
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_TOOLCHAIN_FILE
    AND NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
     find_program(ENYO_CLANGXX clang++)
     find_program(ENYO_CLANGC  clang)
@@ -93,6 +93,41 @@ if(NOT DEFINED ENYO_LTO_FLAG)
     endif()
 endif()
 
+# ENYO_ARCH picks the instruction set. native suits a build for this machine;
+# the named levels are for binaries handed to others, one per SIMD path the
+# NNUE code has (AVX-512 BW, AVX2, each with or without VNNI, and the plain
+# fallback; NEON with or without dot product). BMI2 needs no level of its
+# own: no code uses PEXT.
+set(ENYO_ARCH "native" CACHE STRING
+    "Target CPU: native, x86-64-v2, avx2, avx2-vnni, avx512, avx512-vnni, armv8, armv8-dotprod, apple-m1")
+set_property(CACHE ENYO_ARCH PROPERTY STRINGS
+    native x86-64-v2 avx2 avx2-vnni avx512 avx512-vnni armv8 armv8-dotprod apple-m1)
+if(ENYO_ARCH STREQUAL "native")
+    set(ENYO_ARCH_FLAGS "-march=native -mtune=native")
+elseif(ENYO_ARCH STREQUAL "x86-64-v2")
+    set(ENYO_ARCH_FLAGS "-march=x86-64-v2 -mtune=generic")
+elseif(ENYO_ARCH STREQUAL "avx2")
+    set(ENYO_ARCH_FLAGS "-march=x86-64-v3 -mtune=generic")
+elseif(ENYO_ARCH STREQUAL "avx2-vnni")
+    set(ENYO_ARCH_FLAGS "-march=x86-64-v3 -mavxvnni -mtune=generic")
+elseif(ENYO_ARCH STREQUAL "avx512")
+    set(ENYO_ARCH_FLAGS "-march=x86-64-v4 -mtune=generic")
+elseif(ENYO_ARCH STREQUAL "avx512-vnni")
+    set(ENYO_ARCH_FLAGS "-march=x86-64-v4 -mavx512vnni -mtune=generic")
+elseif(ENYO_ARCH STREQUAL "armv8")
+    set(ENYO_ARCH_FLAGS "-march=armv8-a")
+elseif(ENYO_ARCH STREQUAL "armv8-dotprod")
+    set(ENYO_ARCH_FLAGS "-march=armv8.2-a+dotprod")
+elseif(ENYO_ARCH STREQUAL "apple-m1")
+    set(ENYO_ARCH_FLAGS "-mcpu=apple-m1")
+else()
+    message(FATAL_ERROR "unknown ENYO_ARCH '${ENYO_ARCH}'")
+endif()
+message(STATUS "Arch: ${ENYO_ARCH} (${ENYO_ARCH_FLAGS})")
+
+# A static Linux binary runs on any distribution, whatever its glibc.
+option(ENYO_STATIC "Link the Linux executables statically" OFF)
+
 # Release builds keep IEEE float semantics. -ffast-math lets clang reassociate
 # the float NNUE eval differently from GCC, which shifts eval enough to diverge
 # the search: bench node counts stop matching from depth 16. Identical node
@@ -101,12 +136,17 @@ endif()
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(CMAKE_CXX_FLAGS_RELEASE "-DNDEBUG" CACHE STRING "Release flags" FORCE)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -march=native -mtune=native ${ENYO_LTO_FLAG} -fno-pie")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 ${ENYO_ARCH_FLAGS} ${ENYO_LTO_FLAG} -fno-pie")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -no-pie")
+        if(ENYO_STATIC)
+            set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static -s")
+        endif()
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g -march=native -mtune=native ${ENYO_LTO_FLAG}")
+        # Static, so the exe runs without the MinGW runtime DLLs beside it.
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 ${ENYO_ARCH_FLAGS} ${ENYO_LTO_FLAG}")
+        set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static -s")
     else()
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g -march=native -mtune=native ${ENYO_LTO_FLAG}")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O3 -g ${ENYO_ARCH_FLAGS} ${ENYO_LTO_FLAG}")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -mdynamic-no-pic")
