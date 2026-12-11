@@ -59,8 +59,9 @@ H1 indexed: white king = 3, black king = 59
   table support.
 - Selective search with razoring, null-move pruning, ProbCut, futility pruning,
   late-move pruning and reductions, singular extensions, and SEE.
-- Move ordering using transposition-table moves, tactical ordering, killer
-  moves, countermoves, history, and continuation history.
+- Move ordering in stages: TT move, captures by SEE and capture history, then
+  quiets by main, pawn, low-ply and continuation histories; static-eval
+  correction histories.
 - Syzygy WDL/DTZ probing through Pyrrhic when tablebases are enabled.
 - Native NNUE evaluation (HalfKAv2_hm + FullThreats inputs, layer stacks);
   Stockfish NNUE files can be loaded instead.
@@ -105,19 +106,6 @@ Example UCI override:
 ```text
 setoption name nnue_file value ~/assets/nets/nn-0ee0657fb25e.nnue
 ```
-
-
-## Search
-
-Enyo uses iterative deepening with aspiration windows and quiescence search for
-tactical positions. Selective techniques focus effort on promising lines while
-preserving tactical accuracy.
-
-Move ordering combines transposition-table and tactical information with killer,
-countermove, history, and continuation-history heuristics. The search handles
-repetition and fifty-move draws, adjusts time usage when the root result is
-unstable, and can use Syzygy tablebases when available.
-
 
 ## Development
 
