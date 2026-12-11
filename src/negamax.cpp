@@ -2487,7 +2487,7 @@ int iteration(Worker & w, int depth)
         } else
             break;
 
-        delta += 47 * delta / 128;
+        delta += std::max<int64_t>(1, 47 * delta / 128);
     }
 
     const auto & best = st.root_moves[0];
