@@ -865,13 +865,7 @@ bool in_legal_list(Board & b, Move m)
 }
 
 // ------------------------------------------------------------ MovePicker --
-// Moves come in bands, each generated only when the band before it runs out:
-// the TT move, captures that hold their material, quiets the history rates
-// well, captures that lose material, then the remaining quiets. Within a band
-// the best remaining move is found by a scan, so a cutoff on the first moves
-// leaves the rest unordered. The last quiets are taken as generated: by then
-// move-count pruning drops most of them, and ordering them costs more than it
-// finds.
+// Late quiets stay unsorted: move-count pruning drops most of them.
 // Move buffers come from a LIFO arena in SearchState (search frames stay small:
 // Enyo's search threads run on the default 512 KB stack).
 template <Color Us>
@@ -902,8 +896,6 @@ class MovePicker {
         evasions, qsearch_captures, probcut, done
     };
 
-    // Quiets the history rates at or below this are tried after the losing
-    // captures.
     static constexpr int late_quiet_score = -14000;
 
 public:
@@ -988,7 +980,7 @@ public:
                         if (m && m->score > late_quiet_score)
                             return m->move;
                         if (m)
-                            --next;  // a late quiet: leave it for its band
+                            --next;
                     }
                     band = Band::losing_captures;
                     late_next = next;
@@ -1047,8 +1039,7 @@ private:
         st.arena_top += MAX_MOVES;
     }
 
-    // Appends the generated moves at `end`, without the TT move (it is either
-    // returned first or not legal here); true if the generator produced it.
+    // Drops the TT move (tried first or illegal); true if generated.
     bool generate(bool captures_only, MoveGeneration kind)
     {
         int count = 0;
@@ -1076,7 +1067,6 @@ private:
         return sink.found;
     }
 
-    // Swaps the best move of [next, limit) to `next` and steps past it.
     ScoredMove * take_best(ScoredMove * limit)
     {
         if (next >= limit)
@@ -1122,7 +1112,6 @@ private:
         return q;
     }
 
-    // The moves of the last generate() call: captures and queen promotions.
     void score_captures()
     {
         for (ScoredMove * p = scored_begin; p < end; ++p) {
@@ -1131,7 +1120,6 @@ private:
         }
     }
 
-    // The moves of the last generate() call: quiets and underpromotions.
     void score_quiets()
     {
         const QuietTerms q = quiet_terms();
