@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Creates the engine release of main, named by its commit hash as the engine
 # names itself; publishing it runs the workflow that builds, checks and
-# attaches the binaries. Run from a clean main on a host where gh is logged in.
+# attaches the binaries. When they are attached, the Homebrew tap is pointed
+# at the macOS one. Run from a clean main on a host where gh is logged in.
 #
 #   scripts/release_engine.sh [--dry-run]
 set -euo pipefail
@@ -41,9 +42,10 @@ Pick the fastest build your CPU runs:
   avx2 (Intel Haswell and later, AMD Zen 1 to 3), x86-64-v2 (older CPUs).
 - Linux ARM64: armv8-dotprod (most ARM servers, Raspberry Pi 5),
   armv8 (older, such as Raspberry Pi 4).
-- macOS: apple-m1 (every Apple Silicon Mac, macOS 14 or later). The
-  binary is not notarized: run \`xattr -d com.apple.quarantine\` on it
-  once before starting it.
+- macOS (Apple Silicon, macOS 14 or later): install with
+  \`brew install ilAYAli/enyo/enyo\`. The apple-m1 download here is not
+  notarized, so macOS blocks it; to use it anyway, run
+  \`xattr -d com.apple.quarantine\` on it before its first start.
 
 The binaries are attached a few minutes after the release is published.
 EOF
@@ -59,4 +61,7 @@ fi
 gh release create "$hash" -R "$repo" --target "$(git rev-parse HEAD)" --latest \
     --title "Enyo $hash" --notes "$notes"
 sleep 10
-gh run list -R "$repo" -w release -L 1 --json url -q '.[0].url'
+run=$(gh run list -R "$repo" -w release -e release -L 1 --json databaseId -q '.[0].databaseId')
+echo "binaries: https://github.com/$repo/actions/runs/$run"
+gh run watch "$run" -R "$repo" --exit-status >/dev/null || die "the release build failed"
+"$src/scripts/update_tap.sh" "$hash"
