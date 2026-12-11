@@ -182,8 +182,21 @@ endif()
 # ~/assets/nets/reference.nn. It must be a format-3 Enyo net ("ENYONNUE"
 # magic); catch anything else here rather than at engine startup.
 set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.nn" CACHE FILEPATH "Net embedded as the default")
+# Without a local net, the published one is fetched into the build dir.
+set(ENYO_NET_URL "https://github.com/ilAYAli/Enyo/releases/download/net-29.3.1/enyo-29.3.1.nn")
+set(ENYO_NET_SHA256 "59dd028a6d5aac93f4b0a4fe5ec9c8ec5cfe9679c1bbe481470ed34dfff00ecd")
 if(NOT EXISTS "${ENYO_EVAL_NET}")
-    message(FATAL_ERROR "no default net: ${ENYO_EVAL_NET} does not exist (set ENYO_EVAL_NET)")
+    set(ENYO_EVAL_NET "${CMAKE_BINARY_DIR}/enyo-29.3.1.nn")
+    if(NOT EXISTS "${ENYO_EVAL_NET}")
+        message(STATUS "Downloading the default net from ${ENYO_NET_URL}")
+        file(DOWNLOAD "${ENYO_NET_URL}" "${ENYO_EVAL_NET}"
+             EXPECTED_HASH SHA256=${ENYO_NET_SHA256} STATUS ENYO_NET_STATUS)
+        list(GET ENYO_NET_STATUS 0 ENYO_NET_CODE)
+        if(NOT ENYO_NET_CODE EQUAL 0)
+            file(REMOVE "${ENYO_EVAL_NET}")
+            message(FATAL_ERROR "net download failed: ${ENYO_NET_STATUS} (or set ENYO_EVAL_NET)")
+        endif()
+    endif()
 endif()
 get_filename_component(ENYO_EVAL_FILE "${ENYO_EVAL_NET}" REALPATH)
 file(READ "${ENYO_EVAL_FILE}" ENYO_EVAL_MAGIC LIMIT 8 HEX)

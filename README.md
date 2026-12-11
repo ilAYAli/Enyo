@@ -72,6 +72,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
+The net is embedded in the binary. Configure downloads the published net
+([releases](https://github.com/ilAYAli/Enyo/releases)) unless
+`-DENYO_EVAL_NET=<path>` names another Enyo net.
+
 ## Configuration
 
 Enyo can read UCI options from JSON before accepting normal UCI commands. The
