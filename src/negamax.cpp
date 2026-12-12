@@ -5,6 +5,7 @@
 
 #include "negamax.hpp"
 
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -203,8 +204,17 @@ inline int history_index(Move m)
     return r;
 }
 
-template <int D>
-inline void apply_bonus(int16_t & e, int bonus)
+class SharedEntry {
+public:
+    operator int() const { return value.load(std::memory_order_relaxed); }
+    void operator=(int16_t v) { value.store(v, std::memory_order_relaxed); }
+
+private:
+    std::atomic<int16_t> value;
+};
+
+template <int D, typename Entry>
+inline void apply_bonus(Entry & e, int bonus)
 {
     const int cb = std::clamp(bonus, -D, D);
     const int val = e;
@@ -290,9 +300,34 @@ struct RootMove {
 };
 
 struct CorrBundle {
-    int16_t pawn[2];
-    int16_t minor, non_pawn_white, non_pawn_black;
+    SharedEntry pawn[2];
+    SharedEntry minor, non_pawn_white, non_pawn_black;
+
+    void clear()
+    {
+        for (SharedEntry * e : {&pawn[0], &pawn[1], &minor, &non_pawn_white, &non_pawn_black})
+            *e = -5;
+    }
 };
+
+using CorrectionTable = std::array<std::array<CorrBundle, color_nb>, correction_history_size>;
+
+inline void clear_corrections(CorrectionTable & table)
+{
+    for (auto & sides : table)
+        for (auto & bundle : sides)
+            bundle.clear();
+}
+
+inline CorrectionTable & shared_corrections()
+{
+    static CorrectionTable & table = []() -> CorrectionTable & {
+        auto * t = new (enyo::HugePageAllocator<CorrectionTable>{}.allocate(1)) CorrectionTable;
+        clear_corrections(*t);
+        return *t;
+    }();
+    return table;
+}
 
 struct SearchState {
     std::array<std::array<int16_t, 65536>, color_nb> main_history;
@@ -300,7 +335,7 @@ struct SearchState {
     std::array<std::array<std::array<int16_t, piece_type_nb>, square_nb>, 16> capture_history;
     PieceToHistory continuation_history[2][2][16][square_nb];
     std::array<PieceToHistory, pawn_history_size> pawn_history;
-    std::array<std::array<CorrBundle, color_nb>, correction_history_size> correction_history;
+    CorrectionTable & correction_history = shared_corrections();
     CorrPieceTo continuation_correction_history[16][square_nb];
     int16_t tt_move_history;
     int reductions[MAX_MOVES];
@@ -332,7 +367,6 @@ struct SearchState {
     {
         for (auto & c : main_history) c.fill(-5);
         for (auto & a : capture_history) for (auto & b : a) b.fill(-742);
-        for (auto & a : correction_history) for (auto & b : a) b = {{-5, -5}, -5, -5, -5};
         for (auto & a : pawn_history) for (auto & b : a) b.fill(-1338);
         for (auto & a : continuation_history)
             for (auto & b : a)
@@ -2541,6 +2575,7 @@ Value score_after(Worker & worker, Move move)
 
 void clear_search_states()
 {
+    search::clear_corrections(search::shared_corrections());
     for (auto & s : search::states())
         if (s)
             s->clear();
