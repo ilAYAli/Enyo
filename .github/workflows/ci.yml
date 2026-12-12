@@ -1,8 +1,10 @@
 name: ci
 
 # Builds, runs the tests and checks the bench node count against the last
-# commit subject that records one. The private repo runs only the Linux jobs:
-# its Actions minutes are limited and macOS minutes count ten times.
+# commit subject that records one. A candidate branch whose own subject has
+# no bench yet only prints the count: it may change the bench on purpose.
+# The private repo runs only the Linux jobs: its Actions minutes are limited
+# and macOS minutes count ten times.
 on:
   push:
   pull_request:
@@ -54,9 +56,15 @@ jobs:
         run: build/test
 
       - name: Bench
+        env:
+          STRICT: ${{ github.ref_name == 'main' || github.event_name == 'pull_request' }}
         run: |
-          expected=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
           nodes=$(build/enyo bench 2>&1 | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+          if [ "$STRICT" != true ] && ! git log -1 --format=%s | grep -qE 'bench [0-9]+$'; then
+            echo "::notice::bench $nodes, not recorded in the commit subject"
+            exit 0
+          fi
+          expected=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
           echo "bench $nodes, expected $expected"
           [ "$nodes" = "$expected" ]
 
