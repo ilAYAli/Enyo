@@ -31,13 +31,11 @@ Nets are trained with [Enyo NNUE](https://github.com/ilAYAli/nnue).
 
 ## Board Representation
 
-Enyo was originally written from first principles rather than modeled after
-another engine. One early design choice remains: squares are indexed from `h1`.
+Enyo was originally written from first principles rather than modeled after another engine.
+One notable example is its board representation: squares are indexed starting from `h1`.
 
-Internally, `h1` is `0`, `g1` is `1`, and `a8` is `63`. This differs from the
-A1-indexed layout used by many chess libraries and tablebase APIs, so Enyo
-converts square and bitboard layouts at external boundaries such as Syzygy and
-Pyrrhic probing, NNUE export/import, FEN, PGN, and UCI handling.
+Internally, `h1` is 0, `g1` is 1, and `a8` is 63—a layout chosen so a 64-bit mask visually maps directly to the board layout. This differs from the `a1`-indexed layout used by most chess libraries and tablebase APIs, so Enyo converts square and bitboard layouts at external boundaries such as Syzygy and Pyrrhic probing, NNUE export/import, FEN, PGN, and UCI handling.
+
 
 <p align="center">
   <img src="docs/board.png" alt="Square indices from h1" width="640">
