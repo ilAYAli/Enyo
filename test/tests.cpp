@@ -1578,7 +1578,7 @@ TEST(nnue_model, format_probe_distinguishes_invalid_from_unknown) {
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     }
 
-    auto result = nnue::load_network(path.c_str());
+    auto result = nnue::load_network(path.string().c_str());
     EXPECT_EQ(result.status, nnue::LoadStatus::invalid);
     EXPECT_EQ(result.error, "unsupported .nnue architecture hash");
 
@@ -1587,7 +1587,7 @@ TEST(nnue_model, format_probe_distinguishes_invalid_from_unknown) {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     }
-    result = nnue::load_network(path.c_str());
+    result = nnue::load_network(path.string().c_str());
     EXPECT_EQ(result.status, nnue::LoadStatus::not_recognized);
     fs::remove(path);
 }

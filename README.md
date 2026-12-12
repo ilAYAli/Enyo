@@ -10,6 +10,7 @@
   by Petter Wahlman
   <br><br>
   <br>
+  <a href="https://github.com/ilAYAli/Enyo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ilAYAli/Enyo/ci.yml?branch=main&style=flat&labelColor=555&label=CI" alt="CI status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPLv3-3d5a80?style=flat&labelColor=555" alt="license GPLv3"></a>
   <img src="https://img.shields.io/badge/language-C%2B%2B-3d5a80?style=flat&labelColor=555&logo=cplusplus&logoColor=white" alt="language C++">
   <img src="https://img.shields.io/badge/protocol-UCI-3d5a80?style=flat&labelColor=555" alt="protocol UCI">

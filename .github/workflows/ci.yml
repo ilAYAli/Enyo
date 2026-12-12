@@ -1,0 +1,108 @@
+name: ci
+
+# Builds, runs the tests and checks the bench node count against the last
+# commit subject that records one. The private repo runs only the Linux jobs:
+# its Actions minutes are limited and macOS minutes count ten times.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # LLVM 22 miscompiled the NNUE accumulator refresh: stay on 21.
+  LLVM_VERSION: 21
+  LLVM_MINGW: llvm-mingw-20251216-ucrt-ubuntu-22.04-x86_64
+  # No tablebases or nets on the runners: those tests skip themselves.
+  CMAKE_FLAGS: -DCMAKE_BUILD_TYPE=Release
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.repository == 'ilAYAli/Enyo'
+          && '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-26"]'
+          || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request's merge commit has no bench in its subject.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            wget -qO- https://apt.llvm.org/llvm.sh | sudo bash -s $LLVM_VERSION
+            sudo apt-get install -y g++-14
+            echo "CC=clang-$LLVM_VERSION" >> $GITHUB_ENV
+            echo "CXX=clang++-$LLVM_VERSION" >> $GITHUB_ENV
+            echo "CMAKE_ARGS=-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld-$LLVM_VERSION" >> $GITHUB_ENV
+          else
+            brew install llvm@21
+            llvm=$(brew --prefix llvm@21)
+            echo "CMAKE_ARGS=-DCMAKE_C_COMPILER=$llvm/bin/clang -DCMAKE_CXX_COMPILER=$llvm/bin/clang++" >> $GITHUB_ENV
+          fi
+
+      - name: Build
+        run: |
+          cmake -B build $CMAKE_FLAGS $CMAKE_ARGS
+          cmake --build build -j4
+
+      - name: Test
+        run: build/test
+
+      - name: Bench
+        run: |
+          expected=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
+          nodes=$(build/enyo bench 2>&1 | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+          echo "bench $nodes, expected $expected"
+          [ "$nodes" = "$expected" ]
+
+  windows-build:
+    if: github.repository == 'ilAYAli/Enyo'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Build
+        run: |
+          curl -sL https://github.com/mstorsjo/llvm-mingw/releases/download/20251216/$LLVM_MINGW.tar.xz \
+            | tar xJ -C "$RUNNER_TEMP"
+          export ENYO_MINGW_ROOT=$RUNNER_TEMP/$LLVM_MINGW
+          # x86-64-v2 runs on every runner; native would target this one.
+          cmake -B build $CMAKE_FLAGS -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DENYO_ARCH=x86-64-v2
+          cmake --build build -j4
+          mkdir dist
+          cp build/enyo.exe build/test.exe dist/
+          git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$' > dist/expected-bench
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist
+
+  windows:
+    needs: windows-build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+
+      - name: Test
+        run: ./test.exe
+
+      - name: Bench
+        run: |
+          expected=$(cat expected-bench)
+          nodes=$(./enyo.exe bench 2>&1 | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+          echo "bench $nodes, expected $expected"
+          [ "$nodes" = "$expected" ]
