@@ -2253,7 +2253,7 @@ PHASE int finish_node(Node<Us, node_type> & n)
                       n.tt.move, pv_node);
         if (!pv_node)
             h.add_tt_move(best_move == n.tt.move ? params::ttmh_good : -params::ttmh_bad);
-    } else if (!n.prior_capture && n.prev_sq != 64 && (n.cut_node || pv_node)) {
+    } else if (!n.prior_capture && n.prev_sq != 64) {
         int bonus_scale = -params::prior_base;
         bonus_scale -= (ss - 1)->stat_score / 98;
         bonus_scale += std::min(params::prior_depth * depth, params::prior_depth_cap);
@@ -2267,7 +2267,7 @@ PHASE int finish_node(Node<Us, node_type> & n)
         h.add_main(Them, (ss - 1)->current_move, scaled_bonus * params::prior_main / 32768);
         if (b.pt_mb[n.prev_sq] != pawn && !is_promotion((ss - 1)->current_move))
             h.add_pawn(ppc, static_cast<square_t>(n.prev_sq), scaled_bonus * params::prior_pawn / 8192);
-    } else if (n.prior_capture && n.prev_sq != 64 && (n.cut_node || pv_node)) {
+    } else if (n.prior_capture && n.prev_sq != 64) {
         const PieceType captured_piece = last_move(b).dst_piece();
         h.add_capture(piece_index(Them, b.pt_mb[n.prev_sq]), static_cast<square_t>(n.prev_sq), captured_piece,
                       params::prior_capt);
