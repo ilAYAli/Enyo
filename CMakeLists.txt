@@ -67,6 +67,12 @@ message(STATUS "Git hash: ${ENYO_GIT_HASH} dirty: ${ENYO_GIT_DIRTY}")
 # build timestamp
 string(TIMESTAMP BUILD_DATE "%d/%m-%y")
 
+# A numbered release (e.g. 1.0) is what testers and GUI users run: it names
+# itself "Enyo 1.0" and lists only the options they need. Development builds
+# keep the hash name, every option and the defaults Forge and the bot expect.
+set(ENYO_VERSION "" CACHE STRING "Release version such as 1.0; empty for a development build")
+add_compile_definitions(ENYO_RELEASE=$<BOOL:${ENYO_VERSION}>)
+
 #---[ build version ]----------------------------------------------------------
 # Append, never replace: CMAKE_CXX_FLAGS may carry flags the user passed on the
 # command line. This stays a normal (directory-scope) variable so it does not
@@ -332,6 +338,7 @@ add_custom_target(update_version_info
         -DBUILD_TYPE_VALUE=${CMAKE_BUILD_TYPE}
         -DENYO_GIT_HASH=${ENYO_GIT_HASH}
         -DENYO_GIT_DIRTY=${ENYO_GIT_DIRTY}
+        -DENYO_VERSION=${ENYO_VERSION}
         -P ${CMAKE_SOURCE_DIR}/cmake/update_version_info.cmake
     BYPRODUCTS ${CMAKE_BINARY_DIR}/src/version_info.hpp
     DEPENDS ${CMAKE_SOURCE_DIR}/src/version_info.hpp.in

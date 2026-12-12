@@ -16,6 +16,10 @@
 #define ENYO_USE_SYZYGY 0
 #endif
 
+#ifndef ENYO_RELEASE
+#define ENYO_RELEASE 0
+#endif
+
 
 // Release builds (NDEBUG) compile the checks out; debug builds stop in the
 // debugger.
@@ -78,7 +82,8 @@ inline constexpr int mate_in_moves(int v)
 class ConfigManager {
 public:
     int num_threads         = 1;
-    int hash_size           = 1024;
+    // A numbered release must not take a GB or write a log nobody asked for.
+    int hash_size           = ENYO_RELEASE ? 64 : 1024;
     // Centipawns a draw is worth less than equality to the engine (0: no
     // contempt); the lichess bot sets it per game from the rating difference.
     int root_repetition_contempt = 0;
@@ -121,7 +126,7 @@ public:
     int node_tm_scale_mult = 120;
     bool use_syzygy         = true;
     std::string nnue_file     = "";  // empty = embedded default
-    std::string logfile     = "/tmp/enyo.log";
+    std::string logfile     = ENYO_RELEASE ? "" : "/tmp/enyo.log";
     std::string syzygy_path = "";
     std::vector<std::pair<std::string, std::string>> uci_options;
 
@@ -185,6 +190,13 @@ public:
     }
 
     std::string allopts() const {
+        // The others stay settable (settings.json, setoption) but unlisted, so
+        // GUIs do not offer tuning and diagnostic switches to users.
+        if constexpr (ENYO_RELEASE)
+            return concat("Threads",       "spin", num_threads, int(1), int(64)) +
+                   concat("Hash",          "spin", hash_size, int(1), int(33554432)) +
+                   concat("move_overhead", "spin", move_overhead, int(0), int(5000)) +
+                   concat("SyzygyPath",    "string", syzygy_path);
         std::string search_params;
         for (const auto & param : params::all)
             search_params += concat(param.name, "spin", *param.value, param.min, param.max);

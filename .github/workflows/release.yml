@@ -1,11 +1,13 @@
 name: release
 
 # One binary per OS and instruction-set level for each engine release (made
-# by scripts/release_engine.sh); net releases (net-A.P.I) get none. Each must
-# reproduce the bench node count of the last commit subject that records one;
-# a build that cannot run on the runner's CPU is skipped, not failed. Run by
-# hand with a release name to attach binaries built from the chosen ref to an
-# existing release; without one, the run only builds and checks.
+# by scripts/release_engine.sh); net releases (net-A.P.I) get none. A
+# numbered release (tag v1.0) builds "Enyo 1.0" with the public options.
+# Each must reproduce the bench node count of the last commit subject that
+# records one; a build that cannot run on the runner's CPU is skipped, not
+# failed. Run by hand with a release name to attach binaries built from the
+# chosen ref to an existing release; without one, the run only builds and
+# checks.
 on:
   release:
     types: [published]
@@ -50,6 +52,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Version
+        run: |
+          tag=${{ github.event.release.tag_name || inputs.release }}
+          if [[ $tag =~ ^v[0-9] ]]; then
+            echo "VERSION=${tag#v}" >> $GITHUB_ENV
+            echo "CMAKE_VERSION_ARG=-DENYO_VERSION=${tag#v}" >> $GITHUB_ENV
+          else
+            echo "VERSION=${tag:-$(git rev-parse --short HEAD)}" >> $GITHUB_ENV
+          fi
+
       - name: Toolchain
         run: |
           case ${{ matrix.os }} in
@@ -83,7 +95,7 @@ jobs:
         run: |
           configure() {
             cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
-              -DENYO_ARCH=${{ matrix.arch }} $CMAKE_ARGS "$@"
+              -DENYO_ARCH=${{ matrix.arch }} $CMAKE_VERSION_ARG $CMAKE_ARGS "$@"
             cmake --build build -j4 --target enyo
           }
           if [ "${PGO:-}" = 1 ]; then
@@ -97,9 +109,7 @@ jobs:
 
       - name: Package
         run: |
-          version=${{ github.event.release.tag_name || inputs.release }}
-          [ -n "$version" ] || version=$(git rev-parse --short HEAD)
-          name=enyo-$version-${{ matrix.os }}-${{ matrix.arch }}
+          name=enyo-$VERSION-${{ matrix.os }}-${{ matrix.arch }}
           mkdir -p dist/$name
           cp LICENSE dist/$name/
           if [ ${{ matrix.os }} = windows ]; then

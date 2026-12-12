@@ -20,5 +20,6 @@ endif()
 set(BUILD_HASH "${GIT_HASH}")
 set(BUILD_DATE "${BUILD_DATE_VALUE}")
 set(BUILD_TYPE "${BUILD_TYPE_VALUE}")
+set(BUILD_VERSION "${ENYO_VERSION}")
 
 configure_file("${INPUT_FILE}" "${OUTPUT_FILE}" @ONLY)

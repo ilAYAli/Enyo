@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Creates the engine release of main, named by its commit hash as the engine
-# names itself; publishing it runs the workflow that builds, checks and
-# attaches the binaries. When they are attached, the Homebrew tap is pointed
-# at the macOS one. Run from a clean main on a host where gh is logged in.
+# Creates the engine release of main: named by its commit hash as the engine
+# names itself, or with a version (tag v1.0, engine "Enyo 1.0" with only the
+# public options) for releases meant for rating lists and GUI users.
+# Publishing it runs the workflow that builds, checks and attaches the
+# binaries. When they are attached, the Homebrew tap is pointed at the macOS
+# one. Run from a clean main on a host where gh is logged in.
 #
-#   scripts/release_engine.sh [--dry-run]
+#   scripts/release_engine.sh [--dry-run] [version]
 set -euo pipefail
 
 repo=ilAYAli/Enyo
@@ -12,7 +14,9 @@ repo=ilAYAli/Enyo
 die() { echo "error: $*" >&2; exit 1; }
 
 dry=0
-[[ ${1:-} == --dry-run ]] && dry=1
+[[ ${1:-} == --dry-run ]] && { dry=1; shift; }
+version=${1:-}
+[[ -z $version || $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "version must look like 1.0"
 
 src=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$src"
@@ -26,13 +30,18 @@ git fetch -q origin
 gh auth status >/dev/null 2>&1 || die "gh is not logged in"
 
 hash=$(git rev-parse --short=7 HEAD)
-! gh release view "$hash" -R "$repo" >/dev/null 2>&1 || die "release $hash exists"
+if [[ -n $version ]]; then
+    tag=v$version name=$version
+else
+    tag=$hash name=$hash
+fi
+! gh release view "$tag" -R "$repo" >/dev/null 2>&1 || die "release $tag exists"
 net=$(sed -nE 's|^set\(ENYO_NET_URL ".*/(enyo-[0-9.]+)\.nn"\)|\1|p' CMakeLists.txt)
 [[ -n $net ]] || die "no default net in CMakeLists.txt"
 bench=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
 
 notes=$(cat <<EOF
-Enyo $hash with net ${net#enyo-} embedded (bench $bench).
+Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
 
 Pick the fastest build your CPU runs:
 
@@ -52,16 +61,16 @@ EOF
 )
 
 if (( dry )); then
-    echo "dry run: would create release $hash, \"Enyo $hash\":"
+    echo "dry run: would create release $tag, \"Enyo $name\":"
     echo
     echo "$notes"
     exit 0
 fi
 
-gh release create "$hash" -R "$repo" --target "$(git rev-parse HEAD)" --latest \
-    --title "Enyo $hash" --notes "$notes"
+gh release create "$tag" -R "$repo" --target "$(git rev-parse HEAD)" --latest \
+    --title "Enyo $name" --notes "$notes"
 sleep 10
 run=$(gh run list -R "$repo" -w release -e release -L 1 --json databaseId -q '.[0].databaseId')
 echo "binaries: https://github.com/$repo/actions/runs/$run"
 gh run watch "$run" -R "$repo" --exit-status >/dev/null || die "the release build failed"
-"$src/scripts/update_tap.sh" "$hash"
+"$src/scripts/update_tap.sh" "$tag"

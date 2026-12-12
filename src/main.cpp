@@ -273,9 +273,10 @@ int main(int argc, char **argv)
 
     // After the config and --net are known, so the banner names the net used; only
     // its header is read.
-    const auto banner = g_version
+    // Not an "id" line: UCI allows only "id name" and "id author".
+    const auto banner = g_build_info
         + describe_native_net(net_file.empty() ? cfgmgr.nnue_file : net_file);
-    std::print("id {}\n", banner);
+    std::print("{}\n", banner);
     if (!config_file_path.empty())
         std::print("Using config file: '{}'\n", config_file_path);
 
