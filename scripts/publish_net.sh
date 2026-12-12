@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes a promoted net as release net-<version> and makes it the net the
-# build downloads. Engine releases are separate (scripts/release_engine.sh).
+# build downloads. Engine releases are separate (scripts/publish_engine.sh).
 # Run from a clean main on a host where gh is logged in, after the net became
 # reference.nn on pwa-llm.
 #
@@ -78,4 +78,4 @@ Published as release net-$version, sha256 ${sha:0:16}.
 EOF
 git push -q origin HEAD:refs/heads/main
 git push -q public HEAD:refs/heads/main
-echo "main is $(git rev-parse --short HEAD); scripts/release_engine.sh makes an engine release"
+echo "main is $(git rev-parse --short HEAD); scripts/publish_engine.sh makes an engine release"

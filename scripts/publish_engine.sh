@@ -6,7 +6,7 @@
 # binaries. When they are attached, the Homebrew tap is pointed at the macOS
 # one. Run from a clean main on a host where gh is logged in.
 #
-#   scripts/release_engine.sh [--dry-run] [version]
+#   scripts/publish_engine.sh [--dry-run] [version]
 set -euo pipefail
 
 repo=ilAYAli/Enyo

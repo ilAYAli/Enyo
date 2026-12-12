@@ -1,7 +1,7 @@
 name: release
 
 # One binary per OS and instruction-set level for each engine release (made
-# by scripts/release_engine.sh); net releases (net-A.P.I) get none. A
+# by scripts/publish_engine.sh); net releases (net-A.P.I) get none. A
 # numbered release (tag v1.0) builds "Enyo 1.0" with the public options.
 # Each must reproduce the bench node count of the last commit subject that
 # records one; a build that cannot run on the runner's CPU is skipped, not
