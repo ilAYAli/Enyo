@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <vector>
+#include <limits>
 #include <iostream>
 
 #include "config.hpp"
@@ -36,6 +39,7 @@ using namespace enyo;
 void Worker::start()
 {
     search_position(*this);
+    finished.store(true, std::memory_order_release);
 }
 
 namespace thread {
@@ -84,6 +88,46 @@ uint64_t Pool::wait_and_get_nodes()
 void Pool::reset_saved_stats()
 {
     enyo::clear_search_states();
+}
+
+void Pool::await_helpers()
+{
+    stop = true;
+    for (size_t i = 1; i < pool_.size(); ++i)
+        while (!pool_[i]->finished.load(std::memory_order_acquire))
+            std::this_thread::yield();
+}
+
+Move Pool::voted_move(Move fallback) const
+{
+    if (pool_.size() < 2)
+        return fallback;
+    int worst = std::numeric_limits<int>::max();
+    for (const auto & w : pool_)
+        if (w->completed_move && w->completed_value != Value::none)
+            worst = std::min(worst, static_cast<int>(w->completed_value));
+    if (worst == std::numeric_limits<int>::max())
+        return fallback;
+
+    std::vector<std::pair<Move, int64_t>> votes;
+    for (const auto & w : pool_) {
+        if (!w->completed_move || w->completed_value == Value::none)
+            continue;
+        const int64_t weight = int64_t{static_cast<int>(w->completed_value) - worst + 7} * w->completed_depth;
+        auto it = std::ranges::find_if(votes, [&](const auto & v) { return v.first == w->completed_move; });
+        if (it == votes.end())
+            votes.emplace_back(w->completed_move, weight);
+        else
+            it->second += weight;
+    }
+    Move best = fallback;
+    int64_t best_votes = -1;
+    for (const auto & [move, count] : votes)
+        if (count > best_votes || (count == best_votes && move == fallback)) {
+            best = move;
+            best_votes = count;
+        }
+    return best;
 }
 
 void Pool::kill()

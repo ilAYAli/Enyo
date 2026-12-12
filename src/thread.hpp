@@ -23,6 +23,9 @@ public:
 
     void reset_saved_stats();
 
+    void await_helpers();
+    enyo::Move voted_move(enyo::Move fallback) const;
+
     std::atomic_bool stop { false };
     // Time stops wait for it: an interrupted depth 1 leaves no searched move,
     // only the first legal one.

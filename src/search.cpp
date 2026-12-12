@@ -948,6 +948,9 @@ struct RootSearch {
                 break;
             }
 
+            worker.completed_depth = depth;
+            worker.completed_value = value;
+            worker.completed_move = worker.bestmove;
             if (worker.id)
                 continue;
 
@@ -974,6 +977,14 @@ struct RootSearch {
             history.best_previous_score = best.score;
             history.best_previous_average = best.average_score;
         }
+
+        thread::pool.await_helpers();
+        worker.completed_move = worker.bestmove;
+        worker.completed_value = value;
+        const Move searched_move = worker.bestmove;
+        if (const Move voted = thread::pool.voted_move(worker.bestmove); is_active_root_move(voted))
+            worker.bestmove = voted;
+
         si.update_elapsed_time();
         if (si.has_searchmoves)
             ucilog("info string forced score {}\n", uci_cp(value, board));
@@ -1020,7 +1031,7 @@ struct RootSearch {
                 std::chrono::duration_cast<std::chrono::milliseconds>(si.elapsed_time).count(),
                 tt::ttable.get_hashfull(),
                 out);
-        } else if (out != worker.bestmove) {
+        } else if (out != searched_move) {
             // GUIs and fastchess expect the last info PV to start with
             // bestmove.
             const auto mate_distance = mate_in_moves(value);

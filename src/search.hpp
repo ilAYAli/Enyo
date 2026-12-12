@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.hpp"
+#include <atomic>
 #include <cstdint>
 #include <chrono>
 #include <format>
@@ -160,6 +161,10 @@ struct Worker {
     // average at the start of each iteration.
     std::array<int, color_nb> optimism{};
     int id { };
+    int completed_depth = 0;
+    Value completed_value = Value::none;
+    Move completed_move{};
+    std::atomic<bool> finished{false};
 };
 
 
