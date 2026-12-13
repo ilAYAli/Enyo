@@ -208,6 +208,8 @@ public:
                     thread::pool.stop = true;
                 }
                 lines_.push_back(std::move(line));
+                if (searching_)
+                    answer_isready();
             }
             ready_.notify_one();
             if (quit)
@@ -240,21 +242,39 @@ public:
         endless_search_ = endless;
         if (pending_stops_ > 0 || (endless && ended_))
             thread::pool.stop = true;
+        searching_ = true;
+        answer_isready();
+    }
+
+    void search_ended() {
+        const std::lock_guard lock(mutex_);
+        searching_ = false;
     }
 
     void reset() {
         lines_.clear();
         pending_stops_ = 0;
-        ended_ = endless_search_ = false;
+        ended_ = endless_search_ = searching_ = false;
     }
 
 private:
+    // A search runs only when the hash, net and threads are ready, so there is
+    // nothing to prepare. Behind another command it keeps its place: that
+    // command may change what has to be ready.
+    void answer_isready() {
+        while (!lines_.empty() && first_token(lines_.front()) == "isready") {
+            lines_.pop_front();
+            ucilog("readyok\n");
+        }
+    }
+
     std::mutex mutex_;
     std::condition_variable ready_;
     std::deque<std::string> lines_;
     int pending_stops_ = 0;
     bool ended_ = false;
     bool endless_search_ = false;
+    bool searching_ = false;
 };
 
 Input input;
@@ -985,6 +1005,7 @@ void Uci::go(std::istringstream & iss)
 
     // bestmove must be out before the next command runs.
     thread::pool.wait();
+    input.search_ended();
     if (watchdog) {
         watchdog_stop.store(true, std::memory_order_relaxed);
         watchdog->join();

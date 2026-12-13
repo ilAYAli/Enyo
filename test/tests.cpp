@@ -3489,6 +3489,19 @@ TEST(uci_input, ends_a_running_search) {
     }
 }
 
+TEST(uci_input, isready_is_answered_during_a_search) {
+    Board b;
+    Uci uci{b};
+    std::istringstream in{"position startpos\ngo depth 8\nisready\nisready\n"};
+    testing::internal::CaptureStdout();
+    run_uci(uci, in);
+    const auto out = testing::internal::GetCapturedStdout();
+    const auto last = out.rfind("readyok");
+    ASSERT_NE(last, std::string::npos) << out;
+    EXPECT_NE(out.find("readyok"), last) << out;
+    EXPECT_LT(last, out.find("bestmove ")) << out;
+}
+
 // Scripts pipe a command and close the input: the search still finishes.
 TEST(uci_input, bounded_search_outlives_its_input) {
     Board b;
