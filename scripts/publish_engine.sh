@@ -43,19 +43,30 @@ bench=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
 notes=$(cat <<EOF
 Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
 
-Windows and Linux: pick the fastest build your CPU runs.
+**Windows and Linux: not sure which one? Take \`avx2\`.** It runs on almost every PC from the last ten years. If it crashes when a search starts, take \`x86-64-v2\`.
 
-| Build | CPUs |
+A build made for your CPU is faster. To find the name of your CPU:
+
+- Windows: press Ctrl+Shift+Esc, then Performance > CPU. The name is at the top right.
+- Linux: run \`lscpu | grep "Model name"\`.
+
+| Your CPU | Build |
 |---|---|
-| \`avx512-vnni\` | AMD Zen 4 and 5; Intel with AVX-512 (Ice Lake, Rocket Lake, Sapphire Rapids) |
-| \`avx512\` | Intel Skylake-X and other AVX-512 CPUs without VNNI |
-| \`avx2-vnni\` | Intel 12th generation and later desktops and laptops |
-| \`avx2\` | Intel Haswell and later, AMD Zen 1 to 3 |
-| \`x86-64-v2\` | older x86-64 CPUs |
-| \`armv8-dotprod\` | Linux ARM64 with dot product (most ARM servers, Raspberry Pi 5) |
-| \`armv8\` | older Linux ARM64, such as Raspberry Pi 4 |
+| Intel Core 12th generation and later, Core Ultra | \`avx2-vnni\` |
+| Intel Core 11th generation | \`avx512-vnni\` |
+| Intel Core 4th to 10th generation | \`avx2\` |
+| Intel Core X 7000 and 9000 series | \`avx512\` |
+| Intel Xeon Scalable, 2nd generation and later | \`avx512-vnni\` |
+| Intel Xeon Scalable, 1st generation | \`avx512\` |
+| AMD Ryzen 7000 and later | \`avx512-vnni\` |
+| AMD Ryzen 1000 to 6000 | \`avx2\` |
+| Older PCs | \`x86-64-v2\` |
+| Raspberry Pi 5, most ARM servers (Linux) | \`armv8-dotprod\` |
+| Raspberry Pi 4, other 64-bit ARM (Linux) | \`armv8\` |
 
-A build the CPU cannot run exits at once with an illegal-instruction error.
+Example: "11th Gen Intel(R) Core(TM) i9-11900" is 11th generation, so \`avx512-vnni\`. If the name does not say the generation, it is the first one or two digits of the model number: i7-**9**700 is 9th, i5-**13**600 is 13th.
+
+A few Ryzen 7000 laptop chips are older designs: if \`avx512-vnni\` crashes when a search starts, take \`avx2\`.
 
 macOS (Apple Silicon, macOS 14 or later):
 
