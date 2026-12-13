@@ -58,21 +58,15 @@ Internally, `h1` is 0, `g1` is 1, and `a8` is 63—a layout chosen so a 64-bit m
 
 ## Install
 
-Enyo is a UCI engine: load it in a chess GUI such as Cute Chess, En Croissant
-or Arena.
+Windows and Linux (64-bit): download the generic installer or archive from the
+[latest release](https://github.com/ilAYAli/Enyo/releases/latest). It selects
+the fastest engine for your CPU automatically.
 
 macOS (Apple Silicon, macOS 14 or later):
 
 ```sh
 brew install ilAYAli/enyo/enyo
 ```
-
-Windows: run the installer from the
-[latest release](https://github.com/ilAYAli/Enyo/releases/latest). It works on
-every 64-bit PC and shows the path to add in your GUI.
-
-Linux: unpack the x86-64 or ARM64 archive from the same page and add its `enyo`
-in your GUI.
 
 ## Build
 

@@ -65,13 +65,14 @@ EOF
 notes=$(cat <<EOF
 Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
 
+Enyo is a UCI engine: load it in a chess GUI such as Cute Chess, En Croissant or Arena.
+
+The generic downloads are 64-bit compatible and select the fastest engine for your CPU automatically. Keep the files of an archive together.
+
 ## Windows
 
-**[Download the installer]($files-windows-installer.exe)**
-
-It works on every 64-bit PC and selects the fastest engine for your CPU automatically. Then add the installed \`enyo.exe\` to your chess GUI; the installer shows its path.
-
-Without installing: unzip [enyo-$name-windows.zip]($files-windows.zip), keep the files together, and add its \`enyo.exe\` instead.
+- **[Download generic x86-64 installer]($files-windows-installer.exe)**
+- [Download generic x86-64 archive]($files-windows.zip), to use without installing
 
 <details>
 <summary>Separate Windows builds, one file for one kind of CPU</summary>
@@ -96,9 +97,8 @@ The \`apple-m1\` download here is not notarized, so macOS blocks it; to use it a
 
 ## Linux
 
-**[Download for x86-64]($files-linux-x86-64.tar.gz)** (most PCs) or **[for ARM64]($files-linux-arm64.tar.gz)** (Raspberry Pi 4 and 5, ARM servers)
-
-Each selects the fastest engine for your CPU automatically. Unpack it, keep the files together, and add its \`enyo\` to your chess GUI.
+- **[Download generic x86-64 archive]($files-linux-x86-64.tar.gz)**
+- **[Download generic ARM64 archive]($files-linux-arm64.tar.gz)**, for Raspberry Pi 4 and 5 and ARM servers
 
 <details>
 <summary>Separate Linux builds, one file for one kind of CPU</summary>
@@ -114,8 +114,6 @@ $(x86_rows linux tar.gz)
 Some Ryzen 7000 laptop CPUs use an older design without AVX-512 and need \`avx2\`.
 
 </details>
-
-The files are attached a few minutes after the release is published.
 EOF
 )
 
