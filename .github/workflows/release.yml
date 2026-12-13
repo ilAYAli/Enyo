@@ -93,7 +93,7 @@ jobs:
       # build was faster on 5 of 6 hosts.
       - name: Build
         env:
-          TARGETS: ${{ matrix.os == 'windows' && 'enyo enyo_dll enyo_launcher' || 'enyo' }}
+          TARGETS: ${{ matrix.os == 'windows' && 'enyo enyo_dll enyo_launcher' || matrix.os == 'linux' && 'enyo enyo_shared_net enyo_launcher' || 'enyo' }}
         run: |
           configure() {
             cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
@@ -127,6 +127,15 @@ jobs:
           else
             cp build/enyo dist/$name/$name
             tar -C dist -czf dist/$name.tar.gz $name
+            if [ ${{ matrix.os }} = linux ]; then
+              mkdir universal
+              cp build/universal/enyo-${{ matrix.arch }} universal/
+              case ${{ matrix.arch }} in x86-64-v2|armv8)
+                cp build/launcher/enyo LICENSE universal/
+                cp build/enyo-*.nn universal/enyo.nn
+                echo "$VERSION" > universal/version ;;
+              esac
+            fi
           fi
           git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$' > dist/expected-bench
 
@@ -154,10 +163,48 @@ jobs:
             dist/expected-bench
 
       - uses: actions/upload-artifact@v7
-        if: matrix.os == 'windows'
+        if: matrix.os != 'macos'
         with:
-          name: universal-part-${{ matrix.arch }}
+          name: universal-${{ matrix.os }}-${{ startsWith(matrix.arch, 'arm') && 'arm64' || 'x86-64' }}-part-${{ matrix.arch }}
           path: universal
+
+  # One archive for every x86-64 PC and one for every ARM64 machine: enyo
+  # starts the engine that fits the CPU, and all of them share one net.
+  linux-universal:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { cpu: x86-64, engines: 5, plain: x86-64-v2, runner: ubuntu-24.04 }
+          - { cpu: arm64,  engines: 2, plain: armv8,     runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    name: linux-universal-${{ matrix.cpu }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: universal-linux-${{ matrix.cpu }}-part-*
+          merge-multiple: true
+          path: parts
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-${{ matrix.plain }}
+          path: plain
+      - name: Package
+        run: |
+          [ "$(ls parts/enyo-* | wc -l)" = ${{ matrix.engines }} ]
+          name=enyo-$(cat parts/version)-linux-${{ matrix.cpu }}
+          rm parts/version
+          chmod +x parts/enyo parts/enyo-*
+          mkdir dist
+          mv parts dist/$name
+          tar -C dist -czf dist/$name.tar.gz $name
+          nodes=$(dist/$name/enyo bench | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+          echo "bench $nodes"
+          [ "$nodes" = "$(cat plain/expected-bench)" ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-universal-${{ matrix.cpu }}
+          path: dist/*.tar.gz
 
   # For every Windows PC: enyo.exe loads the engine DLL that fits the CPU, and
   # all of them share one net. As an installer, and as a zip for those who
@@ -169,7 +216,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          pattern: universal-part-*
+          pattern: universal-windows-x86-64-part-*
           merge-multiple: true
           path: parts
       - uses: actions/download-artifact@v8
@@ -187,14 +234,14 @@ jobs:
           mv parts dist/$name
           (cd dist && zip -qr $name.zip $name)
           makensis -V2 -WX -DVERSION=$version -DPACKAGE="$PWD/dist/$name" \
-            -DOUTPUT="$PWD/dist/$name-setup.exe" scripts/windows/setup.nsi
+            -DOUTPUT="$PWD/dist/$name-installer.exe" scripts/windows/installer.nsi
           cp v2/expected-bench dist/
       - uses: actions/upload-artifact@v7
         with:
           name: windows-universal
           path: |
             dist/*.zip
-            dist/*-setup.exe
+            dist/*-installer.exe
             dist/expected-bench
 
   bench-windows:
@@ -237,7 +284,7 @@ jobs:
           # Git Bash would turn /S into a path.
           MSYS_NO_PATHCONV: 1
         run: |
-          windows-universal/*-setup.exe /S
+          windows-universal/*-installer.exe /S
           dir=$(cygpath -u "$LOCALAPPDATA")/Programs/Enyo
           nodes=$("$dir/enyo.exe" bench | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
           echo "installed: bench $nodes"
@@ -249,7 +296,7 @@ jobs:
           exit 1
 
   publish:
-    needs: [build, bench-windows]
+    needs: [build, linux-universal, bench-windows]
     if: github.event_name == 'release' || inputs.release != ''
     runs-on: ubuntu-24.04
     steps:
@@ -261,5 +308,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload ${{ github.event.release.tag_name || inputs.release }} dist/*.zip dist/*.tar.gz dist/*-setup.exe \
+          gh release upload ${{ github.event.release.tag_name || inputs.release }} dist/*.zip dist/*.tar.gz dist/*-installer.exe \
             --repo ${{ github.repository }} --clobber

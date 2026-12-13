@@ -390,7 +390,7 @@ if(WIN32)
     add_library(enyo_dll SHARED EXCLUDE_FROM_ALL ${ENYO_ENGINE_SOURCES})
     set_target_properties(enyo_dll PROPERTIES PREFIX "" OUTPUT_NAME "enyo-${ENYO_ARCH}")
     target_compile_definitions(enyo_dll PRIVATE
-        ENYO_DLL=1 ENYO_USE_SYZYGY=$<BOOL:${ENYO_USE_SYZYGY}>)
+        ENYO_DLL=1 ENYO_NET_BESIDE_EXE=1 ENYO_USE_SYZYGY=$<BOOL:${ENYO_USE_SYZYGY}>)
     target_include_directories(enyo_dll PRIVATE ${CMAKE_BINARY_DIR} 3rdparty/Pyrrhic)
     target_link_libraries(enyo_dll PRIVATE enyo_chess version_lib ws2_32)
     if(ENYO_USE_SYZYGY)
@@ -404,6 +404,30 @@ if(WIN32)
     target_compile_options(enyo_launcher PRIVATE -march=x86-64 -fno-lto)
     # Search threads take their stack size from the exe, not the DLL.
     target_link_options(enyo_launcher PRIVATE -Wl,--stack,67108864)
+endif()
+
+# The same for Linux, one package for x86-64 and one for ARM64. Here the
+# launcher replaces itself with the engine, so the engines are executables.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(enyo_shared_net EXCLUDE_FROM_ALL ${ENYO_ENGINE_SOURCES})
+    set_target_properties(enyo_shared_net PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/universal OUTPUT_NAME "enyo-${ENYO_ARCH}")
+    target_compile_definitions(enyo_shared_net PRIVATE
+        ENYO_NET_BESIDE_EXE=1 ENYO_USE_SYZYGY=$<BOOL:${ENYO_USE_SYZYGY}>)
+    target_include_directories(enyo_shared_net PRIVATE ${CMAKE_BINARY_DIR} 3rdparty/Pyrrhic)
+    target_link_libraries(enyo_shared_net PRIVATE enyo_chess version_lib)
+    if(ENYO_USE_SYZYGY)
+        target_link_libraries(enyo_shared_net PRIVATE pyrrhic_lib)
+    endif()
+
+    add_executable(enyo_launcher EXCLUDE_FROM_ALL src/cpu/launcher_linux.cpp)
+    set_target_properties(enyo_launcher PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/launcher OUTPUT_NAME enyo)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        target_compile_options(enyo_launcher PRIVATE -march=x86-64 -fno-lto)
+    else()
+        target_compile_options(enyo_launcher PRIVATE -march=armv8-a -fno-lto)
+    endif()
 endif()
 
 if(ENYO_USE_SYZYGY)

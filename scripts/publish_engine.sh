@@ -40,16 +40,53 @@ net=$(sed -nE 's|^set\(ENYO_NET_URL ".*/(enyo-[0-9.]+)\.nn"\)|\1|p' CMakeLists.t
 [[ -n $net ]] || die "no default net in CMakeLists.txt"
 bench=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
 
+files=https://github.com/$repo/releases/download/$tag/enyo-$name
+
+# Rows "CPU | build" with a download link: x86_rows <os> <extension>
+x86_rows() {
+    local cpu build
+    while IFS='|' read -r cpu build; do
+        echo "| $cpu | [$build]($files-$1-$build.$2) |"
+    done <<EOF
+Intel Core 12th generation and later, Core Ultra|avx2-vnni
+Intel Core 11th generation|avx512-vnni
+Intel Core 4th to 10th generation|avx2
+Intel Core X 7000 and 9000 series|avx512
+Intel Xeon Scalable, 2nd generation and later|avx512-vnni
+Intel Xeon Scalable, 1st generation|avx512
+AMD Ryzen 7000 and later|avx512-vnni
+AMD Ryzen 1000 to 6000|avx2
+Older PCs|x86-64-v2
+EOF
+}
+
+# GitHub lists all files in one flat list, so the notes link to them: the
+# choice most people need first, the separate builds folded away.
 notes=$(cat <<EOF
 Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
 
-**Windows:** run \`enyo-$name-windows-setup.exe\`. It works on every 64-bit PC and selects the fastest engine for your CPU automatically. Then add the installed \`enyo.exe\` to your chess GUI; the installer shows its path.
+## Windows
 
-Without installing: unzip \`enyo-$name-windows.zip\`, keep the files together, and add its \`enyo.exe\` instead.
+**[Download the installer]($files-windows-installer.exe)**
 
-**Linux:** choose the build for your CPU from the table below. \`avx2\` is compatible with most x86-64 CPUs made since 2013. To find the name of your CPU, run \`lscpu | grep "Model name"\`.
+It works on every 64-bit PC and selects the fastest engine for your CPU automatically. Then add the installed \`enyo.exe\` to your chess GUI; the installer shows its path.
 
-**macOS** (Apple Silicon, macOS 14 or later):
+Without installing: unzip [enyo-$name-windows.zip]($files-windows.zip), keep the files together, and add its \`enyo.exe\` instead.
+
+<details>
+<summary>Separate Windows builds, one file for one kind of CPU</summary>
+
+| Your CPU | Build |
+|---|---|
+$(x86_rows windows zip)
+
+Some Ryzen 7000 laptop CPUs use an older design without AVX-512 and need \`avx2\`.
+
+</details>
+
+## macOS
+
+Apple Silicon, macOS 14 or later:
 
 \`\`\`sh
 brew install ilAYAli/enyo/enyo
@@ -57,29 +94,28 @@ brew install ilAYAli/enyo/enyo
 
 The \`apple-m1\` download here is not notarized, so macOS blocks it; to use it anyway, run \`xattr -d com.apple.quarantine\` on it before its first start.
 
-### Builds by CPU
+## Linux
 
-The Windows builds listed here are single-file alternatives to the installer.
+**[Download for x86-64]($files-linux-x86-64.tar.gz)** (most PCs) or **[for ARM64]($files-linux-arm64.tar.gz)** (Raspberry Pi 4 and 5, ARM servers)
+
+Each selects the fastest engine for your CPU automatically. Unpack it, keep the files together, and add its \`enyo\` to your chess GUI.
+
+<details>
+<summary>Separate Linux builds, one file for one kind of CPU</summary>
+
+To find the name of your CPU, run \`lscpu | grep "Model name"\`.
 
 | Your CPU | Build |
 |---|---|
-| Intel Core 12th generation and later, Core Ultra | \`avx2-vnni\` |
-| Intel Core 11th generation | \`avx512-vnni\` |
-| Intel Core 4th to 10th generation | \`avx2\` |
-| Intel Core X 7000 and 9000 series | \`avx512\` |
-| Intel Xeon Scalable, 2nd generation and later | \`avx512-vnni\` |
-| Intel Xeon Scalable, 1st generation | \`avx512\` |
-| AMD Ryzen 7000 and later | \`avx512-vnni\` |
-| AMD Ryzen 1000 to 6000 | \`avx2\` |
-| Older PCs | \`x86-64-v2\` |
-| Raspberry Pi 5, most ARM servers (Linux) | \`armv8-dotprod\` |
-| Raspberry Pi 4, other 64-bit ARM (Linux) | \`armv8\` |
-
-Example: "11th Gen Intel(R) Core(TM) i9-11900" is 11th generation, so \`avx512-vnni\`. If the name does not say the generation, it is the first one or two digits of the model number: i7-**9**700 is 9th, i5-**13**600 is 13th.
+$(x86_rows linux tar.gz)
+| Raspberry Pi 5, most ARM servers | [armv8-dotprod]($files-linux-armv8-dotprod.tar.gz) |
+| Raspberry Pi 4, other 64-bit ARM | [armv8]($files-linux-armv8.tar.gz) |
 
 Some Ryzen 7000 laptop CPUs use an older design without AVX-512 and need \`avx2\`.
 
-The binaries are attached a few minutes after the release is published.
+</details>
+
+The files are attached a few minutes after the release is published.
 EOF
 )
 

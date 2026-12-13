@@ -1,5 +1,5 @@
 ; The Windows installer, around the universal package (see release.yml):
-;   makensis -DVERSION=1.0 -DPACKAGE=<unzipped package> -DOUTPUT=<setup.exe> setup.nsi
+;   makensis -DVERSION=1.0 -DPACKAGE=<unzipped package> -DOUTPUT=<installer.exe> installer.nsi
 Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh

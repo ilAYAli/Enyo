@@ -71,8 +71,8 @@ Windows: run the installer from the
 [latest release](https://github.com/ilAYAli/Enyo/releases/latest). It works on
 every 64-bit PC and shows the path to add in your GUI.
 
-Linux: download the build for your CPU from the same page, which lists the
-build for each CPU.
+Linux: unpack the x86-64 or ARM64 archive from the same page and add its `enyo`
+in your GUI.
 
 ## Build
 
