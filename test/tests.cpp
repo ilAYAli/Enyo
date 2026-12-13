@@ -1492,9 +1492,9 @@ TEST(network_loader, rejects_with_precise_errors_and_keeps_the_active_net) {
     expect_invalid(bytes, "net payload is truncated in feature biases");
 
     // Each field outside what the model runs is named with the whole layout.
-    const std::string loadable = "input_set 0|1 threats 1 hidden 1024|1280 psqt_buckets 8 stacks 8 "
+    const std::string loadable = "input_set 0|1 threats 1|2 hidden 1024|1280 psqt_buckets 8 stacks 8 "
                                  "fc0_out 32|64 fc1_out 32 bucket_scheme 0|1";
-    for (const auto & [field, value] : {std::pair{0, 2u}, {1, 0u}, {2, 2048u}, {3, 4u}, {4, 4u},
+    for (const auto & [field, value] : {std::pair{0, 2u}, {1, 0u}, {1, 3u}, {2, 2048u}, {3, 4u}, {4, 4u},
                                         {5, 48u}, {6, 16u}, {7, 2u}}) {
         bytes = good;
         patch_u32(bytes, payload + 4 * static_cast<size_t>(field), value);
@@ -2121,6 +2121,70 @@ const std::vector<unsigned char> & enyo_halfka_twin_of_default() {
 }
 
 } // namespace
+
+std::vector<unsigned char> default_with_pawn_pairs(int weight_range) {
+    constexpr size_t buckets = nnue::output_buckets;
+    constexpr size_t threats = nnue::full_threats::dimensions;
+    constexpr size_t pairs = nnue::pawn_pairs::dimensions;
+    const auto good = embedded_blob();
+    const size_t hidden = hidden_of(good);
+    const size_t layout = payload_offset(good);
+    size_t offset = layout + layout_block + 2 * hidden;
+    for (int section = 0; section < 2; ++section)
+        offset += 4 + read_u32(good, offset);
+    offset += threats * hidden;
+    const uint32_t psqt_size = read_u32(good, offset);
+    auto psqt = decode_leb128<int32_t>(good.data() + offset + 4, psqt_size, threats * buckets);
+
+    std::mt19937 rng(11);
+    std::uniform_int_distribution<int> weight(-weight_range, weight_range);
+    std::vector<unsigned char> net(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(offset));
+    patch_u32(net, layout + 4, nnue::THREATS_FULL_AND_PAWN_PAIRS);
+    for (size_t i = 0; i < pairs * hidden; ++i)
+        net.push_back(static_cast<unsigned char>(static_cast<int8_t>(weight(rng))));
+    for (size_t i = 0; i < pairs * buckets; ++i)
+        psqt.push_back(100 * weight(rng));
+    append_leb128(net, psqt);
+    net.insert(net.end(), good.begin() + static_cast<std::ptrdiff_t>(offset + 4 + psqt_size), good.end());
+    reseal(net);
+    return net;
+}
+
+TEST(native_net, empty_pawn_pairs_evaluate_as_their_parent) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto expected = fresh_evaluations(fens);
+    const auto loaded = load_net_bytes(default_with_pawn_pairs(0));
+    ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
+    EXPECT_TRUE(nnue::uses_pawn_pairs());
+    EXPECT_EQ(fresh_evaluations(fens), expected);
+}
+
+TEST(native_net, pawn_pairs_random_tree_incremental_matches_refresh) {
+    const RestoreDefaultNet restore;
+    const auto fens = parity_positions();
+    load_default_net();
+    const auto without = fresh_evaluations(fens);
+    const auto loaded = load_net_bytes(default_with_pawn_pairs(8));
+    ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
+    EXPECT_NE(fresh_evaluations(fens), without);
+    EXPECT_GT(audit_random_trees(), 1000);
+    for (const char * fen : {
+             "4k3/2p1p3/8/1P1P1P2/2p1p1p1/8/1P1P1P2/4K3 b - - 0 1",
+             "3k4/1P3P2/8/2pPp3/8/8/1p3p2/3K4 w - c6 0 1"}) {
+        Board b{fen};
+        const auto live = std::make_unique<nnue::Net>();
+        live->refresh();
+        int checked = 0;
+        std::mt19937 rng(5);
+        if (b.side == white)
+            audit_tree<white>(b, *live, rng, 4, checked);
+        else
+            audit_tree<black>(b, *live, rng, 4, checked);
+        EXPECT_GT(checked, 0) << fen;
+    }
+}
 
 TEST(native_net, enyo_halfka_twin_evaluates_as_its_source) {
     const RestoreDefaultNet restore;

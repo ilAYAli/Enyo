@@ -16,8 +16,9 @@
 //                           (NetLayout; architecture.json defines it)
 //       then with that layout, F = 22528
 //       HalfKAv2_hm features (input_set 0) or 24576 Enyo HalfKA features
-//       (input_set 1, see enyo_halfka.hpp), T = 59808 FullThreats features,
-//       H = hidden, P = psqt_buckets:
+//       (input_set 1, see enyo_halfka.hpp), T = 59808 FullThreats features
+//       (threats 1), 4560 pawn pairs after them (threats 2), H = hidden,
+//       P = psqt_buckets:
 //           biases          i16[H]
 //           HalfKA weights  leb i16[F][H]
 //           HalfKA PSQT     leb i32[F][P]
@@ -70,7 +71,7 @@ NetMetadata loaded_metadata;
 
 constexpr bool loadable(const NetLayout & l) {
     return (l.input_set == INPUT_SET_HALFKAV2_HM || l.input_set == INPUT_SET_ENYO_HALFKA)
-        && l.threats == 1
+        && (l.threats == THREATS_FULL || l.threats == THREATS_FULL_AND_PAWN_PAIRS)
         && (l.hidden == hidden_size || l.hidden == hidden_size_1280)
         && l.psqt_buckets == output_buckets
         && l.stacks == output_buckets
@@ -106,10 +107,10 @@ std::string format_layout(const NetLayout & l) {
 }
 
 std::string loadable_layouts() {
-    return std::format("input_set {}|{} threats 1 hidden {}|{} psqt_buckets {} stacks {} "
+    return std::format("input_set {}|{} threats {}|{} hidden {}|{} psqt_buckets {} stacks {} "
                        "fc0_out {}|{} fc1_out {} bucket_scheme {}|{}",
-                       INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA, hidden_size, hidden_size_1280,
-                       output_buckets, output_buckets, LayerStack::fc0_out, WideLayerStack::fc0_out,
+                       INPUT_SET_HALFKAV2_HM, INPUT_SET_ENYO_HALFKA, THREATS_FULL,
+                       THREATS_FULL_AND_PAWN_PAIRS, hidden_size, hidden_size_1280, output_buckets, output_buckets, LayerStack::fc0_out, WideLayerStack::fc0_out,
                        LayerStack::fc1_out, BUCKET_SCHEME_PIECE_COUNT, BUCKET_SCHEME_PHASE);
 }
 
@@ -376,9 +377,10 @@ LoadResult Model::load_enyo_payload(const NetLayout & layout, std::span<const un
     const size_t halfka_rows = king_inputs == KingInputs::enyo_halfka
         ? enyo_halfka::dimensions
         : halfka_v2_hm::dimensions;
-    constexpr size_t threat_rows = full_threats::dimensions;
+    const bool with_pairs = layout.threats == THREATS_FULL_AND_PAWN_PAIRS;
+    const size_t threat_rows = full_threats::dimensions + (with_pairs ? pawn_pairs::dimensions : 0);
 
-    feature_variant_ = FeatureVariant::current;
+    feature_variant_ = with_pairs ? FeatureVariant::current_with_pairs : FeatureVariant::current;
     king_inputs_ = king_inputs;
     bucket_scheme_ = bucket_scheme;
     hidden_ = hidden;
