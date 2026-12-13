@@ -69,19 +69,7 @@ brew install ilAYAli/enyo/enyo
 
 Windows and Linux: download the build for your CPU from the
 [latest release](https://github.com/ilAYAli/Enyo/releases/latest).
-Pick the fastest one your CPU runs:
-
-| Build | CPUs |
-|---|---|
-| `avx512-vnni` | AMD Zen 4 and 5; Intel with AVX-512 (Ice Lake, Rocket Lake, Sapphire Rapids) |
-| `avx512` | Intel Skylake-X and other AVX-512 CPUs without VNNI |
-| `avx2-vnni` | Intel 12th generation and later desktops and laptops |
-| `avx2` | Intel Haswell and later, AMD Zen 1 to 3 |
-| `x86-64-v2` | older x86-64 CPUs |
-| `armv8-dotprod` | Linux ARM64 with dot product (most ARM servers, Raspberry Pi 5) |
-| `armv8` | older Linux ARM64, such as Raspberry Pi 4 |
-
-A build the CPU cannot run exits at once with an illegal-instruction error.
+The release page lists which build fits which CPU.
 
 ## Build
 

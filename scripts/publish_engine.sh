@@ -43,18 +43,27 @@ bench=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
 notes=$(cat <<EOF
 Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
 
-Pick the fastest build your CPU runs:
+Windows and Linux: pick the fastest build your CPU runs.
 
-- Windows and Linux x86-64: avx512-vnni (AMD Zen 4 and 5, Intel with
-  AVX-512 such as Ice Lake, Rocket Lake, Sapphire Rapids), avx512,
-  avx2-vnni (Intel 12th generation and later desktops and laptops),
-  avx2 (Intel Haswell and later, AMD Zen 1 to 3), x86-64-v2 (older CPUs).
-- Linux ARM64: armv8-dotprod (most ARM servers, Raspberry Pi 5),
-  armv8 (older, such as Raspberry Pi 4).
-- macOS (Apple Silicon, macOS 14 or later): install with
-  \`brew install ilAYAli/enyo/enyo\`. The apple-m1 download here is not
-  notarized, so macOS blocks it; to use it anyway, run
-  \`xattr -d com.apple.quarantine\` on it before its first start.
+| Build | CPUs |
+|---|---|
+| \`avx512-vnni\` | AMD Zen 4 and 5; Intel with AVX-512 (Ice Lake, Rocket Lake, Sapphire Rapids) |
+| \`avx512\` | Intel Skylake-X and other AVX-512 CPUs without VNNI |
+| \`avx2-vnni\` | Intel 12th generation and later desktops and laptops |
+| \`avx2\` | Intel Haswell and later, AMD Zen 1 to 3 |
+| \`x86-64-v2\` | older x86-64 CPUs |
+| \`armv8-dotprod\` | Linux ARM64 with dot product (most ARM servers, Raspberry Pi 5) |
+| \`armv8\` | older Linux ARM64, such as Raspberry Pi 4 |
+
+A build the CPU cannot run exits at once with an illegal-instruction error.
+
+macOS (Apple Silicon, macOS 14 or later):
+
+\`\`\`sh
+brew install ilAYAli/enyo/enyo
+\`\`\`
+
+The \`apple-m1\` download here is not notarized, so macOS blocks it; to use it anyway, run \`xattr -d com.apple.quarantine\` on it before its first start.
 
 The binaries are attached a few minutes after the release is published.
 EOF
