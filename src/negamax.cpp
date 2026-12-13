@@ -2321,7 +2321,8 @@ PHASE int finish_node(Node<Us, node_type> & n)
                          n.move_count != 0 ? depth : std::min(MAX_PLY - 1, depth + 6), best_move,
                          n.unadjusted_static_eval);
 
-    if (!ss->in_check && !(best_move && is_capture(best_move)) && (best_value > ss->static_eval) == bool(best_move)) {
+    if (!ss->in_check && (best_value > ss->static_eval) == bool(best_move)
+        && !(best_move && is_capture(best_move) && see_ge<Us>(b, n.ni, best_move, 0))) {
         const int bonus = std::clamp((best_value - ss->static_eval) * depth * (best_move ? params::corr_bonus_best : params::corr_bonus_none) / 128,
                                      -correction_history_limit / 4, correction_history_limit / 4);
         h.add_correction(Us, ss, params::corr_update * bonus / 1024);
