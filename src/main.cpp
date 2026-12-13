@@ -109,7 +109,11 @@ void apply_configured_uci_options(Uci & uci)
 
 } // anon ns
 
+#if ENYO_DLL
+extern "C" __declspec(dllexport) int enyo_main(int argc, char **argv)
+#else
 int main(int argc, char **argv)
+#endif
 {
 #if defined(__GLIBC__)
     // The ~9 MB each search allocates would otherwise come from fresh mmaps and

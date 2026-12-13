@@ -375,6 +375,37 @@ if(WIN32)
     target_link_options(enyo PRIVATE -Wl,--stack,67108864)
 endif()
 
+# Named builds say which build to take instead of dying on an illegal
+# instruction; this file must run on any x86-64.
+if(ENYO_ARCH MATCHES "^(x86-64|avx)")
+    target_sources(enyo PRIVATE src/cpu/check.cpp)
+    set_source_files_properties(src/cpu/check.cpp PROPERTIES
+        COMPILE_DEFINITIONS ENYO_BUILD_ARCH="${ENYO_ARCH}"
+        COMPILE_OPTIONS "-march=x86-64;-fno-lto")
+endif()
+
+# The universal Windows package: one enyo-<arch>.dll per level, the launcher
+# enyo.exe that loads the right one, and the net as enyo.nn beside them.
+if(WIN32)
+    add_library(enyo_dll SHARED EXCLUDE_FROM_ALL ${ENYO_ENGINE_SOURCES})
+    set_target_properties(enyo_dll PROPERTIES PREFIX "" OUTPUT_NAME "enyo-${ENYO_ARCH}")
+    target_compile_definitions(enyo_dll PRIVATE
+        ENYO_DLL=1 ENYO_USE_SYZYGY=$<BOOL:${ENYO_USE_SYZYGY}>)
+    target_include_directories(enyo_dll PRIVATE ${CMAKE_BINARY_DIR} 3rdparty/Pyrrhic)
+    target_link_libraries(enyo_dll PRIVATE enyo_chess version_lib ws2_32)
+    if(ENYO_USE_SYZYGY)
+        target_link_libraries(enyo_dll PRIVATE pyrrhic_lib)
+    endif()
+    target_link_options(enyo_dll PRIVATE -static -s)
+
+    add_executable(enyo_launcher EXCLUDE_FROM_ALL src/cpu/launcher.cpp)
+    set_target_properties(enyo_launcher PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/launcher OUTPUT_NAME enyo)
+    target_compile_options(enyo_launcher PRIVATE -march=x86-64 -fno-lto)
+    # Search threads take their stack size from the exe, not the DLL.
+    target_link_options(enyo_launcher PRIVATE -Wl,--stack,67108864)
+endif()
+
 if(ENYO_USE_SYZYGY)
     target_link_libraries(enyo PRIVATE pyrrhic_lib)
 endif()

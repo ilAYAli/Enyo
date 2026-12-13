@@ -123,6 +123,12 @@ void load_embedded_default_eval()
 {
     const auto * data = nnue::embedded_network_data();
     const auto   size = nnue::embedded_network_size();
+    if (!data) {
+        print_info("info string ERROR: enyo.nn is not beside enyo.exe; "
+            "keep all files of the download in one folder\n", eventlog::Log::error);
+        // std::exit would wait on Windows for the thread that reads stdin.
+        std::_Exit(EXIT_FAILURE);
+    }
     const auto enyo = nnue::load_enyo_network(data, size);
     if (enyo.status == nnue::LoadStatus::loaded) {
         note_native_net();

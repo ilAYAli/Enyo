@@ -43,12 +43,23 @@ bench=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
 notes=$(cat <<EOF
 Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
 
-**Windows and Linux: not sure which one? Take \`avx2\`.** It runs on almost every PC from the last ten years. If it crashes when a search starts, take \`x86-64-v2\`.
+**Windows:** run \`enyo-$name-windows-setup.exe\`. It works on every 64-bit PC and selects the fastest engine for your CPU automatically. Then add the installed \`enyo.exe\` to your chess GUI; the installer shows its path.
 
-A build made for your CPU is faster. To find the name of your CPU:
+Without installing: unzip \`enyo-$name-windows.zip\`, keep the files together, and add its \`enyo.exe\` instead.
 
-- Windows: press Ctrl+Shift+Esc, then Performance > CPU. The name is at the top right.
-- Linux: run \`lscpu | grep "Model name"\`.
+**Linux:** choose the build for your CPU from the table below. \`avx2\` is compatible with most x86-64 CPUs made since 2013. To find the name of your CPU, run \`lscpu | grep "Model name"\`.
+
+**macOS** (Apple Silicon, macOS 14 or later):
+
+\`\`\`sh
+brew install ilAYAli/enyo/enyo
+\`\`\`
+
+The \`apple-m1\` download here is not notarized, so macOS blocks it; to use it anyway, run \`xattr -d com.apple.quarantine\` on it before its first start.
+
+### Builds by CPU
+
+The Windows builds listed here are single-file alternatives to the installer.
 
 | Your CPU | Build |
 |---|---|
@@ -66,15 +77,7 @@ A build made for your CPU is faster. To find the name of your CPU:
 
 Example: "11th Gen Intel(R) Core(TM) i9-11900" is 11th generation, so \`avx512-vnni\`. If the name does not say the generation, it is the first one or two digits of the model number: i7-**9**700 is 9th, i5-**13**600 is 13th.
 
-A few Ryzen 7000 laptop chips are older designs: if \`avx512-vnni\` crashes when a search starts, take \`avx2\`.
-
-macOS (Apple Silicon, macOS 14 or later):
-
-\`\`\`sh
-brew install ilAYAli/enyo/enyo
-\`\`\`
-
-The \`apple-m1\` download here is not notarized, so macOS blocks it; to use it anyway, run \`xattr -d com.apple.quarantine\` on it before its first start.
+Some Ryzen 7000 laptop CPUs use an older design without AVX-512 and need \`avx2\`.
 
 The binaries are attached a few minutes after the release is published.
 EOF

@@ -67,9 +67,12 @@ macOS (Apple Silicon, macOS 14 or later):
 brew install ilAYAli/enyo/enyo
 ```
 
-Windows and Linux: download the build for your CPU from the
-[latest release](https://github.com/ilAYAli/Enyo/releases/latest).
-The release page lists which build fits which CPU.
+Windows: run the installer from the
+[latest release](https://github.com/ilAYAli/Enyo/releases/latest). It works on
+every 64-bit PC and shows the path to add in your GUI.
+
+Linux: download the build for your CPU from the same page, which lists the
+build for each CPU.
 
 ## Build
 

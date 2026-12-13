@@ -92,11 +92,13 @@ jobs:
       # PGO trains on bench: it gains 2-9% on macOS, while on Linux the plain
       # build was faster on 5 of 6 hosts.
       - name: Build
+        env:
+          TARGETS: ${{ matrix.os == 'windows' && 'enyo enyo_dll enyo_launcher' || 'enyo' }}
         run: |
           configure() {
             cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF \
               -DENYO_ARCH=${{ matrix.arch }} $CMAKE_VERSION_ARG $CMAKE_ARGS "$@"
-            cmake --build build -j4 --target enyo
+            cmake --build build -j4 --target $TARGETS
           }
           if [ "${PGO:-}" = 1 ]; then
             configure -DENYO_PGO=generate
@@ -115,6 +117,13 @@ jobs:
           if [ ${{ matrix.os }} = windows ]; then
             cp build/enyo.exe dist/$name/$name.exe
             (cd dist && zip -qr $name.zip $name)
+            mkdir universal
+            cp build/enyo-${{ matrix.arch }}.dll universal/
+            if [ ${{ matrix.arch }} = x86-64-v2 ]; then
+              cp build/launcher/enyo.exe LICENSE universal/
+              cp build/enyo-*.nn universal/enyo.nn
+              echo "$VERSION" > universal/version
+            fi
           else
             cp build/enyo dist/$name/$name
             tar -C dist -czf dist/$name.tar.gz $name
@@ -128,7 +137,7 @@ jobs:
           set +e
           out=$(build/enyo bench 2>&1); rc=$?
           set -e
-          if [ $rc -eq 132 ]; then
+          if [ $rc -eq 132 ] || [[ $out == *"does not run on this CPU"* ]]; then
             echo "::notice::${{ matrix.arch }} does not run on this runner's CPU; bench skipped"
             exit 0
           fi
@@ -144,8 +153,52 @@ jobs:
             dist/*.tar.gz
             dist/expected-bench
 
-  bench-windows:
+      - uses: actions/upload-artifact@v7
+        if: matrix.os == 'windows'
+        with:
+          name: universal-part-${{ matrix.arch }}
+          path: universal
+
+  # For every Windows PC: enyo.exe loads the engine DLL that fits the CPU, and
+  # all of them share one net. As an installer, and as a zip for those who
+  # want to place the files themselves.
+  windows-universal:
     needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: universal-part-*
+          merge-multiple: true
+          path: parts
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-x86-64-v2
+          path: v2
+      - name: Package
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy nsis
+          [ "$(ls parts/*.dll | wc -l)" = 5 ]
+          version=$(cat parts/version)
+          name=enyo-$version-windows
+          rm parts/version
+          mkdir dist
+          mv parts dist/$name
+          (cd dist && zip -qr $name.zip $name)
+          makensis -V2 -WX -DVERSION=$version -DPACKAGE="$PWD/dist/$name" \
+            -DOUTPUT="$PWD/dist/$name-setup.exe" scripts/windows/setup.nsi
+          cp v2/expected-bench dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-universal
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/expected-bench
+
+  bench-windows:
+    needs: [build, windows-universal]
     runs-on: windows-latest
     defaults:
       run:
@@ -168,7 +221,7 @@ jobs:
             nodes=$(echo "$out" | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$' || true)
             # Git Bash reports STATUS_ILLEGAL_INSTRUCTION as 132 (SIGILL), a
             # WSL shell as 29 (0xC000001D cut to 8 bits).
-            if [ $rc -eq 132 ] || [ $rc -eq 29 ]; then
+            if [ $rc -eq 132 ] || [ $rc -eq 29 ] || [[ $out == *"does not run on this CPU"* ]]; then
               echo "::notice::$(basename "$exe") does not run on this runner's CPU; bench skipped"
             elif [ "$nodes" = "$expected" ]; then
               echo "$(basename "$exe"): bench $nodes"
@@ -178,6 +231,22 @@ jobs:
             fi
           done
           exit $status
+
+      - name: Installer
+        env:
+          # Git Bash would turn /S into a path.
+          MSYS_NO_PATHCONV: 1
+        run: |
+          windows-universal/*-setup.exe /S
+          dir=$(cygpath -u "$LOCALAPPDATA")/Programs/Enyo
+          nodes=$("$dir/enyo.exe" bench | grep -oE 'Nodes searched: [0-9]+' | grep -oE '[0-9]+$')
+          echo "installed: bench $nodes"
+          [ "$nodes" = "$(cat windows-universal/expected-bench)" ]
+          # The uninstaller goes on in a copy of itself after it returns.
+          "$dir/uninstall.exe" /S
+          for _ in $(seq 30); do [ -e "$dir" ] || exit 0; sleep 1; done
+          ls "$dir"
+          exit 1
 
   publish:
     needs: [build, bench-windows]
@@ -192,5 +261,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload ${{ github.event.release.tag_name || inputs.release }} dist/*.zip dist/*.tar.gz \
+          gh release upload ${{ github.event.release.tag_name || inputs.release }} dist/*.zip dist/*.tar.gz dist/*-setup.exe \
             --repo ${{ github.repository }} --clobber
