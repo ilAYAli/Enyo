@@ -478,7 +478,9 @@ private:
         }
 
         std::print("ERROR: failed to allocate hash table\n");
-        std::exit(EXIT_FAILURE);
+        std::fflush(stdout);
+        // std::exit would wait on Windows for the thread that reads stdin.
+        std::_Exit(EXIT_FAILURE);
     }
 
     [[maybe_unused]] static size_t get_page_size() {

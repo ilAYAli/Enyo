@@ -1,6 +1,7 @@
 #pragma once
 
 #include <fstream>
+#include <istream>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -54,5 +55,8 @@ private:
     void ensure_eval_loaded();
     void ensure_hash_size();
 };
+
+// Runs the commands of `in` until quit or its end.
+void run_uci(Uci & uci, std::istream & in);
 
 }

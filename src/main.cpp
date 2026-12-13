@@ -85,17 +85,6 @@ std::string get_default_config_file_path() {
     return "";
 }
 
-void read_input_from_stdin(Uci& uci) {
-    std::string input;
-    while (std::getline(std::cin, input)) {
-        if (!input.empty()) {
-            uci(input);
-            if (uci.quitting)
-                break;
-        }
-    }
-}
-
 void apply_configured_uci_options(Uci & uci)
 {
     const auto apply = [&](std::string_view selected_name) {
@@ -347,7 +336,7 @@ int main(int argc, char **argv)
         uci(std::format("setoption name nnue_file value {}", net_file));
 
 
-    read_input_from_stdin(uci);
+    run_uci(uci, std::cin);
 
     return 0;
 }

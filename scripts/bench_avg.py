@@ -56,7 +56,7 @@ def run_perft(engine: str, engine_extra: list[str]) -> tuple[int, float, float]:
 def run_search(engine: str, engine_extra: list[str], nodes: int) -> tuple[int, float, float]:
     cmd_input = (
         "uci\nsetoption name Threads value 1\n"
-        f"position fen {FEN}\ngo nodes {nodes}\nquit\n"
+        f"position fen {FEN}\ngo nodes {nodes}\n"
     )
     out = subprocess.run(
         [engine, *engine_extra], input=cmd_input, capture_output=True, text=True, check=True

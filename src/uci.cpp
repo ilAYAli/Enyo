@@ -3,11 +3,14 @@
 #include <cmath>
 #include <cstdint>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <sstream>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <string>
 #include <string_view>
@@ -129,7 +132,8 @@ void load_embedded_default_eval()
     // The INCBIN blob is not a loadable net: a build defect, exit is correct.
     print_info(std::format("info string ERROR: embedded net: {}\n",
         enyo.error.empty() ? "not an Enyo net" : enyo.error), eventlog::Log::error);
-    std::exit(EXIT_FAILURE);
+    // std::exit would wait on Windows for the thread that reads stdin.
+    std::_Exit(EXIT_FAILURE);
 }
 
 // A rejected file leaves the current evaluator in place, or the embedded
@@ -179,6 +183,81 @@ bool load_eval_file(const std::string & value)
         ? std::string("not an Enyo net")
         : std::format("not an Enyo net ({})", enyo.error));
 }
+
+std::string first_token(const std::string & line) {
+    std::string token;
+    std::istringstream(line) >> token;
+    std::ranges::transform(token, token.begin(), ::tolower);
+    return token;
+}
+
+// `go` returns only when its search is over, so a thread of its own reads the
+// input: it can stop the search that the main thread waits for.
+class Input {
+public:
+    void read(std::istream & in) {
+        for (std::string line; std::getline(in, line);) {
+            const std::string token = first_token(line);
+            const bool quit = token == "quit";
+            {
+                // One lock for both, so a stop already taken from the queue
+                // cannot reach the next search.
+                const std::lock_guard lock(mutex_);
+                if (quit || token == "stop") {
+                    ++pending_stops_;
+                    thread::pool.stop = true;
+                }
+                lines_.push_back(std::move(line));
+            }
+            ready_.notify_one();
+            if (quit)
+                break;
+        }
+        const std::lock_guard lock(mutex_);
+        ended_ = true;
+        if (endless_search_)
+            thread::pool.stop = true;
+        ready_.notify_one();
+    }
+
+    std::optional<std::string> next() {
+        std::unique_lock lock(mutex_);
+        ready_.wait(lock, [this] { return ended_ || !lines_.empty(); });
+        if (lines_.empty())
+            return std::nullopt;
+        std::string line = std::move(lines_.front());
+        lines_.pop_front();
+        if (const std::string token = first_token(line); token == "stop" || token == "quit")
+            --pending_stops_;
+        return line;
+    }
+
+    // Starting a search clears the pool's stop flag, which may lose a stop
+    // that was read just before. An endless search also ends with the input:
+    // nobody is left to stop it.
+    void search_started(bool endless) {
+        const std::lock_guard lock(mutex_);
+        endless_search_ = endless;
+        if (pending_stops_ > 0 || (endless && ended_))
+            thread::pool.stop = true;
+    }
+
+    void reset() {
+        lines_.clear();
+        pending_stops_ = 0;
+        ended_ = endless_search_ = false;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable ready_;
+    std::deque<std::string> lines_;
+    int pending_stops_ = 0;
+    bool ended_ = false;
+    bool endless_search_ = false;
+};
+
+Input input;
 
 struct TimeAllocation {
     std::chrono::milliseconds soft{-1};  // optimum — between-iteration stop
@@ -882,7 +961,9 @@ void Uci::go(std::istringstream & iss)
         si.depth,
         si.nodes_limit);
 
+    const bool endless = alloc.hard.count() < 0 && si.nodes_limit == 0 && si.depth == MAX_PLY;
     thread::pool.init_threads(std::move(si), cfgmgr.num_threads);
+    input.search_started(endless);
 
     std::atomic_bool watchdog_stop{false};
     auto watchdog = alloc.hard.count() >= 0
@@ -902,7 +983,7 @@ void Uci::go(std::istringstream & iss)
         })
         : std::nullopt;
 
-    // bestmove must be out before the next command is read.
+    // bestmove must be out before the next command runs.
     thread::pool.wait();
     if (watchdog) {
         watchdog_stop.store(true, std::memory_order_relaxed);
@@ -934,4 +1015,17 @@ void Uci::stop() {
 void Uci::quit() {
     thread::pool.kill();
     quitting = true;
+}
+
+void enyo::run_uci(Uci & uci, std::istream & in)
+{
+    input.reset();
+    std::thread reader([&in] { input.read(in); });
+    while (!uci.quitting) {
+        const auto line = input.next();
+        if (!line)
+            break;
+        uci(*line);
+    }
+    reader.join();
 }

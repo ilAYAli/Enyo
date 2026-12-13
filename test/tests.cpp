@@ -3471,6 +3471,35 @@ TEST(syzygy_root, game_tb_positions_filter_to_best_wdl) {
     }
 }
 
+// The main thread waits for its search, so these hang if stop, quit or the
+// end of the input does not reach it.
+TEST(uci_input, ends_a_running_search) {
+    for (const char * commands : {
+            "position startpos\ngo infinite\nstop\nisready\nquit\n",
+            "position startpos\ngo infinite\nquit\n",
+            "position startpos\ngo infinite\n" }) {
+        Board b;
+        Uci uci{b};
+        std::istringstream in{commands};
+        testing::internal::CaptureStdout();
+        run_uci(uci, in);
+        const auto out = testing::internal::GetCapturedStdout();
+        EXPECT_NE(out.find("bestmove "), std::string::npos) << commands << out;
+        EXPECT_EQ(out.find("bestmove 0000"), std::string::npos) << commands << out;
+    }
+}
+
+// Scripts pipe a command and close the input: the search still finishes.
+TEST(uci_input, bounded_search_outlives_its_input) {
+    Board b;
+    Uci uci{b};
+    std::istringstream in{"position startpos\ngo depth 8\n"};
+    testing::internal::CaptureStdout();
+    run_uci(uci, in);
+    const auto out = testing::internal::GetCapturedStdout();
+    EXPECT_NE(out.find("info depth 8 "), std::string::npos) << out;
+}
+
 // --- AccumulatorCache pieces_hash regression ---------------------------------
 // The old pieces hash cancelled a pawn on N against a knight on N - 1, so
 // the refresh cache returned a stale accumulator.
