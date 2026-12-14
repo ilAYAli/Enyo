@@ -27,8 +27,6 @@ The default evaluator is Enyo's own NNUE.
 It is trained from scratch; training uses self-play/generated positions and
 binpack datasets.
 
-Nets are trained with [Enyo NNUE](https://github.com/ilAYAli/nnue).
-
 ## Board Representation
 
 Enyo was originally written from first principles rather than modeled after another engine.
@@ -67,6 +65,9 @@ macOS (Apple Silicon, macOS 14 or later):
 ```sh
 brew install ilAYAli/enyo/enyo
 ```
+
+Then add Enyo as an engine in a chess GUI such as Cute Chess, En Croissant or
+Arena.
 
 ## Build
 

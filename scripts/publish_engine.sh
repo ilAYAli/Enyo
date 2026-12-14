@@ -74,9 +74,7 @@ EOF
 notes=$(cat <<EOF
 Enyo $version with net ${net#enyo-} embedded (bench $bench).
 
-Enyo is a UCI engine: load it in a chess GUI such as Cute Chess, En Croissant or Arena.
-
-The generic downloads are 64-bit compatible and select the fastest engine for your CPU automatically. Keep the files of an archive together.
+The generic downloads are 64-bit compatible and select the fastest engine for your CPU automatically.
 
 ## Windows
 
