@@ -27,9 +27,8 @@
 
 using namespace enyo;
 
-// ", using enyo-23.0.0-rc7 trained 22/11-26" for a native net, empty
-// otherwise (.nnue nets carry no name). The trained date is stored as
-// 2026-11-22T11:58Z.
+// " using net enyo-29.4.9" for a native net, empty otherwise (.nnue nets carry
+// no name).
 static std::string describe_native_net(const std::string & path)
 {
     const auto metadata = path.empty()
@@ -37,13 +36,7 @@ static std::string describe_native_net(const std::string & path)
         : nnue::peek_net_metadata(path.c_str());
     if (!metadata)
         return {};
-    std::string text = " using net: " + (metadata->name.empty() ? std::string{"unnamed"} : metadata->name);
-    const auto & t = metadata->trained;
-    if (t.size() >= 10 && t[4] == '-' && t[7] == '-')
-        text += std::format(" trained {}/{}-{}", t.substr(8, 2), t.substr(5, 2), t.substr(2, 2));
-    else if (!t.empty())
-        text += " trained " + t;
-    return text;
+    return " using net " + (metadata->name.empty() ? std::string{"unnamed"} : metadata->name);
 }
 
 namespace {
@@ -267,7 +260,7 @@ int main(int argc, char **argv)
     // After the config and --net are known, so the banner names the net used; only
     // its header is read.
     // Not an "id" line: UCI allows only "id name" and "id author".
-    const auto banner = g_build_info
+    const auto banner = g_version
         + describe_native_net(net_file.empty() ? cfgmgr.nnue_file : net_file);
     std::print("{}\n", banner);
     if (!config_file_path.empty())

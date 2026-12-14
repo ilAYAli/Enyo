@@ -9,6 +9,7 @@ set -euo pipefail
 
 repo=ilAYAli/Enyo
 coordinator=pwa-llm
+nnue_repo=git@github.com:ilAYAli/nnue.git
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -40,6 +41,9 @@ git fetch -q origin
 [[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || die "main is not origin/main"
 [[ $(git ls-remote public refs/heads/main | cut -f1) == $(git rev-parse HEAD) ]] \
     || die "public main is not origin/main"
+
+git ls-remote --exit-code --tags "$nnue_repo" "refs/tags/nnue/$name" >/dev/null \
+    || die "$name has no tag in the nnue repo: run tools/tag_reference.sh $name there"
 
 gh auth status >/dev/null 2>&1 || die "gh is not logged in"
 ! gh release view "net-$version" -R "$repo" >/dev/null 2>&1 || die "release net-$version exists"

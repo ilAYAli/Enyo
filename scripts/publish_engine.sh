@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
-# Creates the engine release of main: named by its commit hash as the engine
-# names itself, or with a version (tag v1.0, engine "Enyo 1.0" with only the
-# public options) for releases meant for rating lists and GUI users.
-# Publishing it runs the workflow that builds, checks and attaches the
-# binaries. When they are attached, the Homebrew tap is pointed at the macOS
-# one. Run from a clean main on a host where gh is logged in.
+# Publishes main as engine release <version>: tag v0.1, engine "Enyo 0.1".
+# A published tag never moves, so the release workflow builds and checks first,
+# and the tag and release are created from those files when it has passed. A
+# failed build costs no version number. Last, the Homebrew tap is pointed at
+# the macOS file. Run from a clean main on a host where gh is logged in.
 #
-#   scripts/publish_engine.sh [--dry-run] [version]
+#   scripts/publish_engine.sh [--dry-run|--build-only] <version>
+#
+# --build-only stops before anything is published; publishing the same commit
+# and version afterwards uses that build.
 set -euo pipefail
 
 repo=ilAYAli/Enyo
 
 die() { echo "error: $*" >&2; exit 1; }
 
-dry=0
-[[ ${1:-} == --dry-run ]] && { dry=1; shift; }
-version=${1:-}
-[[ -z $version || $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "version must look like 1.0"
+dry=0 build_only=0
+case ${1:-} in
+    --dry-run) dry=1; shift ;;
+    --build-only) build_only=1; shift ;;
+esac
+[[ $# -eq 1 ]] || die "usage: $0 [--dry-run|--build-only] <version>"
+version=$1
+number='(0|[1-9][0-9]*)'
+[[ $version =~ ^$number\.$number(\.[1-9][0-9]*)?$ ]] || die "version must look like 0.1 or 0.1.1"
+tag=v$version
 
 src=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$src"
@@ -29,18 +37,19 @@ git fetch -q origin
     || die "public main is not origin/main"
 gh auth status >/dev/null 2>&1 || die "gh is not logged in"
 
-hash=$(git rev-parse --short=7 HEAD)
-if [[ -n $version ]]; then
-    tag=v$version name=$version
-else
-    tag=$hash name=$hash
-fi
+commit=$(git rev-parse HEAD)
+tags=$(git ls-remote --tags --refs origin 'v*' && git ls-remote --tags --refs public 'v*') \
+    || die "could not list the tags"
+newest=$(sed -nE 's|.*refs/tags/v([0-9.]+)$|\1|p' <<<"$tags" | sort -V | tail -1)
+[[ $version != "$newest" ]] || die "version $version is already tagged"
+[[ $(printf '%s\n' "$newest" "$version" | sort -V | tail -1) == "$version" ]] \
+    || die "version $version is not higher than $newest"
 ! gh release view "$tag" -R "$repo" >/dev/null 2>&1 || die "release $tag exists"
 net=$(sed -nE 's|^set\(ENYO_NET_URL ".*/(enyo-[0-9.]+)\.nn"\)|\1|p' CMakeLists.txt)
 [[ -n $net ]] || die "no default net in CMakeLists.txt"
 bench=$(git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$')
 
-files=https://github.com/$repo/releases/download/$tag/enyo-$name
+files=https://github.com/$repo/releases/download/$tag/enyo-$version
 
 # Rows "CPU | build" with a download link: x86_rows <os> <extension>
 x86_rows() {
@@ -63,7 +72,7 @@ EOF
 # GitHub lists all files in one flat list, so the notes link to them: the
 # choice most people need first, the separate builds folded away.
 notes=$(cat <<EOF
-Enyo $name${version:+ (commit $hash)} with net ${net#enyo-} embedded (bench $bench).
+Enyo $version with net ${net#enyo-} embedded (bench $bench).
 
 Enyo is a UCI engine: load it in a chess GUI such as Cute Chess, En Croissant or Arena.
 
@@ -118,16 +127,44 @@ EOF
 )
 
 if (( dry )); then
-    echo "dry run: would create release $tag, \"Enyo $name\":"
+    echo "dry run: would create release $tag, \"Enyo $version\":"
     echo
     echo "$notes"
     exit 0
 fi
 
-gh release create "$tag" -R "$repo" --target "$(git rev-parse HEAD)" --latest \
-    --title "Enyo $name" --notes "$notes"
-sleep 10
-run=$(gh run list -R "$repo" -w release -e release -L 1 --json databaseId -q '.[0].databaseId')
-echo "binaries: https://github.com/$repo/actions/runs/$run"
-gh run watch "$run" -R "$repo" --exit-status >/dev/null || die "the release build failed"
-"$src/scripts/update_tap.sh" "$tag"
+# The newest run of this commit and version: runs [jq filter]
+newest_run() {
+    gh run list -R "$repo" -w release -c "$commit" -L 50 --json databaseId,displayTitle,conclusion \
+        -q "[.[] | select(.displayTitle == \"Enyo $version\") $*][0].databaseId // empty"
+}
+
+run=$(newest_run '| select(.conclusion == "success")')
+if [[ -z $run ]]; then
+    before=$(newest_run)
+    gh workflow run release -R "$repo" --ref main -f version="$version" >/dev/null
+    for _ in $(seq 30); do
+        sleep 2
+        run=$(newest_run)
+        [[ $run == "$before" ]] || break
+    done
+    [[ -n $run && $run != "$before" ]] || die "the release workflow did not start on $commit"
+    echo "building: https://github.com/$repo/actions/runs/$run"
+    gh run watch "$run" -R "$repo" --exit-status >/dev/null \
+        || die "the release build failed; nothing is published"
+fi
+echo "built: https://github.com/$repo/actions/runs/$run"
+(( ! build_only )) || exit 0
+
+dist=$(mktemp -d)
+trap 'rm -rf "$dist"' EXIT
+gh run download "$run" -R "$repo" -n release-files -D "$dist"
+[[ $(ls "$dist"/enyo-"$version"-* | wc -l) -eq 17 ]] || die "the build does not have 17 files"
+
+gh release create "$tag" -R "$repo" --target "$commit" --latest \
+    --title "Enyo $version" --notes "$notes" "$dist"/*
+echo "release: https://github.com/$repo/releases/tag/$tag"
+git fetch -q public "refs/tags/$tag:refs/tags/$tag"
+[[ $(git rev-parse "$tag^{commit}") == "$commit" ]] || die "$tag is not $commit"
+git push -q origin "refs/tags/$tag"
+"$src/scripts/update_tap.sh" "$version"

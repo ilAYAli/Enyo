@@ -1,24 +1,22 @@
 name: release
 
-# One binary per OS and instruction-set level for each engine release (made
-# by scripts/publish_engine.sh); net releases (net-A.P.I) get none. A
-# numbered release (tag v1.0) builds "Enyo 1.0" with the public options.
+# One binary per OS and instruction-set level, named and checked for an engine
+# release. With a version (0.1) the engine names itself "Enyo 0.1" and lists
+# the public options; without one it is a trial build named by its commit.
 # Each must reproduce the bench node count of the last commit subject that
 # records one; a build that cannot run on the runner's CPU is skipped, not
-# failed. Run by hand with a release name to attach binaries built from the
-# chosen ref to an existing release; without one, the run only builds and
-# checks.
+# failed. The run publishes nothing: a published tag never moves, so
+# scripts/publish_engine.sh creates it only when the whole run has passed.
+run-name: ${{ inputs.version && format('Enyo {0}', inputs.version) || 'trial build' }}
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
-      release:
-        description: Release to attach the binaries to (empty to build and check only)
+      version:
+        description: Version such as 0.1 (empty for a trial build)
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   # LLVM 22 miscompiled the NNUE accumulator refresh: stay on 21.
@@ -27,7 +25,6 @@ env:
 
 jobs:
   build:
-    if: ${{ !startsWith(github.event.release.tag_name, 'net-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,13 +50,17 @@ jobs:
           fetch-depth: 0
 
       - name: Version
+        env:
+          RELEASE: ${{ inputs.version }}
         run: |
-          tag=${{ github.event.release.tag_name || inputs.release }}
-          if [[ $tag =~ ^v[0-9] ]]; then
-            echo "VERSION=${tag#v}" >> $GITHUB_ENV
-            echo "CMAKE_VERSION_ARG=-DENYO_VERSION=${tag#v}" >> $GITHUB_ENV
+          if [[ -z $RELEASE ]]; then
+            echo "VERSION=$(git rev-parse --short=7 HEAD)" >> $GITHUB_ENV
+          elif [[ $RELEASE =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "VERSION=$RELEASE" >> $GITHUB_ENV
+            echo "CMAKE_VERSION_ARG=-DENYO_VERSION=$RELEASE" >> $GITHUB_ENV
           else
-            echo "VERSION=${tag:-$(git rev-parse --short HEAD)}" >> $GITHUB_ENV
+            echo "::error::version must look like 0.1"
+            exit 1
           fi
 
       - name: Toolchain
@@ -138,6 +139,14 @@ jobs:
             fi
           fi
           git log -1 -E --grep='bench [0-9]+$' --format=%s | grep -oE '[0-9]+$' > dist/expected-bench
+
+      - name: Name
+        if: matrix.os != 'windows' && inputs.version != ''
+        run: |
+          set +e
+          out=$(echo uci | build/enyo 2>&1)
+          set -e
+          [[ $out == *"does not run on this CPU"* ]] || grep -qx "id name Enyo $VERSION" <<<"$out"
 
       - name: Bench
         if: matrix.os != 'windows'
@@ -295,18 +304,22 @@ jobs:
           ls "$dir"
           exit 1
 
-  publish:
+  # The files of a release in one artifact, for scripts/publish_engine.sh.
+  release-files:
     needs: [build, linux-universal, bench-windows]
-    if: github.event_name == 'release' || inputs.release != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: dist
-      - name: Upload
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Collect
         run: |
-          gh release upload ${{ github.event.release.tag_name || inputs.release }} dist/*.zip dist/*.tar.gz dist/*-installer.exe \
-            --repo ${{ github.repository }} --clobber
+          mkdir files
+          mv dist/*.zip dist/*.tar.gz dist/*-installer.exe files/
+          ls -l files
+          [ "$(ls files | wc -l)" = 17 ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: files
