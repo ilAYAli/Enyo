@@ -226,8 +226,8 @@ endif()
 # magic); catch anything else here rather than at engine startup.
 set(ENYO_EVAL_NET "$ENV{HOME}/assets/nets/reference.nn" CACHE FILEPATH "Net embedded as the default")
 # Without a local net, the published one is fetched into the build dir.
-set(ENYO_NET_URL "https://github.com/ilAYAli/Enyo/releases/download/net-29.4.9/enyo-29.4.9.nn")
-set(ENYO_NET_SHA256 "e8d6f93d003ea3340478ed3e27987298c16de9c2a9e779c86afcc4701c708983")
+set(ENYO_NET_URL "https://github.com/ilAYAli/Enyo/releases/download/net-32.0.1/enyo-32.0.1.nn")
+set(ENYO_NET_SHA256 "a7c6fb8c96c7d69f00079babfb5e109884b02cf52f0ac79ccd91c787f81c413f")
 if(NOT EXISTS "${ENYO_EVAL_NET}")
     get_filename_component(ENYO_NET_NAME "${ENYO_NET_URL}" NAME)
     set(ENYO_EVAL_NET "${CMAKE_BINARY_DIR}/${ENYO_NET_NAME}")
