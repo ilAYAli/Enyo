@@ -1405,7 +1405,6 @@ TEST(network_loader, embedded_default_loads) {
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
     EXPECT_EQ(nnue::generation(), generation + 1);
     EXPECT_TRUE(nnue::enabled());
-    EXPECT_FALSE(nnue::uses_pawn_pairs());
     EXPECT_FALSE(nnue::loaded_net_metadata().name.empty());
 }
 
@@ -2056,6 +2055,11 @@ void append_leb128(std::vector<unsigned char> & out, const std::vector<T> & valu
     out.insert(out.end(), encoded.begin(), encoded.end());
 }
 
+size_t threat_rows_of(const std::vector<unsigned char> & blob) {
+    const bool pairs = read_u32(blob, payload_offset(blob) + 4) == nnue::THREATS_FULL_AND_PAWN_PAIRS;
+    return nnue::full_threats::dimensions + (pairs ? nnue::pawn_pairs::dimensions : 0);
+}
+
 // The embedded default (input_set 0) rewritten as an input_set-1 net: every
 // Enyo HalfKA row takes the HalfKAv2_hm row of the same (oriented king,
 // piece, square), both kings the shared king plane. The two nets compute the
@@ -2122,28 +2126,33 @@ const std::vector<unsigned char> & enyo_halfka_twin_of_default() {
 
 } // namespace
 
-std::vector<unsigned char> default_with_pawn_pairs(int weight_range) {
+std::vector<unsigned char> default_with_pair_rows(std::optional<int> weight_range) {
     constexpr size_t buckets = nnue::output_buckets;
     constexpr size_t threats = nnue::full_threats::dimensions;
-    constexpr size_t pairs = nnue::pawn_pairs::dimensions;
     const auto good = embedded_blob();
     const size_t hidden = hidden_of(good);
     const size_t layout = payload_offset(good);
+    const size_t rows = threat_rows_of(good);
     size_t offset = layout + layout_block + 2 * hidden;
     for (int section = 0; section < 2; ++section)
         offset += 4 + read_u32(good, offset);
-    offset += threats * hidden;
+    std::vector<unsigned char> net(
+        good.begin(), good.begin() + static_cast<std::ptrdiff_t>(offset + threats * hidden));
+    offset += rows * hidden;
     const uint32_t psqt_size = read_u32(good, offset);
-    auto psqt = decode_leb128<int32_t>(good.data() + offset + 4, psqt_size, threats * buckets);
+    auto psqt = decode_leb128<int32_t>(good.data() + offset + 4, psqt_size, rows * buckets);
+    psqt.resize(threats * buckets);
 
-    std::mt19937 rng(11);
-    std::uniform_int_distribution<int> weight(-weight_range, weight_range);
-    std::vector<unsigned char> net(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(offset));
-    patch_u32(net, layout + 4, nnue::THREATS_FULL_AND_PAWN_PAIRS);
-    for (size_t i = 0; i < pairs * hidden; ++i)
-        net.push_back(static_cast<unsigned char>(static_cast<int8_t>(weight(rng))));
-    for (size_t i = 0; i < pairs * buckets; ++i)
-        psqt.push_back(100 * weight(rng));
+    patch_u32(net, layout + 4, weight_range ? nnue::THREATS_FULL_AND_PAWN_PAIRS : nnue::THREATS_FULL);
+    if (weight_range) {
+        constexpr size_t pairs = nnue::pawn_pairs::dimensions;
+        std::mt19937 rng(11);
+        std::uniform_int_distribution<int> weight(-*weight_range, *weight_range);
+        for (size_t i = 0; i < pairs * hidden; ++i)
+            net.push_back(static_cast<unsigned char>(static_cast<int8_t>(weight(rng))));
+        for (size_t i = 0; i < pairs * buckets; ++i)
+            psqt.push_back(100 * weight(rng));
+    }
     append_leb128(net, psqt);
     net.insert(net.end(), good.begin() + static_cast<std::ptrdiff_t>(offset + 4 + psqt_size), good.end());
     reseal(net);
@@ -2153,9 +2162,11 @@ std::vector<unsigned char> default_with_pawn_pairs(int weight_range) {
 TEST(native_net, empty_pawn_pairs_evaluate_as_their_parent) {
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
-    load_default_net();
+    auto loaded = load_net_bytes(default_with_pair_rows(std::nullopt));
+    ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
+    EXPECT_FALSE(nnue::uses_pawn_pairs());
     const auto expected = fresh_evaluations(fens);
-    const auto loaded = load_net_bytes(default_with_pawn_pairs(0));
+    loaded = load_net_bytes(default_with_pair_rows(0));
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
     EXPECT_TRUE(nnue::uses_pawn_pairs());
     EXPECT_EQ(fresh_evaluations(fens), expected);
@@ -2164,9 +2175,11 @@ TEST(native_net, empty_pawn_pairs_evaluate_as_their_parent) {
 TEST(native_net, pawn_pairs_random_tree_incremental_matches_refresh) {
     const RestoreDefaultNet restore;
     const auto fens = parity_positions();
-    load_default_net();
+    auto loaded = load_net_bytes(default_with_pair_rows(std::nullopt));
+    ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
+    EXPECT_FALSE(nnue::uses_pawn_pairs());
     const auto without = fresh_evaluations(fens);
-    const auto loaded = load_net_bytes(default_with_pawn_pairs(8));
+    loaded = load_net_bytes(default_with_pair_rows(8));
     ASSERT_EQ(loaded.status, nnue::LoadStatus::loaded) << loaded.error;
     EXPECT_NE(fresh_evaluations(fens), without);
     EXPECT_GT(audit_random_trees(), 1000);
@@ -2301,7 +2314,7 @@ std::vector<unsigned char> widened_fc0(const std::vector<unsigned char> & source
     size_t offset = layout + layout_block + 2 * hidden;
     offset += 4 + read_u32(source, offset);            // HalfKA weights
     offset += 4 + read_u32(source, offset);            // HalfKA PSQT
-    offset += size_t{nnue::full_threats::dimensions} * hidden;
+    offset += threat_rows_of(source) * hidden;
     offset += 4 + read_u32(source, offset);            // threat PSQT
     std::vector<unsigned char> net(source.begin(), source.begin() + static_cast<std::ptrdiff_t>(offset));
     patch_u32(net, layout + 20, static_cast<uint32_t>(wide));
@@ -2497,8 +2510,9 @@ std::vector<unsigned char> widened_hidden(const std::vector<unsigned char> & sou
     offset += 4 + psqt_size;
 
     const auto * threats = reinterpret_cast<const int8_t *>(source.data() + offset);
-    append(net, widen_rows(threats, nnue::full_threats::dimensions));
-    offset += size_t{nnue::full_threats::dimensions} * narrow;
+    const size_t threat_rows = threat_rows_of(source);
+    append(net, widen_rows(threats, threat_rows));
+    offset += threat_rows * narrow;
     const uint32_t threat_psqt_size = read_u32(source, offset);
     net.insert(net.end(), source.begin() + static_cast<std::ptrdiff_t>(offset),
                source.begin() + static_cast<std::ptrdiff_t>(offset + 4 + threat_psqt_size));
