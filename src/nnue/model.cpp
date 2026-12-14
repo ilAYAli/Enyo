@@ -525,7 +525,36 @@ constexpr size_t tile = lanes * tile_regs;
 static_assert(hidden_size % tile == 0 && hidden_size_1280 % tile == 0);
 #endif
 
-#if defined(__AVX2__) && !defined(__AVX512BW__)
+#if defined(__AVX512BW__)
+struct ThreatRows {
+    Vec first;
+    Vec second;
+};
+
+inline ThreatRows pair_threat_rows(const int8_t * first, const int8_t * second) {
+    const Vec one = _mm512_set1_epi8(1);
+    const Vec a = _mm512_loadu_si512(first);
+    const Vec b = _mm512_loadu_si512(second);
+    const Vec low = _mm512_maddubs_epi16(one, _mm512_unpacklo_epi8(a, b));
+    const Vec high = _mm512_maddubs_epi16(one, _mm512_unpackhi_epi8(a, b));
+    return {low, high};
+}
+
+inline ThreatRows single_threat_row(const int8_t * row) {
+    const Vec first = load_widen(row);
+    const Vec second = load_widen(row + 32);
+    const Vec first_indices = _mm512_set_epi16(
+        55, 54, 53, 52, 51, 50, 49, 48, 39, 38, 37, 36, 35, 34, 33, 32,
+        23, 22, 21, 20, 19, 18, 17, 16, 7, 6, 5, 4, 3, 2, 1, 0);
+    const Vec second_indices = _mm512_set_epi16(
+        63, 62, 61, 60, 59, 58, 57, 56, 47, 46, 45, 44, 43, 42, 41, 40,
+        31, 30, 29, 28, 27, 26, 25, 24, 15, 14, 13, 12, 11, 10, 9, 8);
+    return {
+        _mm512_permutex2var_epi16(first, first_indices, second),
+        _mm512_permutex2var_epi16(first, second_indices, second),
+    };
+}
+#elif defined(__AVX2__)
 struct ThreatRows {
     Vec first;
     Vec second;
@@ -548,7 +577,9 @@ inline ThreatRows single_threat_row(const int8_t * row) {
         _mm256_permute2x128_si256(first, second, 0x31),
     };
 }
+#endif
 
+#if defined(__AVX512BW__) || defined(__AVX2__)
 template <int Sign>
 inline void apply_threat_rows(
     Vec (&accumulators)[tile_regs],
@@ -743,7 +774,20 @@ void Model::reorder_neurons() {
 }
 
 void Model::prepare_threat_weights() {
-#if defined(__AVX2__) && !defined(__AVX512BW__)
+#if defined(__AVX512BW__)
+    assert(hidden_ % 64 == 0);
+    assert(threat_weights_.size() % hidden_ == 0);
+    std::array<int8_t, 64> row{};
+    constexpr std::array<size_t, 8> order{0, 4, 1, 5, 2, 6, 3, 7};
+    for (size_t base = 0; base < threat_weights_.size(); base += hidden_) {
+        int8_t * weights = threat_weights_.data() + base;
+        for (size_t i = 0; i < hidden_; i += row.size()) {
+            std::copy_n(weights + i, row.size(), row.begin());
+            for (size_t block = 0; block < order.size(); ++block)
+                std::copy_n(row.begin() + order[block] * 8, 8, weights + i + block * 8);
+        }
+    }
+#elif defined(__AVX2__)
     assert(hidden_ % 32 == 0);
     assert(threat_weights_.size() % hidden_ == 0);
     std::array<int8_t, 32> row{};
@@ -1083,16 +1127,17 @@ void Model::update_threat(
     const size_t base = static_cast<size_t>(index) * Hidden;
     size_t i = 0;
 #if defined(__AVX512BW__)
-    for (; i + 32 <= accumulator.values.size(); i += 32) {
-        const __m512i current = _mm512_loadu_si512(accumulator.values.data() + i);
-        const __m256i bytes = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i *>(threat_weights_.data() + base + i));
-        const __m512i weights = _mm512_cvtepi8_epi16(bytes);
-        _mm512_storeu_si512(
+    for (; i + 64 <= accumulator.values.size(); i += 64) {
+        const simd::ThreatRows weights =
+            simd::single_threat_row(threat_weights_.data() + base + i);
+        const simd::Vec first = simd::load(accumulator.values.data() + i);
+        const simd::Vec second = simd::load(accumulator.values.data() + i + 32);
+        simd::store(
             accumulator.values.data() + i,
-            sign > 0
-                ? _mm512_add_epi16(current, weights)
-                : _mm512_sub_epi16(current, weights));
+            sign > 0 ? simd::add(first, weights.first) : simd::sub(first, weights.first));
+        simd::store(
+            accumulator.values.data() + i + 32,
+            sign > 0 ? simd::add(second, weights.second) : simd::sub(second, weights.second));
     }
 #elif defined(__AVX2__)
     for (; i + 32 <= accumulator.values.size(); i += 32) {
@@ -1149,7 +1194,7 @@ void Model::apply_deltas(
             for (size_t k = 0; k < simd::tile_regs; ++k)
                 v[k] = simd::load(source + i + simd::lanes * k);
             apply_halfka(v, i);
-#if defined(__AVX2__) && !defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__)
             simd::apply_threat_rows<1>(
                 v, i, Hidden, threat_rows,
                 std::span{threats_added, threats_added_size});
@@ -1313,7 +1358,7 @@ void Model::apply_cached_king(
             }
         }
 
-#if defined(__AVX2__) && !defined(__AVX512BW__)
+#if defined(__AVX512BW__) || defined(__AVX2__)
         simd::apply_threat_rows<1>(
             v, i, Hidden, threat_weights_.data(), threats.added);
         simd::apply_threat_rows<-1>(
