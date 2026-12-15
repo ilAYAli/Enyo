@@ -2144,7 +2144,10 @@ PHASE void adjust_reduction(Node<Us, node_type> & n, MoveStep & m)
     } else
         ss->stat_score = (params::stat_main * n.hv.main(m.move) + params::stat_cont0 * n.hv.cont(0, m.move) + params::stat_cont1 * n.hv.cont(1, m.move)) / 1024;
 
-    r -= ss->stat_score * params::lmr_stat_div / 4096;
+    // Weighed by how much each raised the odds that a late move beat alpha in
+    // unreduced searches; history counts twice as much for a capture.
+    r -= ss->stat_score * (m.capture ? params::lmr_capture_stat : params::lmr_quiet_stat) / 1024;
+    r -= params::lmr_check * m.gives_check;
 
     if (!m.capture && !is_decisive(n.alpha))
         r += std::clamp(n.alpha - n.eval, -31, 46) * params::lmr_eval_gap / 4;

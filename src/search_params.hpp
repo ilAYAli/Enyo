@@ -46,7 +46,7 @@
     X(se_triple_quiet,       90,    0,   240) \
     X(lmr_ttpv,            3010,    0,  6000) \
     X(lmr_ttpv_pv,         1006,    0,  3000) \
-    X(lmr_base,             783,    0,  2000) \
+    X(lmr_base,             1080,    0,  2000) \
     X(lmr_move_count,        67,    0,   200) \
     X(lmr_cut,             3343,    0,  8000) \
     X(lmr_cut_no_tt,        928,    0,  3000) \
@@ -55,7 +55,9 @@
     X(lmr_cutoff_cnt,      1104,    0,  3000) \
     X(lmr_all_node,        1139,    0,  3000) \
     X(lmr_tt_move,         2182,    0,  5000) \
-    X(lmr_stat_div,         426,  100,  1000) \
+    X(lmr_quiet_stat,        32,    0,   200) \
+    X(lmr_capture_stat,      64,    0,   200) \
+    X(lmr_check,            550,    0,  2500) \
     X(lmr_deeper_margin,     25,    0,    96) \
     X(hist_bonus_mult,      133,   40,   300) \
     X(hist_bonus_base,       81,    0,   300) \
