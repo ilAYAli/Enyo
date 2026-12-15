@@ -285,225 +285,61 @@ private:
 
 Input input;
 
-struct TimeAllocation {
-    std::chrono::milliseconds soft{-1};  // optimum — between-iteration stop
-    std::chrono::milliseconds hard{-1};  // maximum — emergency stop
+struct MovePlan {
+    std::chrono::milliseconds target{0};
+    std::chrono::milliseconds limit{-1};
 };
 
-constexpr bool is_no_increment_low_clock(int uci_time, int uci_inc)
+int game_ply(const Board & b)
 {
-    return uci_inc == 0 && uci_time >= 0 && uci_time <= 60'000;
+    const int played = static_cast<int>(b.histply);
+    const bool black_began = (b.side == black) != ((played & 1) != 0);
+    return 2 * (static_cast<int>(b.gamestate.full_moves) - 1) + black_began + played;
 }
 
-constexpr int clock_move_overhead_ms(int uci_time, int uci_inc)
+// One plan for every clock: the usable time over the moves it must last,
+// which is the expected rest of the game or, if sooner, the next control.
+MovePlan plan_move(int clock, int inc, int movestogo, int ply)
 {
-    if (uci_inc > 0)
-        return 50;
-    return is_no_increment_low_clock(uci_time, uci_inc) ? 500 : 250;
-}
-
-constexpr int last_resort_move_threshold_ms(int uci_time, int uci_inc)
-{
-    if (uci_inc > 0)
-        return 50;
-    return is_no_increment_low_clock(uci_time, uci_inc) ? 1000 : 250;
-}
-
-std::chrono::milliseconds safe_clock_hard_cap(int uci_time, int uci_inc)
-{
-    return std::chrono::milliseconds(std::max(0, uci_time - clock_move_overhead_ms(uci_time, uci_inc)));
-}
-
-std::chrono::milliseconds clock_managed_hard_cap(int uci_time, int uci_inc)
-{
-    using namespace std::chrono;
-
-    constexpr milliseconds min_time(100);
-    constexpr milliseconds max_rapid_move(30000);
-    constexpr int rapid_clock_ms = 15 * 60 * 1000;
-
-    const auto by_clock = milliseconds(std::max(0, uci_time) / 20 + std::max(0, uci_inc));
-    const auto absolute = uci_time <= rapid_clock_ms
-        ? max_rapid_move
-        : milliseconds(std::max(0, uci_time) / 6);
-    return std::max(min_time, std::min(by_clock, absolute));
-}
-
-void cap_clock_managed_allocation(TimeAllocation & alloc, int uci_time, int uci_inc)
-{
-    const auto hard_cap = std::min(
-        clock_managed_hard_cap(uci_time, uci_inc),
-        safe_clock_hard_cap(uci_time, uci_inc));
-    alloc.hard = std::min(alloc.hard, hard_cap);
-    alloc.soft = std::min(alloc.soft, alloc.hard);
-}
-
-// Without increment every move pays GUI or network overhead and nothing
-// refills the clock, so spend much less; with increment, spend part of it,
-// since it returns. The hard limit stays below the clock minus that overhead:
-// the increment arrives only after the move.
-TimeAllocation calculate_time_allocation(const SearchInfo & si, int uci_time, int uci_inc)
-{
-    using namespace std::chrono;
-
-    const bool no_increment_low_clock = is_no_increment_low_clock(uci_time, uci_inc);
-    const milliseconds min_time(no_increment_low_clock ? 5 : (uci_inc > 0 ? 100 : 20));
-    const milliseconds lag(clock_move_overhead_ms(uci_time, uci_inc));
-
-    if (si.movetime != -1) {
-        auto t = std::max(milliseconds(1), milliseconds(si.movetime - cfgmgr.move_overhead));
-        return { t, t };
-    }
-    if (uci_time == -1) {
-        return { milliseconds(-1), milliseconds(-1) };
-    }
-    if (uci_time <= last_resort_move_threshold_ms(uci_time, uci_inc)) {
-        return { milliseconds(0), milliseconds(0) };
-    }
-
-    const int time_budget = uci_time - static_cast<int>(lag.count());
-    if (time_budget < min_time.count()) {
-        return { milliseconds(time_budget), milliseconds(time_budget) };
-    }
-
-    milliseconds soft;
-    milliseconds hard;
-    if (si.movestogo > 0) {
-        // Classical: spread the clock across the mandated moves, plus a small
-        // buffer so we don't exactly hit zero on the last move.
-        const int per_move = time_budget / (si.movestogo + 2) + uci_inc;
-        soft = milliseconds(per_move);
-        hard = std::min(milliseconds(time_budget / 4), soft * 4);
-    } else if (uci_inc == 0) {
-        if (no_increment_low_clock) {
-            soft = milliseconds(time_budget / 150);
-            hard = std::min(milliseconds(time_budget / 30), soft * 2);
-        } else {
-            // Above 60s the clock is no danger: time/100 left a third of
-            // a 10+0 clock unused after 100 moves. time/40 still shrinks
-            // the clock geometrically; the low-clock branch takes over
-            // below 60s.
-            soft = milliseconds(time_budget / 40);
-            hard = std::min(milliseconds(time_budget / 10), soft * 3);
-        }
-    } else {
-        soft = milliseconds(time_budget / cfgmgr.tm_inc_time_div + uci_inc * cfgmgr.tm_inc_frac / 100);
-        hard = std::min(milliseconds(time_budget / 6), soft * 3);
-    }
-
-    soft = std::max(min_time, soft);
-    hard = std::max(soft, hard);
-    TimeAllocation alloc { soft, hard };
-    if (si.movestogo == 0)
-        cap_clock_managed_allocation(alloc, uci_time, uci_inc);
-    else if (alloc.hard.count() >= 0) {
-        alloc.hard = std::min(alloc.hard, safe_clock_hard_cap(uci_time, uci_inc));
-        alloc.soft = std::min(alloc.soft, alloc.hard);
-    }
-    return alloc;
-}
-
-// Sudden death with increment: the optimum grows with the game ply, the
-// maximum leaves room for several optima in unstable positions, and the
-// search decides when to stop between the two. Enyo's earlier split spent
-// 22% less than this one in the first 20 moves after the book (331 vs 422 ms
-// at 10+0.1) and more late, at equal strength per node.
-TimeAllocation inc_allocation(const Board & b, int uci_time, int uci_inc)
-{
-    using namespace std::chrono;
-    const double move_overhead = cfgmgr.move_overhead;
-    const bool started_black = (b.side == black) != ((b.histply & 1) != 0);
-    const int ply = 2 * (static_cast<int>(b.gamestate.full_moves) - 1) + static_cast<int>(b.histply)
-                  + (started_black ? 1 : 0);
-    const int mtg = uci_time < 1000 ? static_cast<int>(uci_time * 0.05) : 50;
-    const double time_left = std::max(
-        1.0, uci_time + static_cast<double>(uci_inc) * (mtg - 1) - move_overhead * (2 + mtg));
-    auto & history = time_history();
-    if (history.original_time_adjust < 0)
-        history.original_time_adjust = 0.3272 * std::log10(time_left) - 0.4141;
-    const double log_time = std::log10(std::max(1, uci_time) / 1000.0);
-    const double opt_constant = std::min(0.0029869 + 0.00033554 * log_time, 0.004905);
-    const double max_constant = std::max(3.3744 + 3.0608 * log_time, 3.1441);
-    const double opt_scale = std::min(0.012112 + std::pow(ply + 3.22713, 0.46866) * opt_constant,
-                                      0.19404 * uci_time / time_left)
-                           * history.original_time_adjust;
-    const double max_scale = std::min(6.873, max_constant + ply / 12.352);
-    const double optimum = std::max(1.0, opt_scale * time_left);
-    // One move never takes more than a quarter of the clock plus the
-    // increment, and always leaves 250 ms for network lag. Without it the
-    // maximum is 81% of the clock: at 60+1 on lichess a move took 4.1 s of
-    // 6.4 s and the next one lost on time.
+    // The increment comes after the move and the network takes its share first:
+    // on lichess, spending down to less than this lost games on time.
     constexpr double lag_reserve = 250;
-    const double cap = std::min(uci_time / 4.0 + uci_inc, uci_time - lag_reserve) - move_overhead;
-    const double maximum = std::max(
-        1.0, std::min({0.8097 * uci_time - move_overhead, max_scale * optimum, cap}));
-    return {milliseconds(static_cast<int64_t>(std::min(optimum, maximum))),
-            milliseconds(static_cast<int64_t>(maximum))};
+    const double overhead = cfgmgr.move_overhead;
+
+    double moves = cfgmgr.tm_moves_late
+        + cfgmgr.tm_moves_early * std::exp2(-static_cast<double>(ply) / cfgmgr.tm_moves_halving);
+    if (movestogo > 0)
+        moves = std::min(moves, static_cast<double>(movestogo));
+
+    const double usable = clock + inc * (moves - 1) - overhead * (moves + 1);
+    const double limit = std::max(1.0,
+        std::min(clock / std::min(moves, 4.0) + inc, clock - lag_reserve) - overhead);
+    const double target = std::clamp(usable / moves, 1.0, limit);
+    return {std::chrono::milliseconds(static_cast<int64_t>(target)),
+            std::chrono::milliseconds(static_cast<int64_t>(limit))};
 }
 
-TimeAllocation handle_time_management(Board& b, SearchInfo & si)
+MovePlan start_clock(const Board & b, SearchInfo & si)
 {
-    si.inc_time = false;
-    if (si.nodes_limit != 0) {
-        si.stoptime      = std::chrono::high_resolution_clock::time_point::max();
-        si.soft_stoptime = std::chrono::high_resolution_clock::time_point::max();
-        return { std::chrono::milliseconds(-1), std::chrono::milliseconds(-1) };
+    MovePlan plan;
+    const int clock = b.side == white ? si.wtime : si.btime;
+    const int inc = std::max(0, b.side == white ? si.winc : si.binc);
+    if (si.nodes_limit == 0) {
+        if (si.movetime != -1)
+            plan.limit = std::chrono::milliseconds(std::max(1, si.movetime - cfgmgr.move_overhead));
+        else if (clock != -1)
+            plan = plan_move(clock, inc, si.movestogo, game_ply(b));
     }
-
-    bool have_time_limit = si.wtime != -1 || si.btime != -1 || si.movetime != -1;
-    if (!have_time_limit) {
-        si.stoptime      = std::chrono::high_resolution_clock::time_point::max();
-        si.soft_stoptime = std::chrono::high_resolution_clock::time_point::max();
-        return { std::chrono::milliseconds(-1), std::chrono::milliseconds(-1) };
-    }
-
-    int uci_time = si.wtime;
-    int uci_inc = si.winc != -1 ? si.winc : 0;
-    if (b.side == black) {
-        uci_time = si.btime;
-        uci_inc = si.binc != -1 ? si.binc : 0;
-    }
-    auto alloc = calculate_time_allocation(si, uci_time, uci_inc);
-    si.inc_time = alloc.hard.count() > 0 && si.movetime == -1 && si.movestogo == 0 && uci_inc > 0;
-    if (si.inc_time) {
-        alloc = inc_allocation(b, uci_time, uci_inc);
-        alloc.hard = std::min(alloc.hard, safe_clock_hard_cap(uci_time, uci_inc));
-        alloc.soft = std::min(alloc.soft, alloc.hard);
-    }
-    if (!si.inc_time && alloc.hard.count() != -1 && si.movetime == -1 && si.movestogo == 0 && uci_inc > 0 && uci_time >= 3000) {
-        const auto legal_count = b.side == white
-            ? generate_legal_moves<white>(b).size()
-            : generate_legal_moves<black>(b).size();
-        if (legal_count <= 4) {
-            const auto budget = std::chrono::milliseconds(std::max(0, uci_time - 50));
-            alloc.soft = std::min(budget / 2, std::max(alloc.soft * 8, alloc.hard));
-            alloc.hard = std::min(budget * 3 / 4, std::max(alloc.hard, alloc.soft * 2));
-        }
-    }
-    if (!si.inc_time && alloc.hard.count() != -1 && si.movetime == -1 && si.movestogo == 0)
-        cap_clock_managed_allocation(alloc, uci_time, uci_inc);
-    if (alloc.hard.count() == -1) {
-        si.stoptime      = std::chrono::high_resolution_clock::time_point::max();
-        si.soft_stoptime = std::chrono::high_resolution_clock::time_point::max();
-    } else {
-        si.stoptime      = si.starttime + alloc.hard;
-        si.soft_stoptime = si.starttime + alloc.soft;
-        si.soft_time_budget = alloc.soft;
-    }
-
-    return alloc;
+    si.time_target = plan.target;
+    si.stoptime = plan.limit.count() < 0
+        ? std::chrono::high_resolution_clock::time_point::max()
+        : si.starttime + plan.limit;
+    return plan;
 }
 
 int active_clock_ms(Board const & b, SearchInfo const & si)
 {
     return b.side == white ? si.wtime : si.btime;
-}
-
-int active_increment_ms(Board const & b, SearchInfo const & si)
-{
-    return b.side == white
-        ? (si.winc != -1 ? si.winc : 0)
-        : (si.binc != -1 ? si.binc : 0);
 }
 
 PieceType get_promo_piece(std::string const & token)
@@ -544,7 +380,6 @@ uint64_t Uci::benchmark_position(std::string_view fen, int depth)
     SearchInfo si{b, depth};
     si.starttime = std::chrono::high_resolution_clock::now();
     si.stoptime = std::chrono::high_resolution_clock::time_point::max();
-    si.soft_stoptime = std::chrono::high_resolution_clock::time_point::max();
 
     thread::pool.init_threads(si, 1);
     return thread::pool.wait_and_get_nodes();
@@ -793,7 +628,7 @@ void Uci::newgame()
     b.set();
     tt::ttable.clear();
     thread::pool.kill();
-    time_history() = {};
+    previous_score().reset();
     thread::pool.reset_saved_stats();
 }
 
@@ -937,7 +772,7 @@ void Uci::go(std::istringstream & iss)
     }
 
     const auto active_clock = active_clock_ms(b, si);
-    const auto last_resort_move_ms = last_resort_move_threshold_ms(active_clock, active_increment_ms(b, si));
+    const int last_resort_move_ms = 5 * cfgmgr.move_overhead;
     if (si.nodes_limit == 0
         && si.movetime == -1
         && si.depth == MAX_PLY
@@ -968,16 +803,16 @@ void Uci::go(std::istringstream & iss)
     ensure_eval_loaded();
 
     si.starttime = std::chrono::high_resolution_clock::now();
-    const auto alloc = handle_time_management(b, si);
+    const auto plan = start_clock(b, si);
     si.board = b;
     si.nnue.refresh();
 
     std::print(
-        "info string threads:{},soft:{},hard:{},movetime:{},wtime:{},btime:{},"
+        "info string threads:{},target:{},limit:{},movetime:{},wtime:{},btime:{},"
         "winc:{},binc:{},movestogo:{},depth:{},nodes:{}\n",
         cfgmgr.num_threads,
-        alloc.soft.count(),
-        alloc.hard.count(),
+        plan.target.count(),
+        plan.limit.count(),
         si.movetime,
         si.wtime,
         si.btime,
@@ -987,21 +822,21 @@ void Uci::go(std::istringstream & iss)
         si.depth,
         si.nodes_limit);
 
-    const bool endless = alloc.hard.count() < 0 && si.nodes_limit == 0 && si.depth == MAX_PLY;
+    const bool endless = plan.limit.count() < 0 && si.nodes_limit == 0 && si.depth == MAX_PLY;
     thread::pool.init_threads(std::move(si), cfgmgr.num_threads);
     input.search_started(endless);
 
     std::atomic_bool watchdog_stop{false};
-    auto watchdog = alloc.hard.count() >= 0
-        ? std::optional<std::thread>(std::in_place, [deadline = std::chrono::high_resolution_clock::now() + alloc.hard,
-                                                     hard_ms = alloc.hard.count(),
+    auto watchdog = plan.limit.count() >= 0
+        ? std::optional<std::thread>(std::in_place, [deadline = std::chrono::high_resolution_clock::now() + plan.limit,
+                                                     limit_ms = plan.limit.count(),
                                                      &watchdog_stop] {
             while (!watchdog_stop.load(std::memory_order_relaxed)) {
                 if (std::chrono::high_resolution_clock::now() >= deadline
                     && thread::pool.first_iteration_done.load(std::memory_order_relaxed)) {
                     thread::pool.stop = true;
                     eventlog::log<eventlog::Log::error>(
-                        "watchdog fired at deadline ({}ms budget)\n", hard_ms);
+                        "watchdog fired at deadline ({}ms budget)\n", limit_ms);
                     return;
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));

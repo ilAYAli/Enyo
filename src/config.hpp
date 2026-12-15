@@ -92,17 +92,20 @@ public:
     // at clock 0 and is roughly halved as the 50-move rule closes in. Raising
     // it weakens the decay; at 10000 it is effectively off.
     int rule50_eval_scale = 200;
-    // Score swing (cp) between iterations that counts as instability for
-    // the soft-time extension.
-    int tm_volatility_threshold = 96;
-    // Sudden death with increment: soft = time / tm_inc_time_div
-    // + inc * tm_inc_frac / 100; hard = min(time / 6, soft * 3).
-    int tm_inc_time_div = 22;
-    int tm_inc_frac = 75;
-    // Milliseconds the ported sudden-death allocation sets aside per move for
-    // the time between bestmove and the clock stopping. 10 suits local
-    // matches; online play loses more to network lag: on lichess the maximum
-    // of 81% of the clock left too little and lost games on time.
+    // The clock is split over the moves a game still lasts: late + early,
+    // the early part halving every tm_moves_halving plies.
+    int tm_moves_late = 24;
+    int tm_moves_early = 24;
+    int tm_moves_halving = 24;
+    // The share of the target a move takes, in percent: more when the score
+    // drops or the best move changes, less as it settles and takes the nodes.
+    int tm_base = 150;
+    int tm_drop = 60;
+    int tm_change = 60;
+    int tm_settled = 40;
+    int tm_effort = 50;
+    // Milliseconds set aside per move for the time between bestmove and the
+    // clock stopping. 10 suits local matches; online play needs more.
     int move_overhead = 10;
     // Shaping of the net's output (see scale_net_output).
     int eval_psqt_weight = 127;          // /128
@@ -118,12 +121,6 @@ public:
     // Diagnostics: tt_off disables the TT.
     int tt_off = 0;
     int tt_replace_fix = 1;
-    // From node_tm_depth_gate on, the soft deadline scales by
-    // (node_tm_scale_base - node_tm_scale_mult * node_fraction) / 100, clamped to
-    // [0.5, 1.5]: a best move that takes most of the nodes needs less time.
-    int node_tm_depth_gate = 8;
-    int node_tm_scale_base = 150;
-    int node_tm_scale_mult = 120;
     bool use_syzygy         = true;
     std::string nnue_file     = "";  // empty = embedded default
     std::string logfile     = ENYO_RELEASE ? "" : "/tmp/enyo.log";
@@ -205,9 +202,14 @@ public:
             concat("Hash",          "spin", hash_size, int(1), int(33554432)) +
             concat("root_repetition_contempt", "spin", root_repetition_contempt, int(0), int(1000)) +
             concat("rule50_eval_scale", "spin", rule50_eval_scale, int(101), int(10000)) +
-            concat("tm_volatility_threshold", "spin", tm_volatility_threshold, int(1), int(10000)) +
-            concat("tm_inc_time_div", "spin", tm_inc_time_div, int(8), int(200)) +
-            concat("tm_inc_frac", "spin", tm_inc_frac, int(0), int(100)) +
+            concat("tm_moves_late", "spin", tm_moves_late, int(5), int(100)) +
+            concat("tm_moves_early", "spin", tm_moves_early, int(0), int(200)) +
+            concat("tm_moves_halving", "spin", tm_moves_halving, int(4), int(200)) +
+            concat("tm_base", "spin", tm_base, int(30), int(400)) +
+            concat("tm_drop", "spin", tm_drop, int(0), int(400)) +
+            concat("tm_change", "spin", tm_change, int(0), int(400)) +
+            concat("tm_settled", "spin", tm_settled, int(0), int(200)) +
+            concat("tm_effort", "spin", tm_effort, int(0), int(200)) +
             concat("move_overhead", "spin", move_overhead, int(0), int(5000)) +
             concat("eval_psqt_weight", "spin", eval_psqt_weight, int(64), int(192)) +
             concat("eval_positional_weight", "spin", eval_positional_weight, int(64), int(192)) +
@@ -218,9 +220,6 @@ public:
             concat("optimism_material_base", "spin", optimism_material_base, int(0), int(100000)) +
             concat("tt_replace_fix", "spin", tt_replace_fix, int(0), int(1)) +
             concat("tt_off", "spin", tt_off, int(0), int(1)) +
-            concat("node_tm_depth_gate", "spin", node_tm_depth_gate, int(1), int(30)) +
-            concat("node_tm_scale_base", "spin", node_tm_scale_base, int(100), int(300)) +
-            concat("node_tm_scale_mult", "spin", node_tm_scale_mult, int(0), int(300)) +
             concat("use_syzygy",    "check", use_syzygy) +
             concat("nnue_file",     "string", nnue_file) +
             concat("logfile",       "string", logfile) +
@@ -241,12 +240,22 @@ public:
             root_repetition_contempt = std::clamp(std::stoi(value), 0, 1000);
         else if (lc == "rule50_eval_scale")
             rule50_eval_scale = std::max(101, std::stoi(value));
-        else if (lc == "tm_volatility_threshold")
-            tm_volatility_threshold = std::max(1, std::stoi(value));
-        else if (lc == "tm_inc_time_div")
-            tm_inc_time_div = std::clamp(std::stoi(value), 8, 200);
-        else if (lc == "tm_inc_frac")
-            tm_inc_frac = std::clamp(std::stoi(value), 0, 100);
+        else if (lc == "tm_moves_late")
+            tm_moves_late = std::clamp(std::stoi(value), 5, 100);
+        else if (lc == "tm_moves_early")
+            tm_moves_early = std::clamp(std::stoi(value), 0, 200);
+        else if (lc == "tm_moves_halving")
+            tm_moves_halving = std::clamp(std::stoi(value), 4, 200);
+        else if (lc == "tm_base")
+            tm_base = std::clamp(std::stoi(value), 30, 400);
+        else if (lc == "tm_drop")
+            tm_drop = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "tm_change")
+            tm_change = std::clamp(std::stoi(value), 0, 400);
+        else if (lc == "tm_settled")
+            tm_settled = std::clamp(std::stoi(value), 0, 200);
+        else if (lc == "tm_effort")
+            tm_effort = std::clamp(std::stoi(value), 0, 200);
         else if (lc == "move_overhead")
             move_overhead = std::clamp(std::stoi(value), 0, 5000);
         else if (lc == "eval_psqt_weight")
@@ -267,12 +276,6 @@ public:
             tt_off = std::clamp(std::stoi(value), 0, 1);
         else if (lc == "tt_replace_fix")
             tt_replace_fix = std::clamp(std::stoi(value), 0, 1);
-        else if (lc == "node_tm_depth_gate")
-            node_tm_depth_gate = std::max(1, std::stoi(value));
-        else if (lc == "node_tm_scale_base")
-            node_tm_scale_base = std::max(100, std::stoi(value));
-        else if (lc == "node_tm_scale_mult")
-            node_tm_scale_mult = std::max(0, std::stoi(value));
         else if (lc == "use_syzygy")
             use_syzygy = (value == "true");
         else if (lc == "nnue_file")

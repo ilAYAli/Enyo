@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <chrono>
 #include <format>
+#include <optional>
 #include <print>
 #include "board.hpp"
 #include "movelist.hpp"
@@ -33,23 +34,13 @@ struct SearchInfo {
         return (starttime != stoptime) && now > stoptime;
     }
 
-    // Soft limit: checked only between root iterations. Once crossed, the
-    // current iteration is the last one we'll start — we don't abort it.
-    bool soft_time_expired() {
-        using namespace std::chrono;
-        return (starttime != soft_stoptime) && high_resolution_clock::now() > soft_stoptime;
-    }
-
     Board board{};
     nnue::Net nnue = nnue::Net{};
 
     std::chrono::high_resolution_clock::time_point starttime;
-    std::chrono::high_resolution_clock::time_point stoptime;      // hard limit
-    std::chrono::high_resolution_clock::time_point soft_stoptime; // optimum
-    // The budget before node-fraction rescaling; -1 when there is no clock to
-    // rescale against.
-    std::chrono::milliseconds soft_time_budget{-1};
-    bool inc_time = false;
+    std::chrono::high_resolution_clock::time_point stoptime;
+    // What the move should take; 0 when no clock runs.
+    std::chrono::milliseconds time_target{};
     std::chrono::milliseconds elapsed_time{};
     int depth = MAX_PLY;
     int wtime = -1;
@@ -67,14 +58,8 @@ struct SearchInfo {
 };
 
 
-struct TimeHistory {
-    int best_previous_score = Value::infinite;
-    int best_previous_average = Value::infinite;
-    double previous_time_reduction = 0.85;
-    // Fixed on the game's first timed move from the clock it starts with.
-    double original_time_adjust = -1;
-};
-TimeHistory & time_history();
+// The last move's score, the first measure of whether this one goes wrong.
+std::optional<int> & previous_score();
 
 enum class NodeType {
     NonPV,
@@ -154,9 +139,6 @@ struct Worker {
     Value bestmove_value = Value::none;
     Movelist root_moves {};
     QuadraticPV pvline {};
-    // Nodes per root move (from, to) in this iteration, for node-fraction time
-    // management.
-    std::array<std::array<uint64_t, square_nb>, square_nb> root_move_nodes{};
     // Eval bias per side to move, in cp, set from the best root move's
     // average at the start of each iteration.
     std::array<int, color_nb> optimism{};

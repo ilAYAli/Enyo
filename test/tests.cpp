@@ -988,7 +988,6 @@ TEST(search, hypersion_check_net_root_evasions_find_safer_defenses) {
         si.nnue.refresh();
         si.starttime = std::chrono::high_resolution_clock::now();
         si.stoptime = si.starttime + std::chrono::hours(1);
-        si.soft_stoptime = si.stoptime;
 
         tt::ttable.clear();
         testing::internal::CaptureStdout();
@@ -1205,7 +1204,6 @@ TEST(uci_root, expired_root_still_reports_score_before_bestmove) {
     const auto now = std::chrono::high_resolution_clock::now();
     si.starttime = now - std::chrono::milliseconds(2);
     si.stoptime = now - std::chrono::milliseconds(1);
-    si.soft_stoptime = si.stoptime;
 
     thread::pool.stop = false;
     tt::ttable.clear();
@@ -1222,7 +1220,7 @@ TEST(uci_root, expired_root_still_reports_score_before_bestmove) {
     EXPECT_EQ(out.find("bestmove 0000"), std::string::npos) << out;
     // Depth 1 completes despite the expired clock, so the move played is the
     // searched one, not the first legal move.
-    const auto pv_pos = out.find(" pv ", score_pos);
+    const auto pv_pos = out.rfind(" pv ");
     ASSERT_NE(pv_pos, std::string::npos) << out;
     EXPECT_EQ(out.substr(pv_pos + 4, 4), out.substr(bestmove_pos + 9, 4)) << out;
 
@@ -1272,7 +1270,7 @@ TEST(search, movetime_spends_all_but_move_overhead) {
     uci("go movetime 100");
     const auto out = testing::internal::GetCapturedStdout();
 
-    EXPECT_NE(out.find(std::format("soft:{},hard:{},", 100 - cfgmgr.move_overhead, 100 - cfgmgr.move_overhead)),
+    EXPECT_NE(out.find(std::format("limit:{},", 100 - cfgmgr.move_overhead)),
               std::string::npos) << out;
 
     cfgmgr.num_threads = old_threads;
@@ -3022,7 +3020,6 @@ TEST(syzygy_root, six_piece_win_root_searches_winning_moves) {
     si.nnue.refresh();
     si.starttime = std::chrono::high_resolution_clock::now();
     si.stoptime = si.starttime + std::chrono::hours(1);
-    si.soft_stoptime = si.stoptime;
 
     thread::pool.stop = false;
     tt::ttable.clear();
@@ -3076,7 +3073,6 @@ TEST(syzygy_root, immediate_mate_reports_mate_before_tablebase_cp) {
     si.nnue.refresh();
     si.starttime = std::chrono::high_resolution_clock::now();
     si.stoptime = si.starttime + std::chrono::hours(1);
-    si.soft_stoptime = si.stoptime;
 
     thread::pool.stop = false;
     tt::ttable.clear();
@@ -3442,7 +3438,6 @@ TEST(search_root, reports_mate_distance_when_search_finds_mate) {
     si.nnue.refresh();
     si.starttime = std::chrono::high_resolution_clock::now();
     si.stoptime = si.starttime + std::chrono::hours(1);
-    si.soft_stoptime = si.stoptime;
 
     thread::pool.stop = false;
     tt::ttable.clear();

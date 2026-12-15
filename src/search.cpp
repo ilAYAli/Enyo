@@ -402,10 +402,10 @@ Move find_immediate_mate(
 
 }
 
-TimeHistory & time_history()
+std::optional<int> & previous_score()
 {
-    static TimeHistory history;
-    return history;
+    static std::optional<int> score;
+    return score;
 }
 
 namespace {
@@ -425,12 +425,6 @@ struct RootSearch {
 
     Value value = Value::draw;
 
-    // The extension past the soft limit is granted at most once per go.
-    bool bestmove_changed_last_iter = false;
-    bool used_instability_extension = false;
-    Value prev_iter_value = Value::none;
-    bool score_swung_last_iter = false;
-    const int score_swing_cp = cfgmgr.tm_volatility_threshold;
     Move last_legal_bestmove {};
     bool score_info_emitted = false;
     // Forced lines re-confirm the same score and PV up to max_depth: print each once.
@@ -441,18 +435,13 @@ struct RootSearch {
     // actually reached, not the last depth whose score or PV changed.
     std::string suppressed_info;
 
-    // Cumulative: info nodes, nps and go nodes all count the whole search.
-    uint64_t iteration_start_nodes = 0;
     // Taken before the search, which rewrites worker.bestmove as it goes.
     Move bestmove_before_iter {};
     Value completed_value = Value::draw;
 
-    TimeHistory & history = time_history();
-    std::array<int, 4> iteration_values;
-    size_t iteration_index = 0;
+    std::optional<double> expected_score;
     double best_move_changes = 0;
-    double time_reduction = 1;
-    int last_best_move_depth = 0;
+    int settled_since = 0;
     Move last_best_move {};
     // Past half of the time the stop rule allows, the next iteration
     // searches at a lower depth (search_again_counter) so it can still finish.
@@ -675,7 +664,7 @@ struct RootSearch {
     }
 
     // False when no new iteration may start.
-    bool may_start_iteration(int depth)
+    bool may_start_iteration()
     {
         if (worker.time_expired()) {
             restore_completed_bestmove();
@@ -685,26 +674,6 @@ struct RootSearch {
         if (!increase_depth)
             search::count_search_again(worker.id);
 
-        // Past the soft limit no new iteration starts, except once when the last one
-        // changed the best move or swung the score, and only with 10 * inc + 1 s left.
-        if (worker.id == 0 && depth > 1 && !si.inc_time && si.soft_time_expired()) {
-            const int uci_time = si.board.side == white ? si.wtime : si.btime;
-            const int uci_inc  = si.board.side == white
-                ? (si.winc != -1 ? si.winc : 0)
-                : (si.binc != -1 ? si.binc : 0);
-            const bool enough_time = uci_inc > 0
-                ? uci_time >= 10 * uci_inc + 1000
-                : uci_time >= 5000;
-            const bool may_extend =
-                   (bestmove_changed_last_iter || score_swung_last_iter)
-                && enough_time
-                && !used_instability_extension;
-            if (!may_extend) {
-                thread::pool.stop = true;
-                return false;
-            }
-            used_instability_extension = true;
-        }
         return true;
     }
 
@@ -777,43 +746,6 @@ struct RootSearch {
                 worker.bestmove = pvbm;
                 last_legal_bestmove = pvbm;
             }
-            // Against the snapshot: worker.bestmove changes during the iteration.
-            bestmove_changed_last_iter =
-                (depth > 1)
-                && is_active_root_move(worker.bestmove)
-                && worker.bestmove != bestmove_before_iter;
-            // Mate scores swing with their distance, not with any change of opinion.
-            const bool either_mate =
-                   std::abs(value) >= Value::mate_in_max_ply
-                || std::abs(prev_iter_value) >= Value::mate_in_max_ply;
-            score_swung_last_iter =
-                   (depth > 1)
-                && prev_iter_value != Value::none
-                && !either_mate
-                && std::abs(value - prev_iter_value) >= score_swing_cp;
-            prev_iter_value = value;
-
-            // Shallow iterations' node counts are noise, and without a clock there is no
-            // deadline to move.
-            if (!si.inc_time
-                && depth >= cfgmgr.node_tm_depth_gate
-                && si.soft_time_budget.count() >= 0
-                && is_active_root_move(worker.bestmove)
-                && si.nodes > iteration_start_nodes) {
-                const uint64_t bestmove_nodes =
-                    worker.root_move_nodes[worker.bestmove.src_sq()][worker.bestmove.dst_sq()];
-                const double node_fraction = std::min(
-                    1.0, static_cast<double>(bestmove_nodes)
-                       / static_cast<double>(si.nodes - iteration_start_nodes));
-                const double scale = std::clamp(
-                    (cfgmgr.node_tm_scale_base - cfgmgr.node_tm_scale_mult * node_fraction) / 100.0,
-                    0.5, 1.5);
-                const auto scaled_soft = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    si.soft_time_budget * scale);
-                const auto hard_budget = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    si.stoptime - si.starttime);
-                si.soft_stoptime = si.starttime + std::min(scaled_soft, hard_budget);
-            }
         } else {
             eventlog::log<eventlog::Log::error>(
                 "pvbm empty at depth {}. pv_str='{}' len[0]={} table[0][0]={} prev_bestmove={} score={} fen={}\n",
@@ -881,61 +813,47 @@ struct RootSearch {
         }
     }
 
-    static double interpolate(double x, double x0, double x1, double y0, double y1)
-    {
-        return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
-    }
-
     bool time_to_stop(int depth)
     {
         best_move_changes += static_cast<double>(search::take_best_move_changes(worker.id));
         if (worker.bestmove != last_best_move) {
             last_best_move = worker.bestmove;
-            last_best_move_depth = depth;
+            settled_since = depth;
         }
-        bool stop = false;
+        const double score = static_cast<int>(value);
+        const double expected = expected_score.value_or(score);
+        expected_score = (3 * expected + score) / 4;
+
         const search::RootSummary best = search::best_root_move(worker.id);
-        if (si.inc_time && best.moves) {
-            const double nodes_effort = static_cast<double>(best.effort) * 100000.0
-                / static_cast<double>(std::max<uint64_t>(1, si.nodes));
-            const double falling_eval = std::clamp(
-                (11.48 + 4.78 * (history.best_previous_average - value)
-                     + 2.29 * (iteration_values[iteration_index] - value))
-                    / 100.0,
-                0.576, 1.728);
-            time_reduction = std::clamp(
-                interpolate(depth - last_best_move_depth, 4.96, 18.79, 0.639, 1.712), 0.629, 1.544);
-            const double reduction = (1.468 + history.previous_time_reduction) / (2.284 * time_reduction);
-            const double instability = 1.077 + 2.229 * best_move_changes;
-            const double effort = std::clamp(interpolate(nodes_effort, 75800, 104510, 0.969, 0.714), 0.693, 0.838);
-            double total = static_cast<double>(si.soft_time_budget.count()) * falling_eval * reduction
-                         * instability * effort;
-            if (best.moves == 1)
-                total = std::min(500.0, total);
-            const double maximum = static_cast<double>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(si.stoptime - si.starttime).count());
-            stop = static_cast<double>(si.elapsed_time.count()) > std::min(total, maximum);
-            increase_depth = static_cast<double>(si.elapsed_time.count()) <= total * 0.50;
-        }
-        iteration_values[iteration_index] = value;
-        iteration_index = (iteration_index + 1) & 3;
-        return stop;
+        if (si.time_target.count() == 0 || best.moves == 0)
+            return false;
+
+        const double drop = std::clamp((expected - score) / 100.0, -0.5, 1.5);
+        const double settled = std::min(depth - settled_since, 12) / 12.0;
+        const double effort = static_cast<double>(best.effort)
+            / static_cast<double>(std::max<uint64_t>(1, si.nodes));
+        const double share = std::clamp((cfgmgr.tm_base
+            + cfgmgr.tm_drop * drop
+            + cfgmgr.tm_change * best_move_changes
+            - cfgmgr.tm_settled * settled
+            - cfgmgr.tm_effort * effort) / 100.0, 0.3, 3.0);
+        // A forced move is played at once.
+        const double spend = static_cast<double>(si.time_target.count()) * (best.moves == 1 ? 0.05 : share);
+        const double elapsed = static_cast<double>(si.elapsed_time.count());
+        increase_depth = elapsed <= spend / 2;
+        return elapsed > spend;
     }
 
     void iterate()
     {
-        iteration_values.fill(0);
-        if (worker.id == 0)
-            iteration_values.fill(history.best_previous_score == Value::infinite ? 0 : history.best_previous_score);
+        expected_score = previous_score();
         auto const max_depth = std::min(si.depth, MAX_PLY);
 
         for (auto depth = 1; depth <= max_depth; ++depth) {
-            if (!may_start_iteration(depth))
+            if (!may_start_iteration())
                 break;
 
-            iteration_start_nodes = si.nodes;
             si.depth = depth;
-            worker.root_move_nodes = {};
 
             bestmove_before_iter = worker.bestmove;
             completed_value = value;
@@ -972,11 +890,8 @@ struct RootSearch {
 
     void report_bestmove()
     {
-        history.previous_time_reduction = time_reduction;
-        if (const search::RootSummary best = search::best_root_move(0); best.moves) {
-            history.best_previous_score = best.score;
-            history.best_previous_average = best.average_score;
-        }
+        if (const search::RootSummary best = search::best_root_move(0); best.moves)
+            previous_score() = best.score;
 
         thread::pool.await_helpers();
         worker.completed_move = worker.bestmove;

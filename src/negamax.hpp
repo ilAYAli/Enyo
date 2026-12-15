@@ -14,7 +14,6 @@ struct RootSummary {
     size_t moves = 0;
     uint64_t effort = 0;
     int score = 0;
-    int average_score = 0;
 };
 
 RootSummary best_root_move(int thread_id);

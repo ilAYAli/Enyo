@@ -2202,7 +2202,6 @@ PHASE void update_root_move(Node<Us, node_type> & n, Move move, int value, uint6
     RootMove & rm = *std::find(st.root_moves.begin(), st.root_moves.end(), move);
     const uint64_t N = w.si.nodes - node_count;
     rm.effort += N;
-    w.root_move_nodes[move.src_sq()][move.dst_sq()] += N;
     const uint64_t E_prev = std::max(uint64_t(1), rm.effort - N);
     constexpr uint64_t Scale = 32, chi_numerator = 3, chi_denominator = 2, min_weight = 12, max_weight = 24;
     const uint64_t wgt = std::clamp((Scale * N * chi_denominator) / (N * chi_denominator + chi_numerator * E_prev),
@@ -2570,7 +2569,7 @@ RootSummary best_root_move(int thread_id)
     if (st.root_moves.empty())
         return {};
     const RootMove & rm = st.root_moves[0];
-    return {st.root_moves.size(), rm.effort, rm.score, rm.average_score};
+    return {st.root_moves.size(), rm.effort, rm.score};
 }
 
 uint64_t take_best_move_changes(int thread_id)
