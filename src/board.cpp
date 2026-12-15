@@ -102,8 +102,10 @@ void Board::set(std::string_view fen) {
     hash = zobrist::generate_hash(*this);
 
     // only needed for tests that don't use movegen
-    init_pinner_blocker_bb<white>(*this);
-    init_pinner_blocker_bb<black>(*this);
+    if (pt_bb[white][king])
+        init_pinner_blocker_bb<white>(*this);
+    if (pt_bb[black][king])
+        init_pinner_blocker_bb<black>(*this);
 }
 
 std::string Board::fen() const {

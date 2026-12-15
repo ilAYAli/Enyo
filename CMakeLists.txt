@@ -99,14 +99,15 @@ endif()
 # ENYO_ARCH picks the instruction set. native suits a build for this machine;
 # the named levels are for binaries handed to others, one per SIMD path the
 # NNUE code has (AVX-512 BW, AVX2, each with or without VNNI, and the plain
-# fallback; NEON with or without dot product). BMI2 needs no level of its
-# own: no code uses PEXT.
+# fallback; NEON with or without dot product). Only native builds use PEXT:
+# avx2 binaries also run on AMD processors before Zen 3, where it is slow.
 set(ENYO_ARCH "native" CACHE STRING
     "Target CPU: native, x86-64-v2, avx2, avx2-vnni, avx512, avx512-vnni, armv8, armv8-dotprod, apple-m1")
 set_property(CACHE ENYO_ARCH PROPERTY STRINGS
     native x86-64-v2 avx2 avx2-vnni avx512 avx512-vnni armv8 armv8-dotprod apple-m1)
 if(ENYO_ARCH STREQUAL "native")
     set(ENYO_ARCH_FLAGS "-march=native -mtune=native")
+    add_compile_definitions(ENYO_NATIVE)
 elseif(ENYO_ARCH STREQUAL "x86-64-v2")
     set(ENYO_ARCH_FLAGS "-march=x86-64-v2 -mtune=generic")
 elseif(ENYO_ARCH STREQUAL "avx2")

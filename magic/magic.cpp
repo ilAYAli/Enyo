@@ -9,10 +9,18 @@
 
 namespace enyo {
 
+#ifdef ENYO_PEXT
+SliderSquare slider_squares[64];
+// One set per occupancy of each square's mask, the squares packed one after
+// another: the sums of 2^relevant_bits.
+static bitboard_t bishop_sets[5248];
+static bitboard_t rook_sets[102400];
+#else
 bitboard_t bishop_masks[64];
 bitboard_t rook_masks[64];
 bitboard_t bishop_attacks[64][512];
 bitboard_t rook_attacks[64][4096];
+#endif
 
 uint64_t set_occupancy(int index, int bits_in_mask, uint64_t attack_mask)
 {
@@ -140,6 +148,24 @@ uint64_t rook_attacks_on_the_fly(int square, uint64_t block)
 
 
 // must be called prior to using the magics
+#ifdef ENYO_PEXT
+void init_sliders_attacks(PieceType piece)
+{
+    const bool diagonal = piece == bishop;
+    bitboard_t * sets = diagonal ? bishop_sets : rook_sets;
+    for (int square = 0; square < 64; square++) {
+        SliderLine & line = diagonal ? slider_squares[square].diagonal : slider_squares[square].straight;
+        line.mask = diagonal ? mask_bishop_attacks(square) : mask_rook_attacks(square);
+        line.attacks = sets;
+        const int bits = count_bits(line.mask);
+        for (int index = 0; index < 1 << bits; index++) {
+            const uint64_t occupancy = set_occupancy(index, bits, line.mask);
+            *sets++ = diagonal ? bishop_attacks_on_the_fly(square, occupancy)
+                               : rook_attacks_on_the_fly(square, occupancy);
+        }
+    }
+}
+#else
 void init_sliders_attacks(PieceType piece)
 {
     for (int square = 0; square < 64; square++) {
@@ -168,6 +194,7 @@ void init_sliders_attacks(PieceType piece)
     }
 }
 
+#endif
 
 // only used when initially creating the magic tables
 uint64_t find_magic(int square, int relevant_bits, int bishop) {
