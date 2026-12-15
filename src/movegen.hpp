@@ -94,9 +94,6 @@ static constexpr bitboard_t king_moves(Board const & b, square_t square) {
     return valid_moves;
 }
 
-template<Color Us>
-inline void restore_castling_rights(Board & b, Undo const & undo);
-
 // Capturing a rook on its home square clears the opponent's castling right on
 // that side.
 template <Color Them, bool UpdateZobrist>
@@ -156,11 +153,6 @@ static inline constexpr void revert_promotion(Board & b, Undo const& undo)
     if (dst_piece != no_piece_type)
         set_piece<Them, UpdateZobrist>(b, dst_piece, dst_sq);
     set_piece<Us, UpdateZobrist>(b, pawn, src_sq);
-
-    // apply_promotion may have cleared the opponent's castling right by capturing
-    // a rook on its home square; undo.gamestate has the right to restore.
-    if (dst_piece == rook)
-        restore_castling_rights<Them>(b, undo);
 }
 
 template <Color Us, bool UpdateZobrist>
@@ -541,30 +533,6 @@ inline bool apply_move_generic(Board & b, Move mv)
 }
 
 
-template<Color Us>
-inline void restore_castling_rights(Board & b, Undo const & undo)
-{
-    if constexpr (Us == white) {
-        if (b.gamestate.can_castle(CastlingRights::white_oo) != undo.gamestate.can_castle(CastlingRights::white_oo)) {
-            b.gamestate.set_castle(CastlingRights::white_oo, undo.gamestate.can_castle(CastlingRights::white_oo));
-            b.hash ^= b.zbrs.castling_[1];
-        }
-        if (b.gamestate.can_castle(CastlingRights::white_ooo) != undo.gamestate.can_castle(CastlingRights::white_ooo)) {
-            b.gamestate.set_castle(CastlingRights::white_ooo, undo.gamestate.can_castle(CastlingRights::white_ooo));
-            b.hash ^= b.zbrs.castling_[0];
-        }
-    } else {
-        if (b.gamestate.can_castle(CastlingRights::black_oo) != undo.gamestate.can_castle(CastlingRights::black_oo)) {
-            b.gamestate.set_castle(CastlingRights::black_oo, undo.gamestate.can_castle(CastlingRights::black_oo));
-            b.hash ^= b.zbrs.castling_[3];
-        }
-        if (b.gamestate.can_castle(CastlingRights::black_ooo) != undo.gamestate.can_castle(CastlingRights::black_ooo)) {
-            b.gamestate.set_castle(CastlingRights::black_ooo, undo.gamestate.can_castle(CastlingRights::black_ooo));
-            b.hash ^= b.zbrs.castling_[2];
-        }
-    }
-}
-
 template<Color Us, bool UpdateZobrist>
 inline void revert_move_generic(Board & b, Undo const & undo) {
     constexpr auto Them = ~Us;
@@ -577,15 +545,6 @@ inline void revert_move_generic(Board & b, Undo const & undo) {
     if (dst_piece != no_piece_type)
         set_piece<Them, UpdateZobrist>(b, dst_piece, dst);
     set_piece<Us, UpdateZobrist>(b, src_piece, src);
-
-    if (src_piece == king || src_piece == rook) {
-        restore_castling_rights<Us>(b, undo);
-    }
-    // A rook captured on its home square cleared the opponent's castling right;
-    // undo.gamestate has it.
-    if (dst_piece == rook) {
-        restore_castling_rights<Them>(b, undo);
-    }
 }
 
 } // anonymous namespace
@@ -620,7 +579,8 @@ inline void apply_move(Board & b, Move move, [[maybe_unused]] nnue::Net * nnue =
     auto & undo = b.history[b.histply++] = Undo{
         .move = move,
         .gamestate = b.gamestate,
-        .half_moves = b.half_moves
+        .half_moves = b.half_moves,
+        .parent_hash = b.hash
     };
     if constexpr (UpdateZobrist) {
         if (b.gamestate.enpassant_square)
@@ -704,32 +664,25 @@ inline void revert_move(Board & b, [[maybe_unused]] nnue::Net * nnue = nullptr)
         }
     }
 
-    if constexpr (UpdateZobrist) {
-        if (b.gamestate.enpassant_square)
-            b.hash ^= b.zbrs.enpassant_[b.gamestate.enpassant_square % 8];
-        if (undo.gamestate.enpassant_square)
-            b.hash ^= b.zbrs.enpassant_[undo.gamestate.enpassant_square % 8];
-    }
-
-    b.hash ^= b.zbrs.side_;
-
+    // The parent's hash is stored, so no piece is rehashed on the way back.
     switch (undo.move.flags()) {
         case Move::Flags::castle:
             if (undo.move.dst_sq() < undo.move.src_sq())
-                revert_castle<Us, CastleSide::Kingside, UpdateZobrist>(b, undo);
+                revert_castle<Us, CastleSide::Kingside, false>(b, undo);
             else
-                revert_castle<Us, CastleSide::Queenside, UpdateZobrist>(b, undo);
+                revert_castle<Us, CastleSide::Queenside, false>(b, undo);
             break;
         case Move::Flags::promote:
-            revert_promotion<Us, UpdateZobrist>(b, undo);
+            revert_promotion<Us, false>(b, undo);
             break;
         case Move::Flags::enpassant:
-            revert_enpassant<Us, UpdateZobrist>(b, undo);
+            revert_enpassant<Us, false>(b, undo);
             break;
         default:
-            revert_move_generic<Us, UpdateZobrist>(b, undo);
+            revert_move_generic<Us, false>(b, undo);
     }
 
+    b.hash = undo.parent_hash;
     b.gamestate = undo.gamestate;
     b.half_moves = undo.half_moves;
     b.side = Us; // WTF!

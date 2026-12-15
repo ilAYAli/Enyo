@@ -340,6 +340,7 @@ struct Undo {
     Gamestate gamestate {};
     uint64_t hash {};
     int half_moves {};
+    uint64_t parent_hash {};
 };
 
 } // enyo
