@@ -831,6 +831,21 @@ void Model::prepare_fc0_weights() {
         mark(layer);
 }
 
+void Model::list_threat_features(
+    const enyo::Board & board, enyo::Color perspective, ThreatFeatures & features) const
+{
+    features.size = 0;
+    if (feature_variant_ != FeatureVariant::current && feature_variant_ != FeatureVariant::current_with_pairs) {
+        std::array<ThreatFeatures, 2> both;
+        get_threat_features(board, both);
+        features = both[perspective];
+        return;
+    }
+    full_threats::list_features(board, perspective, features);
+    if (feature_variant_ == FeatureVariant::current_with_pairs)
+        pawn_pairs::list_features(board, perspective, features);
+}
+
 void Model::get_threat_features(
     const enyo::Board & board,
     std::array<ThreatFeatures, 2> & features) const

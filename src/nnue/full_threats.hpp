@@ -27,6 +27,9 @@ FeatureIndex make_index(
 
 std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board);
 
+// Appends one perspective's features, unsorted.
+void list_features(const enyo::Board & board, enyo::Color perspective, ActiveFeatures & out);
+
 /// Both perspectives' feature changes for a single move.
 /// `board` is the position after the move; `captured_*` identifies the
 /// captured piece before it was removed (and therefore also handles en

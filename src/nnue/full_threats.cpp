@@ -227,9 +227,13 @@ FeatureIndex make_index(
         + tables.attack_offsets[oriented_attacker][oriented_from][oriented_to]);
 }
 
-std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board) {
-    // One pass in Enyo square space feeds both perspectives: attacks do not
-    // depend on the viewer, only the indices do.
+namespace {
+
+// visit(attacker, from, to, attacked) for every threat on the board, squares
+// and pieces in the net's numbering. Attacks do not depend on the viewer, only
+// the indices do, so one pass can feed both perspectives.
+template <typename Visit>
+void for_each_threat(const enyo::Board & board, const Visit & visit) {
     const uint64_t occupied =
         board.color_bb[enyo::white] | board.color_bb[enyo::black];
     const auto both = [&](enyo::PieceType piece) {
@@ -240,27 +244,10 @@ std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board) {
         both(enyo::pawn) | pawn_targets | both(enyo::bishop);
     const uint64_t queen_targets = minor_slider_targets | both(enyo::queen);
 
-    const int king_square[2] = {
-        to_nnue_square(static_cast<enyo::square_t>(
-            enyo::lsb(board.pt_bb[enyo::white][enyo::king]))),
-        to_nnue_square(static_cast<enyo::square_t>(
-            enyo::lsb(board.pt_bb[enyo::black][enyo::king]))),
-    };
-
-    std::array<ActiveFeatures, 2> features;
     const auto emit = [&](uint8_t attacker, int from, int to) {
         const auto attacked_color =
             (board.color_bb[enyo::black] >> to) & 1 ? enyo::black : enyo::white;
-        const uint8_t attacked = to_nnue_piece(attacked_color, board.pt_mb[to]);
-        const int from_sf = from ^ 7;
-        const int to_sf = to ^ 7;
-        for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
-            const FeatureIndex index = make_index(
-                static_cast<enyo::Color>(perspective),
-                attacker, from_sf, to_sf, attacked, king_square[perspective]);
-            if (index < dimensions)
-                features[perspective].push(index);
-        }
+        visit(attacker, from ^ 7, to ^ 7, to_nnue_piece(attacked_color, board.pt_mb[to]));
     };
 
     for (int color = enyo::white; color <= enyo::black; ++color) {
@@ -316,10 +303,36 @@ std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board) {
             }
         }
     }
+}
 
+int king_square_of(const enyo::Board & board, enyo::Color color) {
+    return to_nnue_square(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[color][enyo::king])));
+}
+
+} // namespace
+
+std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board) {
+    const int king_square[2] = {king_square_of(board, enyo::white), king_square_of(board, enyo::black)};
+    std::array<ActiveFeatures, 2> features;
+    for_each_threat(board, [&](uint8_t attacker, int from, int to, uint8_t attacked) {
+        for (const enyo::Color perspective : {enyo::white, enyo::black}) {
+            const FeatureIndex index = make_index(perspective, attacker, from, to, attacked, king_square[perspective]);
+            if (index < dimensions)
+                features[perspective].push(index);
+        }
+    });
     features[enyo::white].sort();
     features[enyo::black].sort();
     return features;
+}
+
+void list_features(const enyo::Board & board, enyo::Color perspective, ActiveFeatures & out) {
+    const int king_square = king_square_of(board, perspective);
+    for_each_threat(board, [&](uint8_t attacker, int from, int to, uint8_t attacked) {
+        const FeatureIndex index = make_index(perspective, attacker, from, to, attacked, king_square);
+        if (index < dimensions)
+            out.push(index);
+    });
 }
 
 namespace {

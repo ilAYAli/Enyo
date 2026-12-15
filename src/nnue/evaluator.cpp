@@ -62,7 +62,8 @@ struct PerspectiveFeatures {
 struct PendingUpdate {
     DeltaList<halfka_v2_hm::max_active_features> halfka;
     full_threats::IncrementalDelta threats;
-    // Rebuild from this ply's own feature lists.
+    // The king changed board half, and every threat index with it: rebuild from
+    // this ply's threat list and pieces.
     bool refresh = false;
     // This perspective's king moved: its HalfKA rows come from the refresh
     // cache instead of `halfka`, which is left empty.
@@ -374,11 +375,8 @@ bool update_from_move(
         pending.refresh = reoriented && color == mover;
         pending.king = king_move && color == mover && !reoriented;
         if (pending.refresh) {
-            std::array<ThreatFeatures, 2> threats;
-            active_model->get_threat_features(board, threats);
-            state.features[color].halfka = king_features<Inputs>(board, color);
-            state.features[color].threats = threats[color];
-            state.halfka_listed[color] = true;
+            active_model->list_threat_features(board, color, state.features[color].threats);
+            state.halfka_listed[color] = false;
         } else if (pending.king) {
             // This perspective's king bucket changed: every piece-square
             // feature does, and the refresh cache diffs the pieces instead.
@@ -425,7 +423,8 @@ template <size_t Hidden>
 void ensure_halfka(Stack<Hidden> & stack, size_t ply, enyo::Color color) {
     auto & plies = stack.plies;
     size_t first = ply;
-    while (!plies[first].halfka_listed[color] && !plies[first].pending[color].king) {
+    while (!plies[first].halfka_listed[color] && !plies[first].pending[color].king
+           && !plies[first].pending[color].refresh) {
         assert(first > 0);
         --first;
     }
@@ -510,10 +509,11 @@ template <KingInputs Inputs, size_t Hidden>
     auto & plies = stack.plies;
     PlyState<Hidden> & state = plies[ply];
     // A child still pending, or with neither its own HalfKA lists nor a king
-    // move to rebuild them from its pieces, holds changes relative to the
+    // move or refresh, which start from its pieces, holds changes relative to the
     // position this ply held; it must not be reused under the new one.
     const auto self_contained = [](const PlyState<Hidden> & child, enyo::Color color) {
-        return child.halfka_listed[color] || child.pending[color].king;
+        const PendingUpdate & pending = child.pending[color];
+        return child.halfka_listed[color] || pending.king || pending.refresh;
     };
     if (ply + 1 < plies.size()
         && (!plies[ply + 1].computed || !self_contained(plies[ply + 1], enyo::white)

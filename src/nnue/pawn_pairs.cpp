@@ -56,38 +56,33 @@ uint64_t pawn_pair_mask(int square) {
     return pawn_pair_masks[square];
 }
 
-std::array<ActiveFeatures, 2> features_of(uint64_t white, uint64_t black, const int (&king_square)[2]) {
-    std::array<ActiveFeatures, 2> features;
-
-    for (int perspective = enyo::white; perspective <= enyo::black; ++perspective) {
-        auto & active = features[perspective];
-        uint64_t first = white;
-        while (first) {
-            const int from = enyo::pop_lsb(first);
-            uint64_t partners = pawn_pair_mask(from) & first;
-            while (partners)
-                active.push(make_index(
-                    static_cast<enyo::Color>(perspective), enyo::white, from,
-                    enyo::pop_lsb(partners), enyo::white, king_square[perspective]));
-            partners = pawn_pair_mask(from) & black;
-            while (partners)
-                active.push(make_index(
-                    static_cast<enyo::Color>(perspective), enyo::white, from,
-                    enyo::pop_lsb(partners), enyo::black, king_square[perspective]));
-        }
-
-        uint64_t second = black;
-        while (second) {
-            const int from = enyo::pop_lsb(second);
-            uint64_t partners = pawn_pair_mask(from) & second;
-            while (partners)
-                active.push(make_index(
-                    static_cast<enyo::Color>(perspective), enyo::black, from,
-                    enyo::pop_lsb(partners), enyo::black, king_square[perspective]));
-        }
-        active.sort();
+void push_features(
+    uint64_t white, uint64_t black, enyo::Color perspective, int king_square, ActiveFeatures & active)
+{
+    uint64_t first = white;
+    while (first) {
+        const int from = enyo::pop_lsb(first);
+        uint64_t partners = pawn_pair_mask(from) & first;
+        while (partners)
+            active.push(make_index(
+                perspective, enyo::white, from,
+                enyo::pop_lsb(partners), enyo::white, king_square));
+        partners = pawn_pair_mask(from) & black;
+        while (partners)
+            active.push(make_index(
+                perspective, enyo::white, from,
+                enyo::pop_lsb(partners), enyo::black, king_square));
     }
-    return features;
+
+    uint64_t second = black;
+    while (second) {
+        const int from = enyo::pop_lsb(second);
+        uint64_t partners = pawn_pair_mask(from) & second;
+        while (partners)
+            active.push(make_index(
+                perspective, enyo::black, from,
+                enyo::pop_lsb(partners), enyo::black, king_square));
+    }
 }
 
 void king_squares(const enyo::Board & board, int (&out)[2]) {
@@ -100,7 +95,18 @@ void king_squares(const enyo::Board & board, int (&out)[2]) {
 std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board) {
     int king_square[2];
     king_squares(board, king_square);
-    return features_of(board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn], king_square);
+    std::array<ActiveFeatures, 2> features;
+    for (const enyo::Color perspective : {enyo::white, enyo::black}) {
+        push_features(board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn],
+                      perspective, king_square[perspective], features[perspective]);
+        features[perspective].sort();
+    }
+    return features;
+}
+
+void list_features(const enyo::Board & board, enyo::Color perspective, ActiveFeatures & out) {
+    push_features(board.pt_bb[enyo::white][enyo::pawn], board.pt_bb[enyo::black][enyo::pawn], perspective,
+                  to_nnue_square(enyo::lsb(board.pt_bb[perspective][enyo::king])), out);
 }
 
 void append_incremental_deltas(

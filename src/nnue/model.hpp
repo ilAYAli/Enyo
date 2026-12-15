@@ -113,6 +113,9 @@ public:
     // with this width.
     size_t hidden() const { return hidden_; }
 
+    // One perspective's features in no particular order: enough to sum rows.
+    void list_threat_features(
+        const enyo::Board & board, enyo::Color perspective, ThreatFeatures & features) const;
     void get_threat_features(
         const enyo::Board & board,
         std::array<ThreatFeatures, 2> & features) const;

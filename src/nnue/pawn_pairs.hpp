@@ -18,6 +18,9 @@ using ActiveFeatures = FeatureList<max_active_features>;
 
 std::array<ActiveFeatures, 2> get_active_features(const enyo::Board & board);
 
+// Appends one perspective's features, unsorted.
+void list_features(const enyo::Board & board, enyo::Color perspective, ActiveFeatures & out);
+
 /// Adds the pair-feature changes of a move to `deltas` (`board` is after the
 /// move). Leaves them alone when no pawn moved, appeared or disappeared.
 void append_incremental_deltas(
