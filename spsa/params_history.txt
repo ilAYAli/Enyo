@@ -12,7 +12,9 @@ hist_malus_base,        235,     0,    800,   14,   0.03
 hist_malus_max,        2244,   800,   5000,  135,   0.03
 hist_quiet_bonus,       899,   400,   1600,   54,   0.03
 hist_quiet_malus,      1159,   500,   2000,   70,   0.03
-hist_malus_decay,       921,   700,   1024,   55,   0.03
+hist_malus_even,        512,     0,   1024,   50,   0.03
+hist_malus_effort,      320,     0,   1024,   40,   0.03
+hist_malus_top,        1280,   512,   3000,  100,   0.03
 hist_capt_bonus,       1427,   500,   2500,   86,   0.03
 hist_prior_malus,       713,   200,   1500,   43,   0.03
 hist_capt_malus,       1489,   500,   2500,   89,   0.03

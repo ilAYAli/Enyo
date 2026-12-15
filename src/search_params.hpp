@@ -67,7 +67,9 @@
     X(hist_malus_max,      2244,  800,  5000) \
     X(hist_quiet_bonus,     899,  400,  1600) \
     X(hist_quiet_malus,    1159,  500,  2000) \
-    X(hist_malus_decay,     921,  700,  1024) \
+    X(hist_malus_even,      512,    0,  1024) \
+    X(hist_malus_effort,    320,    0,  1024) \
+    X(hist_malus_top,      1280,  512,  3000) \
     X(hist_capt_bonus,     1427,  500,  2500) \
     X(hist_prior_malus,     713,  200,  1500) \
     X(hist_capt_malus,     1489,  500,  2500) \

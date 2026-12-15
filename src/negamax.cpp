@@ -1367,9 +1367,24 @@ struct HistoryWriter {
 
 struct SearchedList {
     Move m[searched_list_capacity];
+    uint32_t effort[searched_list_capacity];
+    uint64_t total_effort = 0;
     int n = 0;
-    void push_back(Move x) { if (n < searched_list_capacity) m[n++] = x; }
+    void push_back(Move x, uint32_t nodes)
+    {
+        if (n == searched_list_capacity)
+            return;
+        m[n] = x;
+        effort[n++] = nodes;
+        total_effort += nodes;
+    }
     int size() const { return n; }
+
+    // 1024 for a move that cost the average of the list.
+    int relative_effort(int i) const
+    {
+        return static_cast<int>(1024 * uint64_t{effort[i]} * static_cast<uint64_t>(n) / total_effort);
+    }
 };
 
 inline void reward_cutoff(HistoryWriter & h, Color us, Stack * ss, Move best_move, int prev_sq,
@@ -1385,10 +1400,13 @@ inline void reward_cutoff(HistoryWriter & h, Color us, Stack * ss, Move best_mov
 
     if (!is_tactical(best_move)) {
         h.add_quiet(us, ss, best_move, gain * params::hist_quiet_bonus / 1024);
-        int quiet_loss = loss * params::hist_quiet_malus / 1024;
+        // A refuted quiet that took many nodes was the costlier mistake in
+        // the ordering, so it is pushed further back.
+        const int quiet_loss = loss * params::hist_quiet_malus / 1024;
         for (int i = 0; i < quiets_searched.size(); ++i) {
-            quiet_loss = quiet_loss * params::hist_malus_decay / 1024;
-            h.add_quiet(us, ss, quiets_searched.m[i], -quiet_loss);
+            const int share = std::min(params::hist_malus_even + quiets_searched.relative_effort(i) * params::hist_malus_effort / 1024,
+                                       params::hist_malus_top);
+            h.add_quiet(us, ss, quiets_searched.m[i], -quiet_loss * share / 1024);
         }
     } else
         h.add_capture(piece_index(us, best_move.src_piece()), best_move.dst_sq(), victim(best_move),
@@ -2254,7 +2272,7 @@ PHASE void update_root_move(Node<Us, node_type> & n, Move move, int value, uint6
 
 // True on a beta cutoff.
 template <Color Us, NodeType node_type>
-PHASE bool record_move(Node<Us, node_type> & n, const MoveStep & m, int value)
+PHASE bool record_move(Node<Us, node_type> & n, const MoveStep & m, int value, uint32_t effort)
 {
     constexpr bool pv_node = node_type != NodeType::NonPV;
     constexpr bool root_node = node_type == NodeType::Root;
@@ -2282,9 +2300,9 @@ PHASE bool record_move(Node<Us, node_type> & n, const MoveStep & m, int value)
 
     if (m.move != n.best_move && n.move_count <= searched_list_capacity) {
         if (m.capture)
-            n.captures_searched.push_back(m.move);
+            n.captures_searched.push_back(m.move, effort);
         else
-            n.quiets_searched.push_back(m.move);
+            n.quiets_searched.push_back(m.move, effort);
     }
     return false;
 }
@@ -2419,7 +2437,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         if (const auto v = extend_move(n, m))
             return *v;
 
-        const uint64_t node_count = root_node ? c.w.si.nodes : 0;
+        const uint64_t node_count = c.w.si.nodes;
         const int value = search_move(n, m);
 
         if (thread::pool.stop.load(std::memory_order_relaxed))
@@ -2428,7 +2446,7 @@ int negamax(Context & c, Stack * ss, int alpha, int beta, int depth, const bool 
         if constexpr (root_node)
             update_root_move(n, move, value, node_count);
 
-        if (record_move(n, m, value))
+        if (record_move(n, m, value, static_cast<uint32_t>(c.w.si.nodes - node_count)))
             break;
     }
 
