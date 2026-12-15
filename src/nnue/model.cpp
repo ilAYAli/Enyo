@@ -219,6 +219,7 @@ std::array<int32_t, Outputs> affine(
     return output;
 }
 
+#if !defined(__AVX2__) || defined(__AVX512BW__)
 // Bit i set when 4-byte input chunk base+i is non-zero (64 chunks). Looping
 // over set bits instead of testing each chunk avoids a hard-to-predict branch
 // per chunk; the activations are sparse but their pattern is not.
@@ -228,15 +229,6 @@ uint64_t non_zero_chunks(const uint8_t * input, size_t base) {
     for (size_t q = 0; q < 64; q += 16) {
         const __m512i v = _mm512_loadu_si512(input + (base + q) * 4);
         mask |= uint64_t{_mm512_test_epi32_mask(v, v)} << q;
-    }
-#elif defined(__AVX2__)
-    const __m256i zero = _mm256_setzero_si256();
-    for (size_t q = 0; q < 64; q += 8) {
-        const __m256i v = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i *>(input + (base + q) * 4));
-        const unsigned zeros = static_cast<unsigned>(_mm256_movemask_ps(
-            _mm256_castsi256_ps(_mm256_cmpeq_epi32(v, zero))));
-        mask |= uint64_t{~zeros & 0xffu} << q;
     }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
     static constexpr uint32_t lane_bits[4] = {1, 2, 4, 8};
@@ -254,6 +246,11 @@ uint64_t non_zero_chunks(const uint8_t * input, size_t base) {
 #endif
     return mask;
 }
+#endif
+
+// One bit per 4-byte chunk of the Hidden transformed inputs: set when non-zero.
+template <size_t Hidden>
+using LiveChunks = std::array<uint64_t, Hidden / 256>;
 
 // Consecutive live chunks go to alternate sets of sums: with 32 outputs in
 // two AVX-512 registers, each chunk's dpbusd would wait for the previous
@@ -262,10 +259,10 @@ uint64_t non_zero_chunks(const uint8_t * input, size_t base) {
 // measured neutral on Intel and Zen 3.
 template <size_t Hidden, typename Sums, typename AddChunk>
 void add_live_chunks(
-    const std::array<uint8_t, Hidden> & input, Sums & first, Sums & second, const AddChunk & add_chunk)
+    const LiveChunks<Hidden> & live_chunks, Sums & first, Sums & second, const AddChunk & add_chunk)
 {
     for (size_t base = 0; base < Hidden / 4; base += 64) {
-        uint64_t live = non_zero_chunks(input.data(), base);
+        uint64_t live = live_chunks[base / 64];
         while (live) {
             add_chunk(first, base + static_cast<size_t>(std::countr_zero(live)));
             live &= live - 1;
@@ -280,6 +277,7 @@ void add_live_chunks(
 template <size_t Fc0Out, size_t Hidden>
 std::array<int32_t, Fc0Out> affine_fc0(
     const std::array<uint8_t, Hidden> & input,
+    const LiveChunks<Hidden> & live_chunks,
     const BasicLayerStack<Fc0Out, Hidden> & layer)
 {
     std::array<int32_t, Fc0Out> output = layer.fc0_biases;
@@ -311,7 +309,7 @@ std::array<int32_t, Fc0Out> affine_fc0(
 #endif
         }
     };
-    add_live_chunks(input, accumulators[0], accumulators[1], add_chunk);
+    add_live_chunks<Hidden>(live_chunks, accumulators[0], accumulators[1], add_chunk);
     for (size_t block = 0; block < blocks; ++block)
         _mm512_storeu_si512(
             output.data() + block * 16,
@@ -330,7 +328,7 @@ std::array<int32_t, Fc0Out> affine_fc0(
         return _mm256_set1_epi32(static_cast<int32_t>(packed));
     };
     for (size_t base = 0; base < Hidden / 4; base += 64) {
-        const uint64_t live = non_zero_chunks(input.data(), base);
+        const uint64_t live = live_chunks[base / 64];
         uint64_t pairable = live & layer.fc0_pairable[base / 64];
         uint64_t single = live & ~pairable;
         while (pairable) {
@@ -370,7 +368,7 @@ std::array<int32_t, Fc0Out> affine_fc0(
     }
 #else
     for (size_t base = 0; base < Hidden / 4; base += 64)
-    for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
+    for (uint64_t live = live_chunks[base / 64]; live; live &= live - 1) {
         const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
@@ -393,7 +391,7 @@ std::array<int32_t, Fc0Out> affine_fc0(
     for (size_t block = 0; block < blocks; ++block)
         accumulators[block] = vld1q_s32(layer.fc0_biases.data() + block * 4);
     for (size_t base = 0; base < Hidden / 4; base += 64)
-    for (uint64_t live = non_zero_chunks(input.data(), base); live; live &= live - 1) {
+    for (uint64_t live = live_chunks[base / 64]; live; live &= live - 1) {
         const size_t chunk = base + static_cast<size_t>(std::countr_zero(live));
         uint32_t packed;
         std::memcpy(&packed, input.data() + chunk * 4, sizeof(packed));
@@ -440,10 +438,11 @@ uint8_t squared_clipped_relu(int32_t value, int shift) {
 template <size_t Fc0Out, size_t Hidden>
 int32_t propagate(
     const BasicLayerStack<Fc0Out, Hidden> & layer,
-    const std::array<uint8_t, Hidden> & input)
+    const std::array<uint8_t, Hidden> & input,
+    const LiveChunks<Hidden> & live_chunks)
 {
     using Layer = BasicLayerStack<Fc0Out, Hidden>;
-    const auto fc0 = affine_fc0(input, layer);
+    const auto fc0 = affine_fc0(input, live_chunks, layer);
     std::array<uint8_t, Layer::fc1_in> fc1_input{};
     for (size_t i = 0; i < Fc0Out; ++i) {
         fc1_input[i] = squared_clipped_relu(fc0[i], 7);
@@ -1435,7 +1434,8 @@ NetworkOutput Model::evaluate(
     const enyo::Board & board) const
 {
     const enyo::Color side = board.side;
-    std::array<uint8_t, Hidden> transformed;   // fully written below
+    alignas(64) std::array<uint8_t, Hidden> transformed;   // fully written below
+    LiveChunks<Hidden> live_chunks;
     const enyo::Color perspectives[2] = {side, ~side};
     for (size_t perspective = 0; perspective < 2; ++perspective) {
         const size_t color = static_cast<size_t>(perspectives[perspective]);
@@ -1455,6 +1455,29 @@ NetworkOutput Model::evaluate(
             vst1_u8(transformed.data() + offset + i,
                     vmovn_u16(vshrq_n_u16(product, 9)));
         }
+#elif defined(__AVX2__) && !defined(__AVX512BW__)
+        const __m256i zero = _mm256_setzero_si256();
+        const __m256i clip = _mm256_set1_epi16(255);
+        const auto clipped = [&](size_t i) {
+            return _mm256_min_epi16(_mm256_max_epi16(
+                _mm256_load_si256(reinterpret_cast<const __m256i *>(values.data() + i)), zero), clip);
+        };
+        const auto products = [&](size_t i) {
+            // At most 255 * 255, which fits the unsigned low half.
+            return _mm256_srli_epi16(_mm256_mullo_epi16(clipped(i), clipped(i + Hidden / 2)), 9);
+        };
+        for (size_t i = 0; i < Hidden / 2; i += 32) {
+            const __m256i bytes = _mm256_permute4x64_epi64(
+                _mm256_packus_epi16(products(i), products(i + 16)), 0b11011000);
+            _mm256_store_si256(reinterpret_cast<__m256i *>(transformed.data() + offset + i), bytes);
+            // The live chunks are marked here, while the bytes are in a
+            // register: a second pass over them cost about 5 instructions
+            // per 32 bytes. Bytes are at most 127, so a non-zero chunk is a
+            // positive int32.
+            const auto live = static_cast<uint8_t>(_mm256_movemask_ps(
+                _mm256_castsi256_ps(_mm256_cmpgt_epi32(bytes, zero))));
+            std::memcpy(reinterpret_cast<std::byte *>(live_chunks.data()) + (offset + i) / 32, &live, 1);
+        }
 #else
         for (size_t i = 0; i < Hidden / 2; ++i) {
             const int first = std::clamp<int>(values[i], 0, 255);
@@ -1464,6 +1487,11 @@ NetworkOutput Model::evaluate(
 #endif
     }
 
+#if !defined(__AVX2__) || defined(__AVX512BW__)
+    for (size_t base = 0; base < Hidden / 4; base += 64)
+        live_chunks[base / 64] = non_zero_chunks(transformed.data(), base);
+#endif
+
     const size_t bucket = layer_stack_bucket(bucket_scheme_, board);
     const size_t us = static_cast<size_t>(side);
     const size_t them = static_cast<size_t>(~side);
@@ -1472,12 +1500,12 @@ NetworkOutput Model::evaluate(
     int32_t positional;
     if constexpr (Hidden == hidden_size)
         positional = wide_layers_.empty()
-            ? propagate(layers_[bucket], transformed)
-            : propagate(wide_layers_[bucket], transformed);
+            ? propagate(layers_[bucket], transformed, live_chunks)
+            : propagate(wide_layers_[bucket], transformed, live_chunks);
     else
         positional = wide_layers_1280_.empty()
-            ? propagate(layers_1280_[bucket], transformed)
-            : propagate(wide_layers_1280_[bucket], transformed);
+            ? propagate(layers_1280_[bucket], transformed, live_chunks)
+            : propagate(wide_layers_1280_[bucket], transformed, live_chunks);
     return {psqt / 16, positional / 16};
 }
 
