@@ -99,23 +99,23 @@ void update_threats_incrementally(
         ? move.promo_piece()
         : move.src_piece();
 
-    // Mutable copy of the position, rewound to before the move. The type
-    // bitboards let each scan visit only the pieces that can form a feature.
+    // The position each step reads, starting from the one after the move. The
+    // type bitboards let each scan visit only the pieces that can form a
+    // feature.
     enyo::PieceType type_at[64];
     std::memcpy(type_at, board.pt_mb, sizeof(type_at));
-    uint64_t by_color[2] = {board.color_bb[enyo::white], board.color_bb[enyo::black]};
     uint64_t by_type[enyo::piece_type_nb] = {};
     for (int t = enyo::pawn; t <= int{enyo::king}; ++t)
         by_type[t] = board.pt_bb[enyo::white][t] | board.pt_bb[enyo::black][t];
-    const auto put = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
+    uint64_t black = board.color_bb[enyo::black];
+    uint64_t occupied = board.color_bb[enyo::white] | black;
+    // Puts a piece on an empty square, or takes it off again.
+    const auto toggle = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
+        const uint64_t bit = uint64_t{1} << sq;
+        occupied ^= bit;
+        black ^= color == enyo::black ? bit : 0;
+        by_type[type] ^= bit;
         type_at[sq] = type;
-        by_color[color] |= uint64_t{1} << sq;
-        by_type[type] |= uint64_t{1} << sq;
-    };
-    const auto clear = [&](enyo::square_t sq) {
-        by_color[enyo::white] &= ~(uint64_t{1} << sq);
-        by_color[enyo::black] &= ~(uint64_t{1} << sq);
-        by_type[type_at[sq]] &= ~(uint64_t{1} << sq);
     };
 
     enyo::square_t rook_from = enyo::nosquare;
@@ -130,15 +130,6 @@ void update_threats_incrementally(
             : (kingside ? enyo::f8 : enyo::d8);
     }
 
-    clear(dst);
-    put(src, mover, move.src_piece());
-    if (capture)
-        put(captured_square, ~mover, captured_piece);
-    if (rook_from != enyo::nosquare) {
-        clear(rook_to);
-        put(rook_from, mover, enyo::rook);
-    }
-
     const std::array<int, 2> king_square = {
         to_nnue_square(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::white][enyo::king]))),
         to_nnue_square(static_cast<enyo::square_t>(enyo::lsb(board.pt_bb[enyo::black][enyo::king]))),
@@ -149,9 +140,8 @@ void update_threats_incrementally(
         delta->added_size = 0;
     }
 
-    const auto occupied = [&] { return by_color[enyo::white] | by_color[enyo::black]; };
     const auto color_at = [&](enyo::square_t sq) {
-        return (by_color[enyo::black] >> sq) & 1 ? enyo::black : enyo::white;
+        return (black >> sq) & 1 ? enyo::black : enyo::white;
     };
 
     const auto & is_target = target_table<Rules>;
@@ -195,12 +185,9 @@ void update_threats_incrementally(
         uint64_t straight;
     };
 
-    const auto own_features = [&](enyo::square_t sq, const Lines & lines, bool adding) {
-        const enyo::Color color = color_at(sq);
-        const enyo::PieceType type = type_at[sq];
+    const auto own_features = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type, const Lines & lines, bool adding) {
         if (type == enyo::king)
             return;
-        const uint64_t occ = occupied();
         uint64_t targets;
         if (type == enyo::pawn) {
             const int forward = pawn_forward(color, sq);
@@ -208,7 +195,7 @@ void update_threats_incrementally(
                 return;
             targets = enyo::pawn_attack_table[~color][sq];
             if constexpr (Rules::pawn_push) {
-                if ((occ >> forward) & 1)
+                if ((occupied >> forward) & 1)
                     emit(color, type, sq, color_at(static_cast<enyo::square_t>(forward)),
                          type_at[forward], static_cast<enyo::square_t>(forward), true, adding);
             }
@@ -218,21 +205,23 @@ void update_threats_incrementally(
             targets = (type == enyo::rook ? 0 : lines.diagonal)
                 | (type == enyo::bishop ? 0 : lines.straight);
         }
-        targets &= occ & targets_of(type);
+        targets &= targets_of(type);
         while (targets) {
             const auto to = static_cast<enyo::square_t>(enyo::pop_lsb(targets));
             emit(color, type, sq, color_at(to), type_at[to], to, false, adding);
         }
     };
 
-    const auto features_onto = [&](enyo::square_t sq, const Lines & lines, bool adding) {
-        const enyo::Color color = color_at(sq);
-        const enyo::PieceType type = type_at[sq];
+    const auto pawns_of = [&](enyo::Color color) {
+        return by_type[enyo::pawn] & (color == enyo::black ? black : ~black);
+    };
+
+    const auto features_onto = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type, const Lines & lines, bool adding) {
         if (type == enyo::king)
             return;
         for (const auto side : {enyo::white, enyo::black}) {
             if (is_target[enyo::pawn][type]) {
-                for (uint64_t pawns = enyo::pawn_attack_table[side][sq] & by_color[side] & by_type[enyo::pawn]; pawns;) {
+                for (uint64_t pawns = enyo::pawn_attack_table[side][sq] & pawns_of(side); pawns;) {
                     const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(pawns));
                     emit(side, enyo::pawn, from, color, type, sq, false, adding);
                 }
@@ -241,7 +230,7 @@ void update_threats_incrementally(
                 const int behind_rank = sq / 8 - (side == enyo::white ? 1 : -1);
                 if (behind_rank >= 0 && behind_rank < 8) {
                     const auto from = static_cast<enyo::square_t>(behind_rank * 8 + sq % 8);
-                    if (((by_color[side] & by_type[enyo::pawn]) >> from) & 1)
+                    if ((pawns_of(side) >> from) & 1)
                         emit(side, enyo::pawn, from, color, type, sq, true, adding);
                 }
             }
@@ -276,14 +265,13 @@ void update_threats_incrementally(
     // Sliders whose ray runs through `sq` reach the next piece beyond it while
     // `sq` is empty. `opening`: the ray opens (feature onto the blocker added).
     const auto ray_through = [&](enyo::square_t sq, const Lines & lines, bool opening, bool skip_along_move) {
-        const uint64_t occ = occupied();                 // `sq` currently empty
         const auto & beyond = ray_beyond();
         const auto through = [&](uint64_t line, uint64_t sliders) {
             for (sliders &= line; sliders;) {
                 const auto from = static_cast<enyo::square_t>(enyo::pop_lsb(sliders));
                 if (skip_along_move && along_move(from))
                     continue;
-                const uint64_t blocker = line & beyond[from][sq] & occ;
+                const uint64_t blocker = line & beyond[from][sq] & occupied;
                 if (!blocker)
                     continue;
                 const auto to = static_cast<enyo::square_t>(enyo::lsb(blocker));
@@ -295,46 +283,54 @@ void update_threats_incrementally(
     };
 
     const auto lines_from = [&](enyo::square_t sq) {
-        const uint64_t occ = occupied();
-        return Lines{enyo::get_bishop_attacks(sq, occ), enyo::get_rook_attacks(sq, occ)};
+        return Lines{enyo::get_bishop_attacks(sq, occupied), enyo::get_rook_attacks(sq, occupied)};
     };
-    const auto remove_piece = [&](enyo::square_t sq, bool skip_along_move) {
+    // Nothing a step reads depends on whether its own square is occupied, so
+    // the square may hold its piece before, during and after the step.
+    const auto remove_piece = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type, bool skip_along_move) {
         const Lines lines = lines_from(sq);
-        own_features(sq, lines, false);
-        features_onto(sq, lines, false);
-        clear(sq);
+        own_features(sq, color, type, lines, false);
+        features_onto(sq, color, type, lines, false);
         ray_through(sq, lines, true, skip_along_move);
     };
     const auto add_piece = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type, bool skip_along_move) {
         const Lines lines = lines_from(sq);
         ray_through(sq, lines, false, skip_along_move);
-        put(sq, color, type);
-        own_features(sq, lines, true);
-        features_onto(sq, lines, true);
-    };
-    // The square stays occupied, so no ray through it opens or closes.
-    const auto replace_piece = [&](enyo::square_t sq, enyo::Color color, enyo::PieceType type) {
-        const Lines lines = lines_from(sq);
-        own_features(sq, lines, false);
-        features_onto(sq, lines, false);
-        clear(sq);
-        put(sq, color, type);
-        own_features(sq, lines, true);
-        features_onto(sq, lines, true);
+        own_features(sq, color, type, lines, true);
+        features_onto(sq, color, type, lines, true);
     };
 
-    const bool castling = rook_from != enyo::nosquare;
-    if (capture && quiet)
-        remove_piece(captured_square, false);
-    remove_piece(src, quiet && !castling);
-    if (castling) {
-        remove_piece(rook_from, false);
+    // Each step sees the squares not yet reached as they were before the move.
+    toggle(dst, mover, arrived);
+    if (rook_from != enyo::nosquare) {
+        toggle(rook_to, mover, enyo::rook);
+        toggle(rook_from, mover, enyo::rook);
+        remove_piece(src, mover, enyo::king, false);
+        toggle(rook_from, mover, enyo::rook);
+        remove_piece(rook_from, mover, enyo::rook, false);
         add_piece(rook_to, mover, enyo::rook, false);
+        toggle(rook_to, mover, enyo::rook);
+        add_piece(dst, mover, arrived, false);
+        return;
     }
-    if (quiet)
-        add_piece(dst, mover, arrived, !castling);
-    else
-        replace_piece(dst, mover, arrived);
+    if (quiet) {
+        if (capture) {
+            toggle(src, mover, move.src_piece());
+            remove_piece(captured_square, ~mover, captured_piece, false);
+            toggle(src, mover, move.src_piece());
+        }
+        remove_piece(src, mover, move.src_piece(), true);
+        add_piece(dst, mover, arrived, true);
+        return;
+    }
+    toggle(dst, ~mover, captured_piece);
+    remove_piece(src, mover, move.src_piece(), false);
+    // The square stays occupied, so no ray through it opens or closes.
+    const Lines lines = lines_from(dst);
+    own_features(dst, ~mover, captured_piece, lines, false);
+    features_onto(dst, ~mover, captured_piece, lines, false);
+    own_features(dst, mover, arrived, lines, true);
+    features_onto(dst, mover, arrived, lines, true);
 }
 
 } // namespace nnue::threat_incremental
