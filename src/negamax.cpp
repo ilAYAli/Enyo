@@ -1005,6 +1005,7 @@ public:
                     }
                     band = Band::good_quiets;
                     if (!skip_quiets) {
+                        prefetch_quiet_histories();
                         generate(false, MoveGeneration::quiet);
                         score_quiets();
                     }
@@ -1113,6 +1114,23 @@ private:
                 best = p;
         std::swap(*best, *next);
         return next++;
+    }
+
+    // Under load these rows are mostly in L3: fetched before generation, they
+    // arrive while the quiets are generated. The far continuation tables did
+    // not pay (measured).
+    void prefetch_quiet_histories() const
+    {
+        for (const PieceType pt : {pawn, knight, bishop, rook, queen, king}) {
+            const auto pc = static_cast<size_t>(piece_index(Us, pt));
+            const auto both = [&](const PieceToHistory & h) {
+                prefetch(&h[pc][0]);
+                prefetch(&h[pc][32]);
+            };
+            both(hv.st.pawn_history[hv.pawn_idx]);
+            both(*hv.ch[0]);
+            both(*hv.ch[1]);
+        }
     }
 
     struct QuietTerms {
@@ -1403,6 +1421,15 @@ inline bool is_shuffling(Move move, Stack * ss, const Board & b)
         && (ss - 2)->current_move.src_sq() == (ss - 4)->current_move.dst_sq();
 }
 
+// The bundles the child node reads: fetched before the move is made, they
+// arrive while the board and the features are updated.
+inline void prefetch_corrections(const SearchState & st, const Board & b, const StructureKeys & keys, Color child)
+{
+    const NodeInfo ni {b, keys};
+    for (const uint64_t key : {ni.pawn_key, ni.minor_key, ni.non_pawn_key[white], ni.non_pawn_key[black]})
+        prefetch(&st.correction_history[key & (correction_history_size - 1)][child]);
+}
+
 // --------------------------------------------------------- make / unmake --
 template <Color Us>
 inline void do_move(Context & c, Move move, Stack * ss)
@@ -1411,6 +1438,7 @@ inline void do_move(Context & c, Move move, Stack * ss)
     const bool capture = is_tactical(move);
     ++c.w.si.nodes;
     (ss + 1)->keys = keys_after<Us>(ss->keys, c.b, move);
+    prefetch_corrections(c.st, c.b, (ss + 1)->keys, ~Us);
     apply_move<Us, true, true>(c.b, move, &c.w.si.nnue);
     tt::ttable.prefetch(tt_key(c.b));
     const auto pc = static_cast<size_t>(piece_index(Us, move.src_piece()));
