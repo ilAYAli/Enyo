@@ -934,7 +934,9 @@ class MovePicker {
         evasions, qsearch_captures, probcut, done
     };
 
-    static constexpr int late_quiet_score = -14000;
+    // Below it quiets are tried in generation order. At -14000, 3.4% of quiet
+    // cutoffs came from that tail (diag/quiet-features).
+    static constexpr int late_quiet_score = -30000;
 
 public:
     MovePicker(Context & c, const NodeInfo & ni, const HistoryView & hv, bool in_check, Move ttm, int d, int pl)
