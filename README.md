@@ -23,9 +23,7 @@ Enyo is a UCI chess engine with its own NNUE evaluation, in development since 20
 
 ## Evaluation
 
-The default evaluator is Enyo's own NNUE.
-It is trained from scratch; training uses self-play/generated positions and
-binpack datasets.
+The default evaluator is Enyo's own NNUE, trained from scratch on [Lc0](https://lczero.org) data using [Bullet](https://github.com/jw1912/bullet).
 
 ## Board Representation
 
