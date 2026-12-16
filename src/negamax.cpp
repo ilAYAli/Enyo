@@ -1189,7 +1189,11 @@ private:
             v += hv.cont(2, m);
             v += hv.cont(3, m);
             v += hv.cont(5, m);
-            v += (((q.check_squares[pt] >> to) & 1) && see_ge<Us>(b, ni, m, -36)) * 16384;
+            // A check that loses material still cuts more often than its history
+            // says: about a third of a safe check's bonus (fitted on Enyo's own
+            // quiet cutoffs, diag/order-data).
+            if ((q.check_squares[pt] >> to) & 1)
+                v += see_ge<Us>(b, ni, m, -36) ? 16384 : 5700;
             const int t = 42 * (static_cast<int>((q.threat_by_lesser[pt] >> from) & 1)
                               - static_cast<int>((q.threat_by_lesser[pt] >> to) & 1));
             v += PieceValueE[pt] * t;
