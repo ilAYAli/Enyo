@@ -477,7 +477,14 @@ uint64_t expected_parent_hash(const enyo::Board & board, const PlyState<Hidden> 
     return root.hash;
 }
 
-constexpr double net_pawn_value = 208.0;
+constexpr int64_t net_pawn_value = 208;
+
+// n / d rounded half away from zero (d even), as std::lround rounds the
+// quotient: the same results without two double conversions and a libm call
+// per evaluation.
+inline int64_t divide_rounded(int64_t n, int64_t d) {
+    return n >= 0 ? (n + d / 2) / d : -((d / 2 - n) / d);
+}
 
 // The knobs are UCI options for SPSA.
 int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimism) {
@@ -488,7 +495,7 @@ int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimi
          + int64_t{cfg.eval_positional_weight} * output.positional) / 128;
     const int64_t disagreement = std::abs(output.psqt - output.positional);
     const int64_t damped = weighted - weighted * disagreement / cfg.eval_complexity_div;
-    int64_t bias = std::llround(optimism * net_pawn_value / 100.0);
+    int64_t bias = divide_rounded(int64_t{optimism} * net_pawn_value, 100);
     bias += bias * disagreement / cfg.optimism_complexity_div;
     const auto count = [&](enyo::PieceType p) {
         return enyo::count_bits(board.pt_bb[white][p] | board.pt_bb[black][p]);
@@ -499,7 +506,7 @@ int scale_net_output(NetworkOutput output, const enyo::Board & board, int optimi
     const int64_t v = (damped * (cfg.eval_material_base + material)
                        + bias * (cfg.optimism_material_base + material))
         / cfg.eval_material_base;
-    return static_cast<int>(std::lround(static_cast<double>(v) * 100.0 / net_pawn_value));
+    return static_cast<int>(divide_rounded(v * 100, net_pawn_value));
 }
 
 // Out of line, so that prepare_in's check of an already prepared ply, the
