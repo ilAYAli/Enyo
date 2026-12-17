@@ -1138,6 +1138,7 @@ private:
     struct QuietTerms {
         bitboard_t threat_by_lesser[piece_type_nb] = {};
         bitboard_t check_squares[piece_type_nb] = {};
+        bitboard_t their_king_zone = 0;
     };
 
     QuietTerms quiet_terms() const
@@ -1160,6 +1161,7 @@ private:
         q.threat_by_lesser[queen] = by_rook | q.threat_by_lesser[rook];
 
         const square_t ksq = lsb(b.pt_bb[Them][king]);
+        q.their_king_zone = king_attack_table[ksq];
         q.check_squares[pawn] = pawn_attack_table[Us][ksq];
         q.check_squares[knight] = knight_attack_table[ksq];
         q.check_squares[bishop] = get_bishop_attacks(ksq, occ);
@@ -1199,6 +1201,9 @@ private:
             const int t = 42 * (static_cast<int>((q.threat_by_lesser[pt] >> from) & 1)
                               - static_cast<int>((q.threat_by_lesser[pt] >> to) & 1));
             v += PieceValueE[pt] * t;
+            // Next to their king a piece usually just hangs to it (fitted on
+            // Enyo's quiet cutoffs, diag/quiet-features).
+            v -= ((q.their_king_zone >> to) & 1) * 13500;
             if (ply < low_ply_history_size)
                 v += 8 * hv.lowply(m) / (1 + ply);
             p->score = v;
