@@ -165,6 +165,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 3
           name: ${{ matrix.os }}-${{ matrix.arch }}
           path: |
             dist/*.zip
@@ -174,6 +175,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: matrix.os != 'macos'
         with:
+          retention-days: 3
           name: universal-${{ matrix.os }}-${{ startsWith(matrix.arch, 'arm') && 'arm64' || 'x86-64' }}-part-${{ matrix.arch }}
           path: universal
 
@@ -212,6 +214,7 @@ jobs:
           [ "$nodes" = "$(cat plain/expected-bench)" ]
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 3
           name: linux-universal-${{ matrix.cpu }}
           path: dist/*.tar.gz
 
@@ -247,6 +250,7 @@ jobs:
           cp v2/expected-bench dist/
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 3
           name: windows-universal
           path: |
             dist/*.zip
@@ -321,5 +325,6 @@ jobs:
           [ "$(ls files | wc -l)" = 17 ]
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 3
           name: release-files
           path: files

@@ -92,6 +92,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 1
           name: windows
           path: dist
 
